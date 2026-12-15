@@ -1,0 +1,305 @@
+const labels = {
+  approval: "Approval",
+  question: "Question",
+  secret_request: "Secret request",
+  link_request: "Link request",
+  feedback_request: "Feedback request",
+  handoff_request: "Move request",
+};
+
+const internalKinds = new Set(["auth_refresh", "dynamic_tool_call"]);
+const activeRunStatuses = new Set(["preparing", "starting", "running", "waiting"]);
+const listeners = new Set();
+const empty = Object.freeze([]);
+let selectedRequest = null;
+let latestRequests = empty;
+
+const millis = date => date?.epochMilliseconds ?? Date.parse(date);
+const keyFor = ({ environmentId, threadId }) => `${environmentId}:${threadId}`;
+const sortRequests = (a, b) => b.createdAt - a.createdAt || a.key.localeCompare(b.key);
+
+function runtimeKind(summary) {
+  if (internalKinds.has(summary.kind)) return null;
+  if (summary.userOnly) return "input";
+  return summary.kind === "user_input" ? "question" : "approval";
+}
+
+function optionalCardKind(item) {
+  if (item.type === "handoff_request" && item.handoffStatus === "pending") return item.type;
+  if (item.type === "feedback_request" && item.feedbackStatus === "pending") return item.type;
+  return null;
+}
+
+function waitingCardKind(item, liveRunIds, lastUserAction) {
+  const optionalKind = optionalCardKind(item);
+  if (optionalKind) return optionalKind;
+  if (item.status !== "waiting" || item.nodeId == null) return null;
+  if (item.type === "secret_request" && liveRunIds.has(item.runId)) return item.type;
+  if (item.type === "link_request" && lastUserAction <= millis(item.startedAt ?? item.updatedAt)) {
+    return item.type;
+  }
+  return null;
+}
+
+function readThreadRequests(thread, projection) {
+  const sources = new Map();
+  const add = (id, kind, createdAt) => {
+    if (kind) sources.set(id, { id, kind, createdAt: millis(createdAt) || 0 });
+  };
+  if (!projection) {
+    // Keep the shell's leading request visible while the detail subscription starts.
+    const summary = thread.source?.pendingRuntimeRequest;
+    if (summary) add(summary.id, runtimeKind(summary), summary.createdAt);
+    return sources;
+  }
+  for (const request of projection.runtimeRequests) {
+    if (request.status === "pending") add(request.id, runtimeKind(request), request.createdAt);
+  }
+  const lastUserMessage = projection.messages.reduce((latest, message) =>
+    message.role === "user" && message.createdBy === "user" && message.scheduledTaskId === undefined
+      ? Math.max(latest, millis(message.updatedAt)) : latest, -Infinity);
+  const lastCompletedRun = projection.runs.reduce((latest, run) =>
+    run.status === "completed" ? Math.max(latest, millis(run.requestedAt)) : latest, -Infinity);
+  const liveRunIds = new Set(projection.runs.filter(run => activeRunStatuses.has(run.status)).map(run => run.id));
+  for (const item of projection.turnItems) {
+    // Forks can show inherited cards. The owning thread holds the response action.
+    if (item.threadId !== thread.id) continue;
+    add(item.id, waitingCardKind(item, liveRunIds, Math.max(lastUserMessage, lastCompletedRun)),
+      item.startedAt ?? item.updatedAt);
+  }
+  return sources;
+}
+
+function scopedRequest(request, ref, title) {
+  return {
+    ...request, ref, title, threadKey: keyFor(ref),
+    key: JSON.stringify([ref.environmentId, ref.threadId, request.id]),
+  };
+}
+
+// The unfiltered shell feed includes children and hidden projects.
+// Only shells with a request or threads with a known outstanding request need detail streams.
+let publishOpenCards = () => {};
+
+export function createTrialPendingAtom(makeAtom, registry, shellsAtom, connectedIdsAtom, detailAtom, knownIdsAtom) {
+  const openCards = new Map();
+  const openCardsAtom = makeAtom(empty);
+  publishOpenCards = (token, cards) => {
+    if (cards) openCards.set(token, cards);
+    else openCards.delete(token);
+    registry.set(openCardsAtom, [...openCards.values()].flat());
+  };
+  let previous = [];
+  return makeAtom(get => {
+    const connected = new Set(get(connectedIdsAtom));
+    const known = new Set(get(knownIdsAtom));
+    const visibleCards = get(openCardsAtom).filter(card => connected.has(card.ref.environmentId));
+    const requests = new Map();
+    const watched = new Map();
+    for (const request of previous) {
+      const { ref, title, threadKey } = request;
+      // A reconnecting environment keeps its last known requests until its data returns.
+      if (!connected.has(ref.environmentId)) {
+        if (known.has(ref.environmentId)) requests.set(request.key, request);
+      } else watched.set(threadKey, { ref, title, id: ref.threadId });
+    }
+    for (const { ref, title, threadKey } of visibleCards) {
+      watched.set(threadKey, { ref, title, id: ref.threadId });
+    }
+    // Archived threads stay out of Pending: T3 cannot open them until they are unarchived.
+    const archived = new Set();
+    for (const thread of get(shellsAtom)) {
+      if (!connected.has(thread.environmentId)) continue;
+      const ref = { environmentId: thread.environmentId, threadId: thread.id };
+      const key = keyFor(ref);
+      if ((thread.source?.archivedAt ?? null) !== null) {
+        archived.add(key);
+        continue;
+      }
+      if (thread.source?.pendingRuntimeRequest || watched.has(key)) {
+        watched.set(key, { ref, id: thread.id, title: thread.title, source: thread.source });
+      }
+    }
+    for (const key of archived) watched.delete(key);
+    const cardsByThread = Map.groupBy(visibleCards, card => card.threadKey);
+    const previousByThread = Map.groupBy(previous, request => request.threadKey);
+    for (const [key, thread] of watched) {
+      const projection = get(detailAtom(thread.ref))?.projection;
+      if (!projection) {
+        for (const card of cardsByThread.get(key) ?? empty) requests.set(card.key, card);
+        // The thread data restarts after a reconnect. Keep the last known requests
+        // while the thread still exists, until its data returns.
+        if (thread.source) {
+          for (const request of previousByThread.get(key) ?? empty) requests.set(request.key, request);
+        }
+      }
+      for (const request of readThreadRequests(thread, projection).values()) {
+        const scoped = scopedRequest(request, thread.ref, thread.title);
+        requests.set(scoped.key, scoped);
+      }
+    }
+    const next = [...requests.values()].sort(sortRequests);
+    if (next.length === previous.length && next.every((request, index) => {
+      const old = previous[index];
+      return old.key === request.key && old.title === request.title && old.kind === request.kind;
+    })) return previous;
+    previous = next;
+    latestRequests = next;
+    return next;
+  });
+}
+
+// Opening a chat discovers cards absent from the shell. Keep watching while they are pending.
+export function watchTrialOpenCards(React, environmentId, threadId, projection) {
+  const metadata = JSON.stringify((projection?.turnItems ?? []).flatMap(item => {
+    const kind = item.threadId === threadId ? optionalCardKind(item) : null;
+    return kind ? [{ kind, id: item.id, createdAt: millis(item.startedAt ?? item.updatedAt) || 0 }] : [];
+  }));
+  const title = projection?.thread.title;
+  React.useEffect(() => {
+    if (metadata === "[]" || environmentId == null || threadId == null) return;
+    const token = {};
+    const ref = { environmentId, threadId };
+    publishOpenCards(token, JSON.parse(metadata).map(request => scopedRequest(request, ref, title)));
+    return () => publishOpenCards(token, null);
+  }, [environmentId, threadId, metadata, title]);
+}
+
+function subscribeRequest(listener) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function useTrialPendingTarget(React, threadKey) {
+  return React.useSyncExternalStore(subscribeRequest, () =>
+    selectedRequest?.threadKey === threadKey ? selectedRequest : null, () => null);
+}
+
+export function prioritizeTrialQuestion(questions, request) {
+  if (request?.kind !== "question") return questions;
+  const index = questions.findIndex(question => question.requestId === request.id);
+  if (index <= 0) return questions;
+  return [questions[index], ...questions.slice(0, index), ...questions.slice(index + 1)];
+}
+
+export function trialQuestionKey(ref, id) {
+  return ref ? JSON.stringify([ref.environmentId, ref.threadId, id]) : undefined;
+}
+
+export function focusTrialQuestion(React, request, questionId) {
+  React.useEffect(() => {
+    if (request?.kind !== "question" || request.id !== questionId) return;
+    const frame = requestAnimationFrame(() => {
+      const toggle = document.querySelector(
+        `[data-trial-question="${CSS.escape(request.key)}"] [data-pending-user-input-toggle]`);
+      if (toggle?.dataset.pendingUserInputToggle === "collapsed") toggle.click();
+      toggle?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [request, questionId]);
+}
+
+function entryMatches(entry, request) {
+  const item = entry.projectedItem?.item;
+  return item?.id === request.id || item?.requestId === request.id;
+}
+
+export function revealTrialTimelineRequest(React, request, threadKey, rows, hasFallback, listRef, viewportRef, toggleGroup) {
+  const revealed = React.useRef(null);
+  const index = request && request.kind !== "question" ? rows.findIndex(row =>
+    row.projectedItem?.item.id === request.id ||
+    (row.kind === "work" && row.groupedEntries.some(entry => entryMatches(entry, request))) ||
+    (row.kind === "work-live" && entryMatches(row.entry, request))) : -1;
+  const rowId = rows[index]?.id;
+  const group = request?.kind === "approval" && index < 0 && !hasFallback
+    ? rows.find(row => row.kind === "work-live" && !row.expanded &&
+        row.groupedEntries.some(entry => entryMatches(entry, request)))
+    : undefined;
+  React.useEffect(() => {
+    if (!request || revealed.current === request || (index < 0 && !hasFallback && !group)) return;
+    if (group) {
+      toggleGroup(group.groupId, group.id);
+      return;
+    }
+    const frame = requestAnimationFrame(async () => {
+      const list = listRef.current;
+      if (!list) return;
+      const root = list.getScrollableNode();
+      viewportRef.current?.navigate({ releasesFollow: true });
+      if (index >= 0) {
+        try {
+          await list.scrollToIndex({ index, animated: false, viewPosition: 0.3 });
+        } catch {
+          return;
+        }
+      }
+      if (selectedRequest !== request || !root?.isConnected) return;
+      const card = request.kind === "approval"
+        ? root.querySelector(`[data-trial-approval="${CSS.escape(request.id)}"]`)
+        : root.querySelector(`[data-timeline-row-id="${CSS.escape(rowId)}"]`);
+      if (!card) return;
+      if (index < 0) card.scrollIntoView({ block: "nearest" });
+      card.querySelector("button, input, select, textarea, a[href]")?.focus({ preventScroll: true });
+      revealed.current = request;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [request, threadKey, index, rowId, group, hasFallback, listRef, viewportRef, toggleGroup]);
+}
+
+function selectRequest(request) {
+  selectedRequest = { ...request };
+  for (const listener of listeners) listener();
+}
+
+// Requests come newest first. Group them by thread and keep that order.
+export function pendingThreadGroups(requests) {
+  const groups = new Map();
+  for (const request of requests) {
+    const group = groups.get(request.threadKey);
+    if (group) group.requests.push(request);
+    else groups.set(request.threadKey, { ref: request.ref, title: request.title, requests: [request] });
+  }
+  return [...groups.values()];
+}
+
+// Opening a thread from Pending focuses its newest request.
+export function selectPendingThread(thread) {
+  const request = latestRequests.find((item) =>
+    item.ref.environmentId === thread.environmentId && item.ref.threadId === thread.id);
+  if (request) selectRequest(request);
+}
+
+function requestSummary(requests) {
+  const kinds = [...new Set(requests.map((request) => labels[request.kind] ?? "Input request"))];
+  return requests.length > 1 ? `${requests.length} requests` : kinds[0];
+}
+
+// A pending thread outside the sidebar list (for example in another project).
+export function pendingFallbackRow({ jsx, group, labelsById, navigate, current }) {
+  const environment = labelsById.get(group.ref.environmentId) ?? group.ref.environmentId;
+  return jsx.jsx("li", {
+    "data-thread-selection-safe": true,
+    className: "mx-0.5 list-none",
+    children: jsx.jsxs("button", {
+      type: "button",
+      "data-sidebar-row": "pending:" + group.requests[0].threadKey,
+      "data-sidebar-parent": "shelf:pending",
+      "aria-current": current || undefined,
+      className: "flex w-full min-w-0 flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left "
+        + "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 "
+        + (current ? "bg-sidebar-row-active text-sidebar-foreground"
+          : "text-sidebar-foreground hover:bg-sidebar-row-hover"),
+      onClick: () => {
+        selectRequest(group.requests[0]);
+        void navigate(group.ref);
+      },
+      children: [
+        jsx.jsx("span", { className: "w-full truncate text-sm", children: group.title }),
+        jsx.jsx("span", {
+          className: "w-full truncate text-xs text-sidebar-muted-foreground",
+          children: `${requestSummary(group.requests)} · ${environment}`,
+        }),
+      ],
+    }),
+  }, "pending:" + group.requests[0].threadKey);
+}

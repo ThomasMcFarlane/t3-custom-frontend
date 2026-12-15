@@ -1,0 +1,135 @@
+.t3-split-workspace {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+.t3-split-workspace[hidden] { display: none; }
+.t3-split-root { position: relative; flex: 1; min-height: 0; }
+/* Outer gutter. With the 6px pane padding it matches the 12px gap between panes. */
+.t3-split-workspace > .t3-split-root { margin: 6px; }
+.t3-split-chat, .t3-split-chrome { position: absolute; box-sizing: border-box; }
+.t3-split-chat {
+  display: flex;
+  min-width: 0;
+  isolation: isolate;
+}
+.t3-split-chat[data-split-hidden] { visibility: hidden; pointer-events: none; }
+/* Each pane is its own card with a full outline. The outer inset is only a frame. */
+/* The frame around the panes uses the sidebar surface: the surface-grain class (set in chat-splits.mjs) over
+   the sidebar colour. T3 sets the sidebar colours only inside [data-app-sidebar], so var(--sidebar) is a
+   different colour here. Use the same values as T3: stock light zinc-50 (equal in both scopes), stock dark
+   #000 (--background and --card in the sidebar), and --app-theme-sidebar for a theme. */
+.t3-split-workspace.t3-split-workspace {
+  background-color: var(--sidebar);
+  box-shadow: none;
+}
+.dark .t3-split-workspace.t3-split-workspace { background-color: #000; }
+html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: var(--app-theme-sidebar); }
+/* The left sidebar and the window frame share one surface, so no edge between them. */
+[data-slot="sidebar"][data-side="left"] [data-slot="sidebar-container"] { border-right-width: 0; }
+.t3-split-chat { padding: 6px; }
+.t3-split-chat > [data-slot="sidebar-inset"] {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px var(--border);
+}
+.t3-split-chat [data-workspace-titlebar-controls] {
+  position: absolute;
+  top: 0;
+  right: 12px;
+}
+.wco .t3-split-workspace::before {
+  content: "";
+  height: var(--workspace-topbar-height);
+  flex: none;
+  -webkit-app-region: drag;
+}
+.t3-split-chrome { pointer-events: none; z-index: 1; }
+[data-t3-split-dragging] .t3-split-chrome { pointer-events: auto; }
+.t3-split-divider {
+  position: absolute;
+  z-index: 2;
+  background: transparent;
+  touch-action: none;
+}
+/* The divider fills the 12px gutter. A 2px line shows the dividers that will move. */
+.t3-split-divider[aria-orientation="vertical"] { width: 12px; transform: translateX(-50%); cursor: col-resize; }
+.t3-split-divider[aria-orientation="horizontal"] { height: 12px; transform: translateY(-50%); cursor: row-resize; }
+.t3-split-divider::after { content: ""; position: absolute; border-radius: 1px; background: transparent; }
+.t3-split-divider[aria-orientation="vertical"]::after { inset: 6px 5px; }
+.t3-split-divider[aria-orientation="horizontal"]::after { inset: 5px 6px; }
+.t3-split-divider[data-t3-linked]::after, .t3-split-divider:focus-visible::after { background: var(--ring); }
+.t3-split-chrome[data-drop-zone]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--ring);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ring) 15%, transparent);
+  pointer-events: none;
+}
+.t3-split-chrome[data-drop-zone="left"]::after { right: 50%; }
+.t3-split-chrome[data-drop-zone="right"]::after { left: 50%; }
+.t3-split-chrome[data-drop-zone="top"]::after { bottom: 50%; }
+.t3-split-chrome[data-drop-zone="bottom"]::after { top: 50%; }
+.t3-split-chrome[data-drop-zone="centre"]::after { inset: 25%; }
+/* Breadcrumb pane controls. They show only inside the split workspace. */
+.t3-split-breadcrumb-controls { display: none; }
+.t3-split-chat .t3-split-breadcrumb-controls {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.t3-split-breadcrumb-button {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.t3-split-breadcrumb-button:hover { background: var(--accent); color: var(--foreground); }
+.t3-split-breadcrumb-handle { cursor: grab; }
+/* Sidebar section reordering. */
+.t3-section-drag[data-t3-section-drop="before"] { box-shadow: inset 0 2px 0 var(--ring); }
+.t3-section-drag[data-t3-section-drop="after"] { box-shadow: inset 0 -2px 0 var(--ring); }
+
+/* Section headers stick to the top and bottom of the list in section order. */
+/* Stuck headers cover the rows below them with the same surface as the sidebar. */
+.t3-section-sticky {
+  position: sticky;
+  z-index: 5;
+  background-color: var(--sidebar);
+  background-image: var(--surface-grain);
+  background-size: var(--surface-grain-size);
+}
+.t3-sticky-top-0 { top: 0rem; }
+.t3-sticky-bottom-0 { bottom: 0rem; }
+.t3-sticky-top-1 { top: 2rem; }
+.t3-sticky-bottom-1 { bottom: 2rem; }
+.t3-sticky-top-2 { top: 4rem; }
+.t3-sticky-bottom-2 { bottom: 4rem; }
+.t3-sticky-top-3 { top: 6rem; }
+.t3-sticky-bottom-3 { bottom: 6rem; }
+.t3-sticky-top-4 { top: 8rem; }
+.t3-sticky-bottom-4 { bottom: 8rem; }
+.t3-sticky-top-5 { top: 10rem; }
+.t3-sticky-bottom-5 { bottom: 10rem; }
+.t3-sticky-top-6 { top: 12rem; }
+.t3-sticky-bottom-6 { bottom: 12rem; }
+
+/* Desktop (every platform): the frame around the panes moves the window. Inside
+   the panes, drag regions would take the pointer from the pane handle and the title
+   bar buttons. Desktop applies drag regions in page order, so a drag region of a later
+   pane or of the right panel header can cover a button of an earlier pane. */
+.electron .t3-split-workspace { -webkit-app-region: drag; }
+.electron .t3-split-chat, .electron .t3-split-chat *,
+.electron .t3-split-chrome, .electron .t3-split-divider { -webkit-app-region: no-drag !important; }
+.t3-split-breadcrumb-handle { touch-action: none; }
+[data-t3-split-dragging], [data-t3-split-dragging] * { cursor: grabbing !important; user-select: none !important; }

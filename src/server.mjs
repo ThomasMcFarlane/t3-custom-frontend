@@ -1,0 +1,163 @@
+import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
+import { createReadStream, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { extname, join } from "node:path";
+import { pipeline } from "node:stream";
+import {
+  challengeHeader, heartbeatMs, isBackendPath, keyHeader, keyType, maxAssetBytes, proof,
+  proofHeader, watchPath,
+} from "./protocol.mjs";
+
+const { ASSET_DIR, FRONTEND_HOST, FRONTEND_PORT, METRICS_PORT, SIGNING_KEY_FILE } = process.env;
+const assetDir = ASSET_DIR ?? "/assets";
+const manifest = readFileSync(join(assetDir, "assets.json"));
+const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+// All pods serving the same bytes share an instance. A rollout to different bytes fails
+// the desktop's instance check if kube-proxy sends an old session to a new pod.
+const instance = sha256(manifest);
+const assets = new Map(JSON.parse(manifest).map(([name, size, digest]) => ["/" + name, { name, size, digest }]));
+const key = createPrivateKey({
+  key: Buffer.from(readFileSync(SIGNING_KEY_FILE, "utf8"), "base64"),
+  format: "der",
+  type: "pkcs8",
+});
+if (key.asymmetricKeyType !== keyType) throw new Error("Expected an ML-DSA-44 signing key");
+const publicKey = createPublicKey(key).export({ format: "der", type: "spki" }).toString("base64url");
+const fingerprint = sha256(publicKey).slice(0, 24).match(/.{4}/g).join(" ");
+const signature = (...fields) => sign(null, proof(...fields), key).toString("base64url");
+const contentTypes = new Map(Object.entries({
+  ".css": "text/css; charset=utf-8",
+  ".glb": "model/gltf-binary",
+  ".html": "text/html; charset=utf-8",
+  ".ico": "image/x-icon",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".mp3": "audio/mpeg",
+  ".png": "image/png",
+  ".ttf": "font/ttf",
+  ".wasm": "application/wasm",
+  ".webmanifest": "application/manifest+json",
+  ".woff2": "font/woff2",
+  ".zst": "application/zstd",
+}));
+const emptyDigest = sha256("");
+const watches = new Set();
+const watchLimit = 64;
+const requests = new Map();
+let draining = false;
+
+function count(status) {
+  requests.set(status, (requests.get(status) ?? 0) + 1);
+}
+
+function openWatch(response, challenge) {
+  if (watches.size >= watchLimit) {
+    count(503);
+    response.writeHead(503).end();
+    return;
+  }
+  response.writeHead(200, {
+    [challengeHeader]: instance,
+    [keyHeader]: publicKey,
+    [proofHeader]: signature(challenge, instance),
+    "Cache-Control": "no-store, no-transform",
+    "Content-Type": "text/event-stream",
+  });
+  count(200);
+  response.write(": connected\n\n");
+  watches.add(response);
+  response.once("close", () => watches.delete(response));
+}
+
+const heartbeat = setInterval(() => {
+  for (const response of watches) {
+    if (!response.write(": ping\n\n")) response.destroy();
+  }
+}, heartbeatMs);
+heartbeat.unref();
+
+function sendAsset(request, response, challenge, target, path) {
+  const asset = assets.get(path === "/" ? "/index.html" : path) ??
+    (request.headers.accept?.includes("text/html") && !path.startsWith("/assets/") && !extname(path)
+      ? assets.get("/index.html") : undefined);
+  const status = asset ? (asset.size > maxAssetBytes ? 502 : 200) : 404;
+  const type = status === 200
+    ? contentTypes.get(extname(asset.name)) ?? "application/octet-stream"
+    : "";
+  const headers = {
+    [challengeHeader]: instance,
+    [proofHeader]: signature(challenge, instance, target, status, type, status === 200 ? asset.digest : emptyDigest),
+    "Cache-Control": "no-store, no-transform",
+    "Content-Length": status === 200 ? asset.size : 0,
+  };
+  if (type) headers["Content-Type"] = type;
+  response.writeHead(status, headers);
+  count(status);
+  if (status !== 200) {
+    response.end();
+    return;
+  }
+  pipeline(createReadStream(join(assetDir, "client", asset.name)), response, (error) => {
+    if (error && error.code !== "ERR_STREAM_PREMATURE_CLOSE") count(500);
+  });
+}
+
+const frontend = createServer({ headersTimeout: 5_000, requestTimeout: 10_000 }, (request, response) => {
+  const challenge = request.headers[challengeHeader];
+  const target = request.url;
+  if (draining || request.method !== "GET" || request.headers.host !== FRONTEND_HOST ||
+      typeof challenge !== "string" || !/^[a-f0-9]{32}$/.test(challenge) ||
+      !target?.startsWith("/") || target.startsWith("//")) {
+    count(404);
+    response.writeHead(404).end();
+    return;
+  }
+  let path;
+  try {
+    path = decodeURIComponent(target.split("?", 1)[0]);
+  } catch {
+    response.writeHead(400).end();
+    return;
+  }
+  if (path.includes("\\") || path.includes("\0") || /(?:^|\/)\.{1,2}(?:\/|$)/.test(path) ||
+      isBackendPath(path)) {
+    count(404);
+    response.writeHead(404).end();
+    return;
+  }
+  if (target === watchPath) {
+    openWatch(response, challenge);
+    return;
+  }
+  sendAsset(request, response, challenge, target, path);
+});
+frontend.maxConnections = 256;
+// Bound stalled transfers and dead watches. Valid SSE emits data every 15 seconds.
+frontend.setTimeout(60_000);
+
+const metrics = createServer((request, response) => {
+  if (request.method !== "GET" || request.url !== "/metrics") {
+    response.writeHead(404).end();
+    return;
+  }
+  response.writeHead(200, { "Content-Type": "text/plain; version=0.0.4" });
+  response.end([
+    "# TYPE t3_sidebar_requests_total counter",
+    ...[...requests].map(([status, value]) => `t3_sidebar_requests_total{status="${status}"} ${value}`),
+    "# TYPE t3_sidebar_watch_connections gauge",
+    `t3_sidebar_watch_connections ${watches.size}`,
+    "",
+  ].join("\n"));
+});
+metrics.listen(Number(METRICS_PORT ?? 9464), "0.0.0.0");
+frontend.listen(Number(FRONTEND_PORT ?? 5173), "0.0.0.0", () => {
+  console.log(`T3 Desktop frontend fingerprint: ${fingerprint}`);
+});
+
+process.once("SIGTERM", () => {
+  draining = true;
+  frontend.close();
+  metrics.close();
+  for (const response of watches) response.end();
+});
