@@ -193,7 +193,7 @@ export function everythingRows(items, expanded, routeKey) {
 
 function withoutAuto(className) {
   return typeof className === "string"
-    ? className.split(/\s+/).filter((name) => name && name !== "mt-auto").join(" ")
+    ? className.split(/\s+/).filter((name) => name && name !== "mt-auto" && name !== "mx-0.5").join(" ")
     : className;
 }
 

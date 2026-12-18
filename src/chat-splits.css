@@ -101,12 +101,15 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 .t3-section-drag[data-t3-section-drop="after"] { box-shadow: inset 0 -2px 0 var(--ring); }
 
 /* Section headers stick to the top and bottom of the list in section order. */
-/* Stuck headers cover the rows below them with the same surface as the sidebar. */
+/* Stuck headers span the full sidebar width and cover the rows below them with the sidebar surface. */
 .t3-section-sticky {
   position: sticky;
   z-index: 5;
+  margin-inline: calc(-1 * var(--sidebar-content-inset, 0.5rem));
+  padding-inline: calc(var(--sidebar-content-inset, 0.5rem) + 0.125rem);
   background-color: var(--sidebar);
   background-image: var(--surface-grain);
+  background-repeat: repeat;
   background-size: var(--surface-grain-size);
 }
 .t3-sticky-top-0 { top: 0rem; }

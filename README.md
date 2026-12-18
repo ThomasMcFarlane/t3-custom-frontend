@@ -4,8 +4,8 @@ Custom frontend patches and ML-DSA-44 signed asset server for T3 Desktop.
 
 ## Supported T3 Desktop release
 
-This repository targets T3 Desktop nightly `0.1.16-nightly.20261209.5967`
-(upstream commit `561a03aee5f1a6ce9889d5f455a1261ee071ce4f`).
+This repository targets T3 Desktop nightly `0.1.17-nightly.20261218.6431`
+(upstream commit `6da2eccc26c15a661ef1247c0630867f341a4308`).
 
 The asset builder (`src/build-assets.py`) copies an upstream T3 client bundle,
 applies all patches with strict single-anchor checks, and writes a SHA-256
