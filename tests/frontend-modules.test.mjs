@@ -131,7 +131,7 @@ test("sidebar-sections filters collapsed rows and orders sticky headers", () => 
   const fakeReact = {
     cloneElement: (el, props) => ({ ...el, props: { ...el.props, ...props } }),
   };
-  const header = (key) => ({ key, props: { className: "base mt-auto" } });
+  const header = (key) => ({ key, props: { className: "base mx-0.5 mt-auto" } });
   const row = (key) => ({ key, props: {} });
   const ordered = orderSidebarSections(
     fakeReact,
@@ -139,6 +139,8 @@ test("sidebar-sections filters collapsed rows and orders sticky headers", () => 
     ["pending", "everything"],
   );
   assert.equal(ordered[0].key, "trial-pending-header");
+  assert.doesNotMatch(ordered[0].props.className, /\bmx-0\.5\b/);
+  assert.doesNotMatch(ordered[0].props.className, /\bmt-auto\b/);
   assert.match(ordered[0].props.className, /t3-section-sticky/);
   assert.match(ordered[0].props.className, /t3-sticky-top-0/);
   assert.match(ordered[0].props.className, /t3-sticky-bottom-1/);
