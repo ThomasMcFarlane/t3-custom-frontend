@@ -1,6 +1,7 @@
 # T3 Custom Frontend
 
-Custom frontend patches and ML-DSA-44 signed asset server for T3 Desktop.
+Custom frontend patches and ML-DSA-44 signed asset server for
+[T3 Code](https://github.com/pingdotgg/t3code) Desktop.
 
 ![Sidebar with Pinned, Pending, Orchestrators and Everything else sections beside a chat transcript](docs/media/sidebar-sections.png)
 
@@ -9,7 +10,8 @@ All screenshots and recordings use example projects and threads only.
 ## Supported T3 Desktop release
 
 This repository targets T3 Desktop nightly `0.1.17-nightly.20261218.6431`
-(upstream commit `6da2eccc26c15a661ef1247c0630867f341a4308`).
+(upstream commit
+[`6da2eccc26c15a661ef1247c0630867f341a4308`](https://github.com/pingdotgg/t3code/commit/6da2eccc26c15a661ef1247c0630867f341a4308)).
 
 The asset builder (`src/build-assets.py`) copies an upstream T3 client bundle,
 applies all patches with strict single-anchor checks, and writes a SHA-256
