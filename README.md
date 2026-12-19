@@ -2,6 +2,10 @@
 
 Custom frontend patches and ML-DSA-44 signed asset server for T3 Desktop.
 
+![Sidebar with Pinned, Pending, Orchestrators and Everything else sections beside a chat transcript](docs/media/sidebar-sections.png)
+
+All screenshots and recordings use example projects and threads only.
+
 ## Supported T3 Desktop release
 
 This repository targets T3 Desktop nightly `0.1.17-nightly.20261218.6431`
@@ -27,6 +31,12 @@ asset manifest (`assets.json`). A missing anchor stops the build.
   close a pane. Closing a pane leaves its agent running. The workspace saves
   and restores the layout per Desktop profile.
 
+![Open two threads in new panels from the sidebar context menu](docs/media/split-panes.gif)
+
+![Drag the dividers to resize panes](docs/media/resize-panes.gif)
+
+![Drag a pane by its breadcrumb handle and drop it in the centre of another pane to replace that chat](docs/media/move-pane.gif)
+
 ### Sidebar sections and ordering
 
 - **Pending** lists outstanding thread requests (approvals, questions, secret
@@ -43,11 +53,17 @@ asset manifest (`assets.json`). A missing anchor stops the build.
   sections. Section headers stick to the top and bottom of the list while
   scrolling; clicking a stuck header scrolls to that section.
 
+![Answer a question and open an approval from the Pending section](docs/media/pending.gif)
+
+![Drag section headers to reorder sidebar sections](docs/media/reorder-sections.gif)
+
 ### Provider ordering
 
 - Use the arrow buttons in **Settings → Providers** to change provider order in
   both Settings and the model picker. The order is saved per environment in
   local browser storage.
+
+![Move a provider down in Settings and see the new order in the model picker](docs/media/provider-order.gif)
 
 ## Usage
 
