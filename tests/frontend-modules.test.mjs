@@ -19,8 +19,10 @@ import {
 } from "../src/pending-requests.js";
 import { trialOrderProviders } from "../src/provider-order.js";
 import {
+  applyOrchestratorDisplayTitle,
   assignThreadToCustomGroup,
   createCustomGroup,
+  createFooterNewGroupButton,
   customGroupEmptyRow,
   customGroupThreadRow,
   customGroupsKey,
@@ -28,9 +30,12 @@ import {
   customSectionId,
   deleteCustomGroup,
   everythingRows,
+  formatOrchestratorDisplayTitle,
   getEffectiveSectionOrder,
   getSidebarState,
+  inboxTopRow,
   isGroupPinned,
+  isInboxThread,
   isOrchestratorThread,
   isSubagentThread,
   moveSection,
@@ -542,12 +547,32 @@ test("orchestrator hierarchy detects suffix, persists expand/collapse, and prese
     assert.equal(toggleBtn.props.className, "t3-orchestrator-toggle");
     assert.equal(toggleBtn.props["aria-expanded"], false);
     assert.equal(toggleBtn.props["aria-label"], "Expand 2 child threads");
-    // Chevron glyph only: no numeric count badge element rendered inside the toggle button.
-    assert.equal(toggleBtn.props.children.type, "span");
-    assert.equal(toggleBtn.props.children.props.className, "t3-orchestrator-chevron");
-    assert.equal(toggleBtn.props.children.props.children, "▸");
-    toggleBtn.props.onClick({ stopPropagation: () => {} });
+    // Chevron inline SVG only: points right (0deg) when collapsed and rotates down (90deg) when expanded.
+    const chevSvg = toggleBtn.props.children;
+    assert.equal(chevSvg.type, "svg");
+    assert.equal(chevSvg.props.className, "t3-orchestrator-chevron");
+    assert.equal(chevSvg.props["data-expanded"], "false");
+    assert.equal(chevSvg.props.children.type, "path");
+    assert.equal(chevSvg.props.children.props.d, "M6 4l4 4-4 4");
+    let blurred = false;
+    toggleBtn.props.onClick({
+      stopPropagation: () => {},
+      currentTarget: { blur: () => { blurred = true; } },
+    });
+    assert.equal(blurred, true);
     assert.equal(getSidebarState().orchestratorExpanded[orchKey], true);
+
+    // Expanded state marks chevron as expanded (rotated 90deg to point down).
+    const expandedParentEl = orchestratorParentRow(jsx, orchKey, "native-row", {
+      expanded: true,
+      childCount: 2,
+      originalTitle: "Core Orchestrator",
+    });
+    const expandedChev = expandedParentEl.props.children.props.children[0].props.children;
+    assert.equal(expandedChev.type, "svg");
+    assert.equal(expandedChev.props["data-expanded"], "true");
+    assert.match(expandedChev.props.className, /\bt3-orchestrator-chevron-expanded\b/);
+    assert.equal(expandedParentEl.props.children.props.children[1].props.title, "Core Orchestrator");
 
     // Parent row with 0 children renders NO chevron/toggle button at all.
     const emptyParentEl = orchestratorParentRow(jsx, "e1:o-empty", "native-row", {
@@ -984,26 +1009,44 @@ test("partitionSidebarThreads excludes naturally-settled threads and non-subagen
   assert.equal(result.claimedKeys.has("hq0:fork-active"), false);
 });
 
-test("chat-splits.css keeps tree connectors unclipped and preserves status dots and icons", () => {
+test("chat-splits.css removes tree guide lines, uses focus-visible, adds section spacing, and styles Inbox + footer New group", () => {
   const css = readFileSync(new URL("../src/chat-splits.css", import.meta.url), "utf8");
 
+  // 3. No vertical border-left or horizontal ::before tree guide lines; indentation depth only.
   const treeBlock = css.match(/\.t3-orchestrator-tree\s*\{([^}]*)\}/);
   assert.ok(treeBlock, "expected .t3-orchestrator-tree rule");
-  assert.match(treeBlock[1], /padding:\s*0;/);
+  assert.match(treeBlock[1], /padding:\s*0\s+0\s+0\s+18px;/);
+  assert.doesNotMatch(treeBlock[1], /border-left\s*:/);
 
   const childBodies = [...css.matchAll(/\.t3-orchestrator-child\s*\{([^}]*)\}/g)]
     .map((m) => m[1])
     .join("\n");
   assert.ok(childBodies.length > 0, "expected .t3-orchestrator-child rule");
-  assert.match(childBodies, /padding-left:\s*12px;/);
   assert.match(childBodies, /overflow-x:\s*clip;/);
+  assert.doesNotMatch(css, /\.t3-orchestrator-child::before/);
 
-  const connectorBlock = css.match(/\.t3-orchestrator-child::before\s*\{([^}]*)\}/);
-  assert.ok(connectorBlock, "expected .t3-orchestrator-child::before rule");
-  assert.match(connectorBlock[1], /left:\s*0;/);
-  assert.match(connectorBlock[1], /width:\s*8px;/);
-  assert.doesNotMatch(connectorBlock[1], /left:\s*-/);
+  // 2. Chevron rotation: right (0deg) collapsed, down (90deg) expanded.
+  assert.match(css, /\.t3-orchestrator-chevron\s*\{[^}]*transform:\s*rotate\(0deg\)/);
+  assert.match(css, /\.t3-orchestrator-chevron\[data-expanded="true"\][\s\S]*?transform:\s*rotate\(90deg\)/);
 
+  // 6. Never use :focus-within to trap hover controls or chevron after click; use :focus-visible.
+  assert.doesNotMatch(css, /\.t3-orchestrator-row:focus-within/);
+  assert.doesNotMatch(css, /\.t3-custom-thread-row:focus-within/);
+  assert.match(css, /\.t3-orchestrator-row:has\(:focus-visible\)\s+\.t3-orchestrator-toggle/);
+
+  // 4. Permanent sticky Inbox row at top.
+  assert.match(css, /\.t3-inbox-row\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;/);
+
+  // 7. Section header breathing room above non-first sections.
+  assert.match(css, /\.t3-section-header\s*\{[^}]*margin-top:\s*12px;/);
+  assert.match(css, /\.t3-section-header\.t3-section-first\s*\{[^}]*margin-top:\s*2px;/);
+
+  // 8. Footer icon-only New group button right-aligned.
+  assert.match(css, /\.t3-footer-new-group-item\s*\{[^}]*margin-left:\s*auto;/);
+  assert.match(css, /\.t3-footer-new-group-btn\s*\{/);
+  assert.doesNotMatch(css, /\.t3-custom-group-add-btn\s*\{/);
+
+  // Status icon / dot preservation on orchestrator rows.
   assert.match(
     css,
     /\.t3-orchestrator-row\s+\.group\\\/sidebar-status-slot\s*>\s*:first-child\s*>\s*span\s*>\s*span:not\(\.rounded-full\)/,
@@ -1020,4 +1063,216 @@ test("chat-splits.css keeps tree connectors unclipped and preserves status dots 
     css,
     /\.t3-orchestrator-row\s+\.group\\\/sidebar-status-slot\s*>\s*:first-child\s+svg\s*\{/,
   );
+});
+
+test("orchestrators in Pinned, Custom Groups, and Pending nest children without duplicating elevated threads", () => {
+  const mk = (id, title, extra = {}) => ({
+    environmentId: "e1",
+    id,
+    title,
+    projectId: extra.projectId ?? "p1",
+    updatedAt: extra.updatedAt ?? 1000,
+    archivedAt: null,
+    settledOverride: null,
+    ...extra,
+  });
+
+  const pinnedOrch = mk("o-pin", "Momento Orchestrator", { projectId: "p-mo", updatedAt: 5000 });
+  const pinnedOrchChild = mk("c-mo-1", "Momento task", { projectId: "p-mo", updatedAt: 4000 });
+  const pinnedOrchSub = mk("s-mo-1", "Momento subagent", {
+    projectId: "p-other",
+    updatedAt: 4500,
+    lineage: { parentThreadId: "o-pin", kind: "subagent" },
+  });
+  const elevatedPinnedChild = mk("c-mo-pin", "Pinned Momento task", { projectId: "p-mo", updatedAt: 6000 });
+
+  const customOrch = mk("o-cust", ".cluster Orchestrator", { projectId: "p-cl", updatedAt: 3000 });
+  const customOrchChild = mk("c-cl-1", "Cluster task", { projectId: "p-cl", updatedAt: 2500 });
+
+  const pendingOrch = mk("o-pend", "Auth Orchestrator", { projectId: "p-au", updatedAt: 7000 });
+  const pendingOrchChild = mk("c-au-1", "Auth task", { projectId: "p-au", updatedAt: 6500 });
+
+  const result = partitionSidebarThreads({
+    pinned: [pinnedOrch, elevatedPinnedChild],
+    active: [pinnedOrchChild, customOrch, customOrchChild, pendingOrch, pendingOrchChild],
+    allThreads: [pinnedOrch, pinnedOrchChild, pinnedOrchSub, elevatedPinnedChild, customOrch, customOrchChild, pendingOrch, pendingOrchChild],
+    connectedEnvironmentIds: ["e1"],
+    pendingKeys: new Set(["e1:o-pend"]),
+    customGroups: {
+      groups: [{ id: "g1", name: "Ops", expanded: true }],
+      assignments: { "e1:o-cust": "g1" },
+    },
+    orchestratorExpanded: { "e1:o-pin": true, "e1:o-cust": true, "e1:o-pend": true },
+    routeKey: null,
+  });
+
+  // None of these 3 elevated orchestrators appear in the Orchestrators shelf.
+  assert.equal(result.orchestratorGroups.length, 0);
+
+  // All 3 are indexed in orchestratorGroupsByKey with their non-elevated children.
+  const pinGrp = result.orchestratorGroupsByKey.get("e1:o-pin");
+  assert.ok(pinGrp);
+  assert.deepEqual(pinGrp.children.map((c) => c.thread.id), ["s-mo-1", "c-mo-1"]);
+  assert.deepEqual(pinGrp.visibleChildren.map((c) => c.thread.id), ["s-mo-1", "c-mo-1"]);
+
+  // Elevated pinned child stays in Pinned and is NOT duplicated under pinnedOrch.
+  assert.deepEqual(result.pinned.map((t) => t.id), ["o-pin", "c-mo-pin"]);
+
+  const custGrp = result.orchestratorGroupsByKey.get("e1:o-cust");
+  assert.ok(custGrp);
+  assert.deepEqual(custGrp.children.map((c) => c.thread.id), ["c-cl-1"]);
+
+  const pendGrp = result.orchestratorGroupsByKey.get("e1:o-pend");
+  assert.ok(pendGrp);
+  assert.deepEqual(pendGrp.children.map((c) => c.thread.id), ["c-au-1"]);
+
+  // Nested children are claimed so they do not duplicate in active.
+  assert.deepEqual(result.active, []);
+});
+
+test("permanent top Inbox row is extracted, deduplicated across all sections, and pinned above headers", () => {
+  const inbox = {
+    environmentId: "e1",
+    id: "t-inbox",
+    title: "  Inbox  ",
+    projectId: "p1",
+    updatedAt: 9000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const regular = {
+    environmentId: "e1",
+    id: "t-reg",
+    title: "Regular thread",
+    projectId: "p1",
+    updatedAt: 5000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+
+  assert.equal(isInboxThread(inbox), true);
+  assert.equal(isInboxThread({ title: "inbox" }), true);
+  assert.equal(isInboxThread({ title: "Inbox helper" }), false);
+
+  const result = partitionSidebarThreads({
+    pinned: [inbox],
+    active: [inbox, regular],
+    working: [inbox],
+    snoozed: [inbox],
+    settled: [inbox],
+    allThreads: [inbox, regular],
+    connectedEnvironmentIds: ["e1"],
+    pendingKeys: new Set(["e1:t-inbox"]),
+    customGroups: {
+      groups: [{ id: "g1", name: "Work", expanded: true }],
+      assignments: { "e1:t-inbox": "g1" },
+    },
+  });
+
+  assert.equal(result.inboxKey, "e1:t-inbox");
+  assert.equal(result.inboxThread.id, "t-inbox");
+  assert.deepEqual(result.pinned, []);
+  assert.deepEqual(result.customGroupThreads.get("g1"), []);
+  assert.deepEqual(result.active.map((t) => t.id), ["t-reg"]);
+  assert.deepEqual(result.working, []);
+  assert.deepEqual(result.snoozed, []);
+  assert.deepEqual(result.settled, []);
+
+  // inboxTopRow renders clean minimal single line with SVG icon, Inbox label, and optional status dot.
+  const jsx = (type, props, key) => ({ type, props, key });
+  let activated = null;
+  let blurred = false;
+  const rowEl = inboxTopRow(jsx, inbox, {
+    key: "e1:t-inbox",
+    current: true,
+    hasPending: true,
+    onActivate: (t) => { activated = t.id; },
+  });
+  assert.equal(rowEl.key, "trial-inbox-row");
+  assert.equal(rowEl.props["data-t3-inbox-row"], "true");
+  const btn = rowEl.props.children;
+  assert.equal(btn.props.children[0].type, "svg");
+  assert.equal(btn.props.children[1].props.children, "Inbox");
+  assert.match(btn.props.children[2].props.className, /t3-inbox-status-pending/);
+  btn.props.onClick({ currentTarget: { blur: () => { blurred = true; } } });
+  assert.equal(activated, "t-inbox");
+  assert.equal(blurred, true);
+
+  // orderSidebarSections pins inbox row first and offsets sticky headers below it.
+  const fakeReact = {
+    cloneElement: (el, props) => ({ ...el, props: { ...el.props, ...props } }),
+  };
+  const header = (key) => ({ key, props: { className: "base" } });
+  const ordered = orderSidebarSections(
+    fakeReact,
+    [header("everything-else-header"), rowEl, header("trial-pending-header")],
+    ["pending", "everything"],
+  );
+  assert.equal(ordered[0].key, "trial-inbox-row");
+  assert.equal(ordered[1].key, "trial-pending-header");
+  assert.match(ordered[1].props.className, /\bt3-section-first\b/);
+  assert.equal(ordered[1].props.style["--t3-inbox-offset"], "var(--t3-inbox-height, 2.25rem)");
+  assert.equal(ordered[2].key, "everything-else-header");
+  assert.doesNotMatch(ordered[2].props.className, /\bt3-section-first\b/);
+});
+
+test("formatOrchestratorDisplayTitle and applyOrchestratorDisplayTitle strip suffix visually while keeping full rename title", () => {
+  assert.equal(formatOrchestratorDisplayTitle("Momento Orchestrator"), "Momento");
+  assert.equal(formatOrchestratorDisplayTitle(".cluster orchestrator"), ".cluster");
+  assert.equal(formatOrchestratorDisplayTitle("Orchestrator"), "Orchestrator");
+  assert.equal(formatOrchestratorDisplayTitle("Regular Thread"), "Regular Thread");
+
+  const fakeReact = {
+    cloneElement: (el, props) => ({ ...el, props: { ...el.props, ...props } }),
+  };
+  let renamedWith = null;
+  const thread = { environmentId: "e1", id: "o1", title: "Momento Orchestrator" };
+  const row = {
+    props: {
+      thread,
+      onStartRename: (_ref, title) => { renamedWith = title; },
+    },
+  };
+  const patched = applyOrchestratorDisplayTitle(fakeReact, row, thread);
+  assert.equal(patched.props.thread.title, "Momento");
+  assert.equal(thread.title, "Momento Orchestrator");
+  patched.props.onStartRename({ id: "o1" }, "Momento");
+  assert.equal(renamedWith, "Momento Orchestrator");
+});
+
+test("createFooterNewGroupButton builds an icon-only right-aligned footer button", () => {
+  const createdElements = [];
+  const fakeDoc = {
+    createElement(tag) {
+      const el = {
+        tag,
+        className: "",
+        attrs: {},
+        children: [],
+        listeners: {},
+        setAttribute(k, v) { this.attrs[k] = v; },
+        appendChild(c) { this.children.push(c); },
+        addEventListener(ev, fn) { this.listeners[ev] = fn; },
+        blur() { this.blurred = true; },
+      };
+      createdElements.push(el);
+      return el;
+    },
+    createElementNS(_ns, tag) {
+      return this.createElement(tag);
+    },
+  };
+  let clicked = false;
+  const item = createFooterNewGroupButton(fakeDoc, () => { clicked = true; });
+  assert.equal(item.tag, "li");
+  assert.match(item.className, /t3-footer-new-group-item/);
+  const btn = item.children[0];
+  assert.equal(btn.tag, "button");
+  assert.equal(btn.title, "New group");
+  assert.equal(btn.attrs["aria-label"], "New group");
+  assert.equal(btn.children.length, 1);
+  assert.equal(btn.children[0].tag, "svg");
+  btn.listeners.click({ stopPropagation: () => {} });
+  assert.equal(clicked, true);
+  assert.equal(btn.blurred, true);
 });

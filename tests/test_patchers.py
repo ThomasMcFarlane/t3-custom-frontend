@@ -133,6 +133,9 @@ class PatcherTests(unittest.TestCase):
             "customGroupThreadRow",
             "customGroupEmptyRow",
             "customGroupCreatorRow",
+            "isOrchestratorThread",
+            "applyOrchestratorDisplayTitle",
+            "inboxTopRow",
             "orchestratorCardLayout",
             "orchestratorParentRow",
             "orchestratorChildrenGroup",
@@ -152,7 +155,10 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("isSubagent:Boolean(child.isSubagent)", build_assets)
         self.assertIn("trialSections.pinnedGroups,trialSections.customGroups.groups", build_assets)
         self.assertIn("orchestratorCardLayout", build_assets)
-        self.assertIn("layout:trialLayout??Cn,section:n,", build_assets)
+        self.assertIn("layout:trialLayout??(isOrchestratorThread(t)?orchestratorCardLayout:Cn),section:n,", build_assets)
+        self.assertIn("applyOrchestratorDisplayTitle(Z,el,thread)", build_assets)
+        self.assertIn("inboxTopRow(Q.jsx,trialInboxThread,", build_assets)
+        self.assertIn("trialOrchestratorGroupsByKey", build_assets)
         self.assertIn("orchestratorParentRow(", build_assets)
         self.assertIn("orchestratorChildrenGroup(", build_assets)
         self.assertIn("orchestratorChildRow(", build_assets)
@@ -163,7 +169,7 @@ class PatcherTests(unittest.TestCase):
             build_assets,
         )
         self.assertIn(
-            "trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,l))).map(({thread})=>thread);})",
+            "trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,l))).flatMap(({thread})=>trialExpandOrch(thread));})",
             build_assets,
         )
 
@@ -174,13 +180,19 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("--t3-sticky-top-index", css)
         self.assertNotIn("--t3-sticky-bottom-index", css)
         self.assertNotIn("t3-sticky-bottom", css)
+        self.assertIn(".t3-inbox-row", css)
         self.assertIn(".t3-section-header", css)
+        self.assertIn("margin-top: 12px;", css)
+        self.assertIn(".t3-footer-new-group-item", css)
         self.assertIn("overflow-x: clip;", css)
         self.assertIn("text-overflow: ellipsis;", css)
         self.assertIn(".t3-subagent-badge", css)
         self.assertIn(".t3-orchestrator-branch", css)
         self.assertIn(".t3-orchestrator-tree", css)
+        self.assertNotIn(".t3-orchestrator-child::before", css)
+        self.assertNotIn("border-left: 1px solid", css)
         self.assertIn(".t3-orchestrator-row:hover .t3-orchestrator-toggle", css)
+        self.assertNotIn(".t3-orchestrator-row:focus-within", css)
         self.assertIn("@media (hover: none)", css)
         self.assertNotIn(".t3-orchestrator-badge", css)
         self.assertIn(".t3-orchestrator-row .group\\/sidebar-status-slot > :first-child", css)

@@ -96,12 +96,84 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 }
 .t3-split-breadcrumb-button:hover { background: var(--accent); color: var(--foreground); }
 .t3-split-breadcrumb-handle { cursor: grab; }
-/* Sidebar section reordering, pinned groups, custom groups, and orchestrator hierarchy. */
+/* Sidebar section reordering, pinned groups, custom groups, Inbox row, and orchestrator hierarchy. */
+.t3-inbox-row {
+  position: sticky;
+  top: 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: var(--t3-inbox-height, 2.25rem);
+  margin-inline: calc(-1 * var(--sidebar-content-inset, 0.5rem));
+  padding: 2px calc(var(--sidebar-content-inset, 0.5rem) + 0.125rem);
+  overflow-x: clip;
+  background-color: var(--sidebar);
+  background-image: var(--surface-grain);
+  background-repeat: repeat;
+  background-size: var(--surface-grain-size);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.t3-inbox-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--control-radius, 6px);
+  background: transparent;
+  color: var(--sidebar-foreground, var(--foreground));
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: background-color 120ms ease;
+}
+.t3-inbox-btn:hover {
+  background: var(--sidebar-row-hover, var(--accent));
+}
+.t3-inbox-btn-active {
+  background: var(--sidebar-row-active, var(--accent));
+}
+.t3-inbox-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.t3-inbox-icon {
+  flex: none;
+  color: var(--sidebar-muted-foreground, var(--muted-foreground));
+}
+.t3-inbox-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3-inbox-status-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--ring, #3b82f6);
+}
+.t3-inbox-status-pending {
+  background: #f59e0b;
+}
+
 .t3-section-header {
   min-width: 0;
+  margin-top: 12px;
   margin-inline: calc(-1 * var(--sidebar-content-inset, 0.5rem));
   padding-inline: calc(var(--sidebar-content-inset, 0.5rem) + 0.125rem);
   overflow-x: clip;
+}
+.t3-section-header.t3-section-first {
+  margin-top: 2px;
 }
 .t3-section-drag {
   display: flex;
@@ -182,7 +254,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 .t3-section-sticky {
   position: sticky;
   z-index: 5;
-  top: calc(var(--t3-sticky-top-index, 0) * var(--t3-sticky-header-height, 2rem));
+  top: calc(var(--t3-inbox-offset, 0px) + var(--t3-sticky-top-index, 0) * var(--t3-sticky-header-height, 2rem));
   min-width: 0;
   margin-inline: calc(-1 * var(--sidebar-content-inset, 0.5rem));
   padding-inline: calc(var(--sidebar-content-inset, 0.5rem) + 0.125rem);
@@ -223,7 +295,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   transition: opacity 120ms ease;
 }
 .t3-custom-thread-row:hover .t3-custom-thread-unassign,
-.t3-custom-thread-row:focus-within .t3-custom-thread-unassign {
+.t3-custom-thread-row:has(:focus-visible) .t3-custom-thread-unassign {
   opacity: 1;
 }
 .t3-custom-group-empty {
@@ -236,42 +308,102 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.t3-custom-group-creator {
-  padding: 4px 6px;
-  min-width: 0;
+.t3-custom-group-creator-anchor {
+  display: contents;
 }
-.t3-custom-group-add-btn {
-  width: 100%;
-  padding: 4px 8px;
-  border: 1px dashed var(--border);
-  border-radius: 6px;
+.t3-footer-new-group-item {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+}
+.t3-footer-new-group-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--control-radius, 6px);
   background: transparent;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  text-align: left;
+  color: var(--sidebar-muted-foreground, var(--muted-foreground));
   cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
 }
-.t3-custom-group-add-btn:hover {
-  background: var(--accent);
-  color: var(--foreground);
+.t3-footer-new-group-btn:hover {
+  background: var(--sidebar-accent, var(--accent));
+  color: var(--sidebar-foreground, var(--foreground));
+}
+.t3-footer-new-group-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.t3-custom-group-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: color-mix(in srgb, #000 45%, transparent);
+}
+.t3-custom-group-modal {
+  width: min(320px, calc(100vw - 32px));
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--popover, var(--background));
+  color: var(--popover-foreground, var(--foreground));
+  box-shadow: 0 12px 32px color-mix(in srgb, #000 28%, transparent);
 }
 .t3-custom-group-form {
   display: flex;
+  flex-direction: column;
+  gap: 10px;
   min-width: 0;
+}
+.t3-custom-group-modal-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
 }
 .t3-custom-group-input {
   width: 100%;
   min-width: 0;
-  padding: 4px 8px;
+  padding: 6px 10px;
   border: 1px solid var(--ring);
   border-radius: 6px;
   background: var(--background);
   color: var(--foreground);
-  font-size: 12px;
+  font-size: 13px;
   outline: none;
+}
+.t3-custom-group-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.t3-custom-group-modal-btn {
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.t3-custom-group-modal-btn:hover {
+  background: var(--accent);
+}
+.t3-custom-group-modal-btn-primary {
+  border-color: transparent;
+  background: var(--primary, var(--foreground));
+  color: var(--primary-foreground, var(--background));
+}
+.t3-custom-group-modal-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* Orchestrator-grouped project hierarchy. */
@@ -303,8 +435,19 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   pointer-events: none;
   transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
 }
+.t3-orchestrator-chevron {
+  display: block;
+  width: 12px;
+  height: 12px;
+  transform: rotate(0deg);
+  transition: transform 120ms ease;
+}
+.t3-orchestrator-chevron[data-expanded="true"],
+.t3-orchestrator-chevron-expanded {
+  transform: rotate(90deg);
+}
 .t3-orchestrator-row:hover .t3-orchestrator-toggle,
-.t3-orchestrator-row:focus-within .t3-orchestrator-toggle,
+.t3-orchestrator-row:has(:focus-visible) .t3-orchestrator-toggle,
 .t3-orchestrator-toggle:focus-visible {
   opacity: 1;
   pointer-events: auto;
@@ -318,7 +461,8 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   outline-offset: -2px;
 }
 @media (prefers-reduced-motion: reduce) {
-  .t3-orchestrator-toggle {
+  .t3-orchestrator-toggle,
+  .t3-orchestrator-chevron {
     transition: none;
   }
 }
@@ -370,20 +514,20 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   pointer-events: none;
 }
 .t3-orchestrator-row:hover .group\/sidebar-status-slot:has(> :nth-child(2):not([data-jump-hint])) > :first-child,
-.t3-orchestrator-row:focus-within .group\/sidebar-status-slot:has(> :nth-child(2):not([data-jump-hint])) > :first-child {
+.t3-orchestrator-row:has(:focus-visible) .group\/sidebar-status-slot:has(> :nth-child(2):not([data-jump-hint])) > :first-child {
   position: absolute;
   right: 0;
   opacity: 0;
   pointer-events: none;
 }
 .t3-orchestrator-row:hover .group\/sidebar-status-slot > :nth-child(2):not([data-jump-hint]),
-.t3-orchestrator-row:focus-within .group\/sidebar-status-slot > :nth-child(2):not([data-jump-hint]) {
+.t3-orchestrator-row:has(:focus-visible) .group\/sidebar-status-slot > :nth-child(2):not([data-jump-hint]) {
   position: static;
   opacity: 1;
   pointer-events: auto;
 }
 
-/* Tree branch container with Ergon-inspired vertical hairline rail and short horizontal connectors. */
+/* Nested child threads shown purely via clean indentation depth (no tree guide lines). */
 .t3-orchestrator-branch {
   min-width: 0;
   overflow-x: clip;
@@ -394,26 +538,15 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   flex-direction: column;
   gap: 1px;
   min-width: 0;
-  margin: 2px 0 4px 14px;
-  padding: 0;
+  margin: 2px 0 4px 0;
+  padding: 0 0 0 18px;
   list-style: none;
-  border-left: 1px solid color-mix(in srgb, var(--border) 85%, var(--foreground) 15%);
 }
 .t3-orchestrator-child {
   position: relative;
   min-width: 0;
-  padding-left: 12px;
+  padding-left: 0;
   overflow-x: clip;
-}
-.t3-orchestrator-child::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 50%;
-  width: 8px;
-  height: 1px;
-  background: color-mix(in srgb, var(--border) 85%, var(--foreground) 15%);
-  pointer-events: none;
 }
 .t3-subagent-badge {
   flex: none;

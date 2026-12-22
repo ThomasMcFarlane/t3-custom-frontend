@@ -17,7 +17,8 @@ def patch_pending(patch, add_module):
     'import {useSidebarSections,toggleSection,toggleCustomGroupExpanded,sectionDragWrap,'
     'pinnedSection,orderSidebarSections,shownInView,partitionSidebarThreads,'
     'customSectionId,customHeaderKey,customGroupThreadRow,customGroupEmptyRow,'
-    'customGroupCreatorRow,orchestratorCardLayout,orchestratorParentRow,'
+    'customGroupCreatorRow,isOrchestratorThread,applyOrchestratorDisplayTitle,'
+    'inboxTopRow,orchestratorCardLayout,orchestratorParentRow,'
     'orchestratorChildrenGroup,orchestratorChildRow}'
     ' from "./trial-sidebar-sections.js";\n')
 
