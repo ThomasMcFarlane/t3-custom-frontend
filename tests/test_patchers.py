@@ -4,6 +4,7 @@ import importlib.util
 import py_compile
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -340,8 +341,8 @@ class PatcherTests(unittest.TestCase):
         modules = []
         bundles = []
 
-        def fake_patch(name, replacements, *, prefix=""):
-            bundles.append((name, replacements, prefix))
+        def fake_patch(name, replacements, *, prefix="", matcher=None):
+            bundles.append((name, replacements, prefix, matcher))
 
         def fake_add_module(source, target):
             modules.append((source, target))
@@ -349,10 +350,12 @@ class PatcherTests(unittest.TestCase):
 
         ns["patch_voice_reconnect"](fake_patch, fake_add_module)
         self.assertEqual(modules, [("voice-reconnect.mjs", "trial-voice-reconnect.mjs")])
-        self.assertEqual([b[0] for b in bundles], ["useEnvironmentSpeechInput", "collapsible"])
+        self.assertEqual([b[0] for b in bundles], ["voice-speech-input", "voice-session-controller"])
+        self.assertIs(bundles[0][3], ns["is_speech_input_bundle"])
+        self.assertIs(bundles[1][3], ns["is_voice_session_bundle"])
 
-        _, speech_transforms, speech_prefix = bundles[0]
-        _, collapsible_transforms, collapsible_prefix = bundles[1]
+        _, speech_transforms, speech_prefix, _ = bundles[0]
+        _, collapsible_transforms, collapsible_prefix, _ = bundles[1]
         self.assertIn("shouldPreserveVoiceSession", speech_prefix)
         self.assertIn("acquireVoiceSession", collapsible_prefix)
         self.assertEqual(len(speech_transforms), 3)
@@ -427,6 +430,113 @@ class PatcherTests(unittest.TestCase):
 
         build_assets = (SRC / "build-assets.py").read_text()
         self.assertIn('"voice-reconnect"', build_assets)
+
+    def test_patch_voice_reconnect_content_lookup_and_0_1_17_layout(self):
+        ns = runpy.run_path(str(SRC / "patch-voice-reconnect.py"))
+        if str(SRC) not in sys.path:
+            sys.path.insert(0, str(SRC))
+        build_assets = load_module(SRC / "build-assets.py", "build_assets_lookup_test")
+
+        speech_0_1_17 = (
+            "function Je(e){"
+            "let{session:z,destinationSession:B}=fe(R),V=se(z),H=V.target?.ownerKey===e.ownerKey;"
+            "let at=(0,L.useRef)(e.ownerKey);"
+            "(t!==e.ownerKey||e.disabled)&&(at.current=e.ownerKey,G.current+=1,"
+            "t===e.ownerKey?z?.ownerKey===e.ownerKey&&z.cancel():z?.ownerChanged(t));"
+            "let o={commitDraft:(e,t)=>{a()?q.current.input.disabled||q.current.input.commitDraft(e,t):i?.commitStoredText(e)}};"
+            "let St=g===null?!!f.localDefaultEnvironmentId||!!f.offerFirstRunSetup&&e.offerSetup!==!1:m||p!==null;"
+            "let Tt=(W||St)&&!Ae&&typeof navigator<`u`&&!!navigator.mediaDevices?.getUserMedia&&typeof AudioWorkletNode<`u`,Et=f.environmentId;"
+            "return Tt;}"
+        )
+        ctrl_0_1_17 = (
+            "class kR{constructor(e){"
+            "let i=e.prepared?bR({...r,prepared:e.prepared,cloudProvider:e.cloudProvider,cloudModel:e.cloudModel,onText:fn}):SR(r);"
+            "}}"
+            "function PR(e,t){return e.key.prepared===t.prepared&&e.key.grantId===t.grantId&&e.key.cloudProvider===t.cloudProvider&&e.key.cloudModel===t.cloudModel}"
+            "function FR(e){for(let t of AR.keys())if(PR(t,e))return t;return null}"
+            "function IR(e){let t=FR(e)??new kR(e);AR.set(t,(AR.get(t)??0)+1);for(let e of jR)e();let n=!1;return()=>{if(n)return;n=!0;let e=(AR.get(t)??1)-1;if(e>0)AR.set(t,e);else{AR.delete(t),t.dispose();for(let e of jR)e()}}}"
+            "function zR(e){"
+            "let{cloudProvider:o,cloudModel:s}=e,c=e.onDevice?null:e.prepared,l=e.onDevice||c?e.grantId:null,u=l!==null||n===!0;"
+            "let d=()=>{if(u&&typeof navigator<`u`)return IR({prepared:c,grantId:l,cloudProvider:o,cloudModel:s})};"
+            "let p=()=>u?FR({prepared:c,grantId:l,cloudProvider:o,cloudModel:s}):null;"
+            "return {d,p};}"
+        )
+
+        # Content-based lookup finds arbitrary Vite chunk names and rejects 0 or >1 matches
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            assets = dist / "assets"
+            assets.mkdir()
+            (assets / "unrelated-abc.js").write_text("export const x = 1;\n")
+            (assets / "ComposerSpeechButton-DIwDDjdn.js").write_text(speech_0_1_17)
+            (assets / "PierreEntryIcon-D4B9lXOK.js").write_text(ctrl_0_1_17)
+
+            found_speech = build_assets.find_bundle_by_signature(
+                dist, ns["is_speech_input_bundle"], "voice-speech-input"
+            )
+            found_ctrl = build_assets.find_bundle_by_signature(
+                dist, ns["is_voice_session_bundle"], "voice-session-controller"
+            )
+            self.assertEqual(found_speech.name, "ComposerSpeechButton-DIwDDjdn.js")
+            self.assertEqual(found_ctrl.name, "PierreEntryIcon-D4B9lXOK.js")
+
+            # Duplicate match must raise ValueError
+            (assets / "ComposerSpeechButton-dup.js").write_text(speech_0_1_17)
+            with self.assertRaises(ValueError):
+                build_assets.find_bundle_by_signature(
+                    dist, ns["is_speech_input_bundle"], "voice-speech-input"
+                )
+
+            # Missing match must raise ValueError
+            (assets / "PierreEntryIcon-D4B9lXOK.js").unlink()
+            with self.assertRaises(ValueError):
+                build_assets.find_bundle_by_signature(
+                    dist, ns["is_voice_session_bundle"], "voice-session-controller"
+                )
+
+        # Patch transforms on 0.1.17 layout
+        patched_speech = ns["SPEECH_IMPORTS"] + ns["patch_speech_available"](
+            ns["patch_speech_commit_draft"](ns["patch_speech_disabled_effect"](speech_0_1_17))
+        )
+        self.assertIn("shouldPreserveVoiceSession(z,e.ownerKey)", patched_speech)
+        self.assertIn(
+            "commitDraft:(e,t)=>{a()?q.current.input.commitDraft(e,t):i?.commitStoredText(e)}",
+            patched_speech,
+        )
+        self.assertIn(
+            "Tt=(shouldPreserveVoiceSession(z,e.ownerKey)||(W||St))"
+            "&&!Ae&&typeof navigator<`u`&&!!navigator.mediaDevices?.getUserMedia&&typeof AudioWorkletNode<`u`",
+            patched_speech,
+        )
+
+        patched_ctrl = ns["COLLAPSIBLE_IMPORTS"] + ns["patch_collapsible_session_lifecycle"](
+            ns["patch_collapsible_live_prepared"](ctrl_0_1_17)
+        )
+        self.assertIn(
+            "get prepared(){return e.prepared},cloudProvider:e.cloudProvider,cloudModel:e.cloudModel,",
+            patched_ctrl,
+        )
+        self.assertIn("function PR(e,t){return matchVoiceSession(e,t)}", patched_ctrl)
+        self.assertIn("acquireVoiceSession(AR,jR,e,trialKey=>new kR(trialKey))", patched_ctrl)
+        self.assertIn(
+            "if(u&&typeof navigator<`u`)return IR({prepared:c,grantId:l,cloudProvider:o,cloudModel:s,onDevice:c===null})",
+            patched_ctrl,
+        )
+        self.assertIn(
+            "selectVoiceSession(AR,{prepared:c,grantId:u?l:e.grantId,cloudProvider:o,cloudModel:s,onDevice:u&&c===null},u)",
+            patched_ctrl,
+        )
+
+        # Both patched 0.1.17 outputs must be valid JS modules
+        with tempfile.TemporaryDirectory() as tmp:
+            for fname, content in (
+                ("ComposerSpeechButton-0.1.17.mjs", patched_speech),
+                ("PierreEntryIcon-0.1.17.mjs", patched_ctrl),
+            ):
+                mjs = Path(tmp) / fname
+                mjs.write_text(content)
+                res = subprocess.run(["node", "--check", str(mjs)], capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
 
 
 if __name__ == "__main__":

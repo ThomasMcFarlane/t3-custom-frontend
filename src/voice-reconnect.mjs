@@ -66,13 +66,14 @@ function disposeSession(sessions, listeners, session) {
 }
 
 export function selectVoiceSession(sessions, key, ready) {
-  if (!key || key.grantId == null) return null;
+  if (!key) return null;
   if (ready) {
     for (const session of sessions.keys()) {
       if (matchVoiceSession(session, key)) return session;
     }
     return null;
   }
+  if (key.grantId == null) return null;
   for (const session of sessions.keys()) {
     if (
       matchesVoiceDestination(session.key, key, { checkOnDevice: false }) &&

@@ -266,3 +266,27 @@ test("selectVoiceSession returns preserved on-device session while ready is fals
   assert.equal(s1.disposed, true);
   assert.equal(sessions.size, 0);
 });
+
+test("selectVoiceSession supports ready raw-audio sessions with null grantId", () => {
+  const sessions = new Map();
+  const listeners = new Set();
+  const rawAudioKey = {
+    prepared: null,
+    grantId: null,
+    cloudProvider: undefined,
+    cloudModel: undefined,
+    onDevice: true,
+  };
+
+  const release = acquireVoiceSession(sessions, listeners, rawAudioKey, (k) =>
+    makeFakeSession(k, { phase: "recording" })
+  );
+  const s = selectVoiceSession(sessions, rawAudioKey, true);
+  assert.ok(s);
+  assert.equal(selectVoiceSession(sessions, rawAudioKey, false), null);
+
+  s.setState({ phase: "idle", error: null, errorAction: null });
+  release();
+  assert.equal(s.disposed, true);
+  assert.equal(sessions.size, 0);
+});
