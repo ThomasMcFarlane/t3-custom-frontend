@@ -239,7 +239,7 @@ def add_module(source, target):
     shutil.copyfile(Path(__file__).with_name(source), dist / "assets" / target)
 
 
-for feature in ("pending", "provider-order", "reply-chips"):
+for feature in ("pending", "provider-order", "reply-chips", "voice-reconnect"):
     patch = runpy.run_path(str(Path(__file__).with_name(f"patch-{feature}.py")))
     patch[f"patch_{feature.replace('-', '_')}"](patch_bundle, add_module)
 
