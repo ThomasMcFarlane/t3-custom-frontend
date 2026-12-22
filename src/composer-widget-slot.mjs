@@ -1,12 +1,20 @@
 import {
+  ALLOWED_WIDGET_SCOPES,
+  DEFAULT_WIDGETS_STORAGE_KEY,
+  RUNTIME_CONFIG_PATH,
   WIDGET_PROTOCOL,
   deliverComposerMessage,
+  deriveWidgetScope,
   executeOpenThreadRequest,
+  expandWidgetUrlTemplate,
+  extractDefaultWidgetsFromPayload,
   findIframeElement,
   getHostOpenThreadHandler,
   getSharedComposerBridge,
   isTrustedComposerFrame,
+  mergeDefaultWidgetLists,
   normaliseRequestId,
+  validateDefaultWidgetEntry,
 } from "./t3-composer-bridge.mjs";
 import {
   getAttentionFeedRegistry,
@@ -14,7 +22,17 @@ import {
   getWidgetAttentionStore,
 } from "./widget-attention.mjs";
 
-export { WIDGET_PROTOCOL };
+export {
+  ALLOWED_WIDGET_SCOPES,
+  DEFAULT_WIDGETS_STORAGE_KEY,
+  RUNTIME_CONFIG_PATH,
+  WIDGET_PROTOCOL,
+  deriveWidgetScope,
+  expandWidgetUrlTemplate,
+  extractDefaultWidgetsFromPayload,
+  mergeDefaultWidgetLists,
+  validateDefaultWidgetEntry,
+};
 export const PINNED_WIDGET_STORAGE_PREFIX = "t3code:composer-widgets:v1:";
 export const MIN_WIDGET_HEIGHT = 28;
 export const DEFAULT_EMBED_HEIGHT = 40;
@@ -687,6 +705,200 @@ export function getPinnedWidgetStore() {
   return sharedPinnedStore;
 }
 
+function readWindowRuntimeConfig(windowImpl) {
+  try {
+    const raw = windowImpl?.__T3_INFINITY_CONFIG__;
+    if (raw === undefined || raw === null) return EMPTY_LIST;
+    return extractDefaultWidgetsFromPayload(raw);
+  } catch {
+    return EMPTY_LIST;
+  }
+}
+
+function readStorageRuntimeConfig(storage, storageKey) {
+  if (!storage || !storageKey) return EMPTY_LIST;
+  let raw = null;
+  try {
+    raw = storage.getItem(storageKey);
+  } catch {
+    return EMPTY_LIST;
+  }
+  if (typeof raw !== "string" || !raw.trim()) return EMPTY_LIST;
+  try {
+    return extractDefaultWidgetsFromPayload(JSON.parse(raw));
+  } catch {
+    return EMPTY_LIST;
+  }
+}
+
+export function createRuntimeConfigStore({
+  windowImpl = globalThis.window ?? null,
+  storage = getDefaultStorage(windowImpl),
+  fetchImpl = typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null,
+  configUrl = RUNTIME_CONFIG_PATH,
+  storageKey = DEFAULT_WIDGETS_STORAGE_KEY,
+  attentionFeedRegistry = null,
+} = {}) {
+  const listeners = new Set();
+  let serverWidgets = EMPTY_LIST;
+  let snapshot = EMPTY_LIST;
+  let snapshotSignature = "[]";
+  let loadPromise = null;
+
+  function registerAttentionFeeds(widgets) {
+    if (!attentionFeedRegistry?.register || !Array.isArray(widgets)) return;
+    for (const widget of widgets) {
+      if (typeof widget?.attentionFeed !== "string" || !widget.attentionFeed.trim()) continue;
+      const expandedFeedUrl = expandWidgetUrlTemplate(widget.attentionFeed, {});
+      if (!expandedFeedUrl) continue;
+      attentionFeedRegistry.register({
+        id: widget.widgetId,
+        url: expandedFeedUrl,
+      });
+    }
+  }
+
+  function recompute(shouldNotify = false) {
+    const windowWidgets = readWindowRuntimeConfig(windowImpl);
+    const storageWidgets = readStorageRuntimeConfig(storage, storageKey);
+    const merged = mergeDefaultWidgetLists(serverWidgets, windowWidgets, storageWidgets);
+    const nextSignature = JSON.stringify(merged);
+    if (nextSignature === snapshotSignature) {
+      registerAttentionFeeds(snapshot);
+      return false;
+    }
+    snapshot = merged.length > 0 ? merged : EMPTY_LIST;
+    snapshotSignature = nextSignature;
+    registerAttentionFeeds(snapshot);
+    if (shouldNotify) {
+      for (const listener of listeners) listener();
+    }
+    return true;
+  }
+
+  function load() {
+    if (loadPromise) return loadPromise;
+    if (typeof fetchImpl !== "function" || !configUrl) {
+      loadPromise = Promise.resolve(snapshot);
+      return loadPromise;
+    }
+    loadPromise = Promise.resolve()
+      .then(() => fetchImpl(configUrl, { cache: "no-store" }))
+      .then((response) => {
+        if (!response || !response.ok) return null;
+        return response.json();
+      })
+      .then((payload) => {
+        if (payload !== null && payload !== undefined) {
+          serverWidgets = extractDefaultWidgetsFromPayload(payload);
+          recompute(true);
+        }
+        return snapshot;
+      })
+      .catch(() => snapshot);
+    return loadPromise;
+  }
+
+  function refresh() {
+    return recompute(true);
+  }
+
+  function subscribe(listener) {
+    listeners.add(listener);
+    void load();
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  function getSnapshot() {
+    return snapshot;
+  }
+
+  recompute(false);
+
+  return {
+    load,
+    refresh,
+    subscribe,
+    getSnapshot,
+  };
+}
+
+let sharedRuntimeConfigStore = null;
+export function getRuntimeConfigStore() {
+  if (!sharedRuntimeConfigStore) {
+    sharedRuntimeConfigStore = createRuntimeConfigStore({
+      attentionFeedRegistry: getAttentionFeedRegistry(),
+    });
+  }
+  return sharedRuntimeConfigStore;
+}
+
+export function mergeDefaultAndPinnedWidgets(defaultWidgets, pinnedWidgets, context = {}) {
+  const defaults = Array.isArray(defaultWidgets) ? defaultWidgets : EMPTY_LIST;
+  const pinned = Array.isArray(pinnedWidgets) ? pinnedWidgets : EMPTY_LIST;
+  if (defaults.length === 0) return pinned;
+
+  const scope = deriveWidgetScope(context);
+  const resolvedProjectKey = deriveProjectKey(context.projectKey, context.workspacePath);
+  const expansionContext = {
+    ...context,
+    scope,
+    projectKey: resolvedProjectKey,
+    project: resolvedProjectKey || context.projectName || "",
+  };
+
+  const pinnedById = new Map();
+  for (const widget of pinned) {
+    if (widget?.widgetId) pinnedById.set(widget.widgetId, widget);
+  }
+
+  const merged = [];
+  const usedIds = new Set();
+
+  for (const def of defaults) {
+    if (!def || typeof def !== "object" || !def.widgetId) continue;
+    if (Array.isArray(def.scopes) && !def.scopes.includes(scope)) continue;
+
+    const pinnedOverride = pinnedById.get(def.widgetId);
+    if (pinnedOverride) {
+      merged.push(pinnedOverride);
+      usedIds.add(def.widgetId);
+      continue;
+    }
+
+    const expandedUrl = expandWidgetUrlTemplate(def.url, expansionContext);
+    const normalised = normalisePinnedWidget({
+      widgetId: def.widgetId,
+      kind: "url",
+      title: def.title,
+      url: expandedUrl,
+      height: def.height,
+      collapsed: Boolean(def.defaultCollapsed),
+      updatedAt: 1,
+    });
+    if (!normalised) continue;
+
+    merged.push(Object.freeze({
+      ...normalised,
+      isDefault: true,
+      defaultCollapsed: Boolean(def.defaultCollapsed),
+      attentionFeed: def.attentionFeed ?? null,
+      scopes: def.scopes ?? null,
+    }));
+    usedIds.add(def.widgetId);
+  }
+
+  for (const widget of pinned) {
+    if (!widget?.widgetId || usedIds.has(widget.widgetId)) continue;
+    merged.push(widget);
+    usedIds.add(widget.widgetId);
+  }
+
+  return merged.length > 0 ? Object.freeze(merged) : EMPTY_LIST;
+}
+
 function safePostToEmbed(iframeWindow, widgetOrigin, message) {
   if (!iframeWindow || iframeWindow.closed || typeof iframeWindow.postMessage !== "function") return;
   try {
@@ -957,6 +1169,7 @@ export function ComposerWidgetSlot({
   threadTitle = null,
   themeStore = getThemeStore(),
   pinnedStore = getPinnedWidgetStore(),
+  runtimeConfigStore = getRuntimeConfigStore(),
   openThread = undefined,
 }) {
   const { useCallback, useState, useSyncExternalStore } = React;
@@ -969,7 +1182,12 @@ export function ComposerWidgetSlot({
   const getPinnedSnapshot = useCallback(() => pinnedStore.getForChat(chatKey), [pinnedStore, chatKey]);
   const pinnedWidgets = useSyncExternalStore(subscribePinned, getPinnedSnapshot, getPinnedSnapshot);
 
+  const subscribeConfig = useCallback((listener) => runtimeConfigStore.subscribe(listener), [runtimeConfigStore]);
+  const getConfigSnapshot = useCallback(() => runtimeConfigStore.getSnapshot(), [runtimeConfigStore]);
+  const defaultWidgets = useSyncExternalStore(subscribeConfig, getConfigSnapshot, getConfigSnapshot);
+
   const [embedVisibility, setEmbedVisibility] = useState(() => ({}));
+  const [dismissedDefaultsByChat, setDismissedDefaultsByChat] = useState(() => ({}));
   const handleVisibilityChange = useCallback((widgetId, visible) => {
     setEmbedVisibility((prev) => {
       const next = Boolean(visible);
@@ -978,9 +1196,25 @@ export function ComposerWidgetSlot({
     });
   }, []);
 
-  if (pinnedWidgets.length === 0) {
-    return null;
-  }
+  const dismissKey = chatKey ?? "__global__";
+  const dismissedForChat = dismissedDefaultsByChat[dismissKey] ?? null;
+
+  const dismissDefaultWidget = useCallback((widgetId) => {
+    setDismissedDefaultsByChat((prev) => ({
+      ...prev,
+      [dismissKey]: { ...(prev[dismissKey] ?? {}), [widgetId]: true },
+    }));
+  }, [dismissKey]);
+
+  const restoreDefaultWidget = useCallback((widgetId) => {
+    setDismissedDefaultsByChat((prev) => {
+      const current = prev[dismissKey];
+      if (!current || !current[widgetId]) return prev;
+      const nextChat = { ...current };
+      delete nextChat[widgetId];
+      return { ...prev, [dismissKey]: nextChat };
+    });
+  }, [dismissKey]);
 
   const resolvedProjectKey = deriveProjectKey(projectKey, workspacePath);
   const context = {
@@ -994,7 +1228,13 @@ export function ComposerWidgetSlot({
     theme,
   };
 
-  const hasVisible = pinnedWidgets.some((widget) => {
+  const slotWidgets = mergeDefaultAndPinnedWidgets(defaultWidgets, pinnedWidgets, context);
+  if (slotWidgets.length === 0) {
+    return null;
+  }
+
+  const hasVisible = slotWidgets.some((widget) => {
+    if (widget.isDefault && dismissedForChat?.[widget.widgetId]) return true;
     if (widget.kind === "html") return true;
     return embedVisibility[widget.widgetId] !== false;
   });
@@ -1003,15 +1243,31 @@ export function ComposerWidgetSlot({
     className: "t3-composer-widget-slot",
     "data-t3-composer-widget-slot": "true",
     "data-has-visible": hasVisible ? "true" : "false",
-    children: pinnedWidgets.map((widget) =>
-      widget.kind === "url"
+    children: slotWidgets.map((widget) => {
+      if (widget.isDefault && dismissedForChat?.[widget.widgetId]) {
+        const label = widget.title || widget.widgetId;
+        return jsx("button", {
+          type: "button",
+          className: "t3-composer-default-restore",
+          "data-t3-default-widget-restore": widget.widgetId,
+          title: `Show ${label}`,
+          "aria-label": `Show ${label}`,
+          onClick: () => restoreDefaultWidget(widget.widgetId),
+          children: `▸ ${label}`,
+        }, `restore:${widget.widgetId}`);
+      }
+      return widget.kind === "url"
         ? jsx(EmbedWidgetFrame, {
             React,
             jsx,
             widget,
             context,
             onVisibilityChange: handleVisibilityChange,
-            onUnpin: () => pinnedStore.unpin(chatKey, widget.widgetId),
+            onUnpin: () => (
+              widget.isDefault
+                ? dismissDefaultWidget(widget.widgetId)
+                : pinnedStore.unpin(chatKey, widget.widgetId)
+            ),
             openThread,
           }, `embed:${widget.widgetId}`)
         : jsx(PinnedWidgetCard, {
@@ -1019,6 +1275,7 @@ export function ComposerWidgetSlot({
             widget,
             onToggle: () => pinnedStore.toggleCollapsed(chatKey, widget.widgetId),
             onUnpin: () => pinnedStore.unpin(chatKey, widget.widgetId),
-          }, `pinned:${widget.widgetId}`)),
+          }, `pinned:${widget.widgetId}`);
+    }),
   });
 }
