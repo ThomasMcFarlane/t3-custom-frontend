@@ -12,14 +12,21 @@ def patch_pending(patch, add_module):
          "function trialUsePendingRequests(){return vf(trialPendingAtom);}"
          "function trialUseThreadShells(){return vf(km.threadShellsAtom);}"
          "function Yae(e){"),
+        ("o.contextMenu.show(_F({trialSplit:!0,",
+         "o.contextMenu.show(appendCustomGroupContextMenu(_F({trialSplit:!0,"),
+        ("confirmsDelete:T},i),t,n,{minWidth:176})",
+         "confirmsDelete:T},i),c),t,n,{minWidth:176})"),
+        ("case`ungroup`:jr(CU([u]));return;",
+         "case`trial:unassign-custom-group`:unassignThreadFromCustomGroup(c);return;case`ungroup`:jr(CU([u]));return;"),
     ], prefix='import {createTrialPendingAtom,pendingThreadGroups,pendingFallbackRow,selectPendingThread}'
     ' from "./trial-pending-requests.js";\n'
     'import {useSidebarSections,toggleSection,toggleCustomGroupExpanded,sectionDragWrap,'
     'pinnedSection,orderSidebarSections,shownInView,partitionSidebarThreads,'
     'customSectionId,customHeaderKey,customGroupThreadRow,customGroupEmptyRow,'
     'customGroupCreatorRow,isOrchestratorThread,applyOrchestratorDisplayTitle,'
-    'inboxTopRow,orchestratorCardLayout,orchestratorParentRow,'
-    'orchestratorChildrenGroup,orchestratorChildRow}'
+    'inboxTopRow,isSectionCompact,orchestratorCardLayout,orchestratorParentRow,'
+    'orchestratorChildrenGroup,orchestratorChildRow,'
+    'appendCustomGroupContextMenu,unassignThreadFromCustomGroup}'
     ' from "./trial-sidebar-sections.js";\n')
 
     patch("ChatView", [

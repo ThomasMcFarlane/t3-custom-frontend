@@ -139,11 +139,14 @@ class PatcherTests(unittest.TestCase):
             "isOrchestratorThread",
             "applyOrchestratorDisplayTitle",
             "inboxTopRow",
+            "isSectionCompact",
             "orchestratorCardLayout",
             "orchestratorParentRow",
             "orchestratorChildrenGroup",
             "orchestratorChildRow",
             "toggleCustomGroupExpanded",
+            "appendCustomGroupContextMenu",
+            "unassignThreadFromCustomGroup",
         ):
             self.assertIn(symbol, main_prefix)
 
@@ -156,9 +159,10 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("trialAllThreads=trialUseThreadShells()", build_assets)
         self.assertIn("trialAllThreads.find(e=>RX(e)===c)", build_assets)
         self.assertIn("isSubagent:Boolean(child.isSubagent)", build_assets)
-        self.assertIn("trialSections.pinnedGroups,trialSections.customGroups.groups", build_assets)
+        self.assertIn("trialSections.pinnedGroups,trialSections.customGroups.groups,trialSections.compactSections", build_assets)
         self.assertIn("orchestratorCardLayout", build_assets)
-        self.assertIn("layout:trialLayout??(isOrchestratorThread(t)?orchestratorCardLayout:Cn),section:n,", build_assets)
+        self.assertIn("isSectionCompact(", build_assets)
+        self.assertIn("layout:trialLayout??Cn,section:n,", build_assets)
         self.assertIn("applyOrchestratorDisplayTitle(Z,el,thread)", build_assets)
         self.assertIn("inboxTopRow(Q.jsx,trialInboxThread,", build_assets)
         self.assertIn("trialOrchestratorGroupsByKey", build_assets)
@@ -198,7 +202,11 @@ class PatcherTests(unittest.TestCase):
         self.assertNotIn(".t3-orchestrator-row:focus-within", css)
         self.assertIn("@media (hover: none)", css)
         self.assertNotIn(".t3-orchestrator-badge", css)
-        self.assertIn(".t3-orchestrator-row .group\\/sidebar-status-slot > :first-child", css)
+        self.assertIn(".t3-compact-row .group\\/sidebar-status-slot > :first-child", css)
+        self.assertIn(".t3-section-menu-popover", css)
+        self.assertIn(".t3-custom-group-compact-option", css)
+        self.assertNotIn(".t3-inbox-status-dot", css)
+        self.assertNotIn(".t3-custom-thread-unassign", css)
         self.assertNotIn(".t3-sticky-top-2 {", css)
 
     def test_patch_reply_chips_registers_module_and_transforms_timeline(self):
