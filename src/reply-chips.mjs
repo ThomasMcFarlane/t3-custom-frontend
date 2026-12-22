@@ -1,7 +1,7 @@
 // Agent-to-user message reply chips: line-level marker parser, timeline
 // resolver, scroll-to-highlight controller, and React block renderer.
 
-const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
+const FENCE_OPEN_RE = /^\s*(?:(`{3,})[^`]*$|(~{3,}))/;
 const REPLY_ID_ONLY_RE = /^\s*\[\[reply:\s*id=([^\s"\]]+)\s*\]\]\s*$/;
 const REPLY_QUOTE_ONLY_RE = /^\s*\[\[reply:\s*"((?:\\.|[^"\\])+)"\s*\]\]\s*$/;
 const REPLY_ID_AND_QUOTE_RE = /^\s*\[\[reply:\s*id=([^\s"\]]+)\s+"((?:\\.|[^"\\])+)"\s*\]\]\s*$/;
@@ -17,6 +17,7 @@ export const REPLY_CHIP_CLASS =
   "no-underline! wrap-break-word hover:bg-black/14 dark:bg-black/35 dark:hover:bg-black/50";
 
 const activeHighlightTimers = new WeakMap();
+let activeScrollPoll = null;
 
 function unescapeQuote(raw) {
   return raw.replace(/\\(["\\])/g, "$1");
@@ -118,7 +119,7 @@ export function parseReplyBlocks(text, { isStreaming = false } = {}) {
 
     const fenceMatch = FENCE_OPEN_RE.exec(line);
     if (fenceMatch) {
-      activeFence = fenceMatch[1];
+      activeFence = fenceMatch[1] ?? fenceMatch[2];
       currentLines.push(line);
       continue;
     }
@@ -300,6 +301,9 @@ export function scrollToAndHighlightReply({
   requestFrame = typeof requestAnimationFrame === "function"
     ? requestAnimationFrame
     : (cb) => setTimeout(cb, 0),
+  cancelFrame = typeof cancelAnimationFrame === "function"
+    ? cancelAnimationFrame
+    : (id) => clearTimeout(id),
   durationMs = HIGHLIGHT_DURATION_MS,
   maxFrames = MAX_MOUNT_POLL_FRAMES,
 }) {
@@ -307,9 +311,15 @@ export function scrollToAndHighlightReply({
     return false;
   }
 
+  if (activeScrollPoll) {
+    activeScrollPoll.cancel();
+    activeScrollPoll = null;
+  }
+
   const list = listRef?.current ?? null;
   const scrollRoot = typeof list?.getScrollableNode === "function" ? list.getScrollableNode() : null;
 
+  let usedListScroll = false;
   if (list && typeof list.scrollToIndex === "function") {
     try {
       const result = list.scrollToIndex({
@@ -320,35 +330,58 @@ export function scrollToAndHighlightReply({
       if (result && typeof result.catch === "function") {
         result.catch(() => {});
       }
+      usedListScroll = true;
     } catch {
       // Fall through to DOM fallback below.
     }
-  } else {
+  }
+
+  if (!usedListScroll) {
     const immediateEl = findUserMessageElement(scrollRoot, target.messageId);
     if (immediateEl && typeof immediateEl.scrollIntoView === "function") {
       immediateEl.scrollIntoView({ behavior: "smooth", block: "center" });
     }
   }
 
+  let cancelled = false;
+  let frameHandle = null;
+  const pollState = {
+    cancel() {
+      cancelled = true;
+      if (frameHandle !== null && typeof cancelFrame === "function") {
+        cancelFrame(frameHandle);
+        frameHandle = null;
+      }
+    },
+  };
+  activeScrollPoll = pollState;
+
   let frames = 0;
   const poll = () => {
+    frameHandle = null;
+    if (cancelled || activeScrollPoll !== pollState) {
+      return;
+    }
     const el = findUserMessageElement(scrollRoot, target.messageId);
     if (el) {
-      if (!list || typeof list.scrollToIndex !== "function") {
-        if (typeof el.scrollIntoView === "function") {
-          el.scrollIntoView({ behavior: "smooth", block: "center" });
-        }
+      if (activeScrollPoll === pollState) {
+        activeScrollPoll = null;
+      }
+      if (!usedListScroll && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
       }
       pulseReplyHighlight(el, durationMs);
       return;
     }
     frames += 1;
     if (frames < maxFrames) {
-      requestFrame(poll);
+      frameHandle = requestFrame(poll);
+    } else if (activeScrollPoll === pollState) {
+      activeScrollPoll = null;
     }
   };
 
-  requestFrame(poll);
+  frameHandle = requestFrame(poll);
   return true;
 }
 

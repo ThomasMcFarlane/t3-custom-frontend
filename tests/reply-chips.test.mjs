@@ -92,6 +92,19 @@ test("parseReplyBlocks ignores markers inside backtick and tilde fenced code blo
   });
 });
 
+test("parseReplyBlocks does not treat a single-line inline code span as an unclosed fence", () => {
+  const md = [
+    "```foo```",
+    '[[reply:id=u-1]]',
+    "Still parsed after inline code span.",
+  ].join("\n");
+
+  assert.deepEqual(parseReplyBlocks(md), [
+    { reply: null, markdown: "```foo```" },
+    { reply: { id: "u-1", quote: null }, markdown: "Still parsed after inline code span." },
+  ]);
+});
+
 test("parseReplyBlocks suppresses incomplete trailing [[reply: lines only while streaming outside fences", () => {
   const partial = 'Answer body\n[[reply:"partial quote';
   assert.deepEqual(parseReplyBlocks(partial, { isStreaming: true }), [
@@ -322,5 +335,184 @@ test("scrollToAndHighlightReply polls requestAnimationFrame until mounted and pu
     assert.equal(attrs.has("data-trial-reply-highlight"), false);
   } finally {
     globalThis.document = originalDocument;
+  }
+});
+
+test("scrollToAndHighlightReply falls back to scrollIntoView when scrollToIndex throws", async () => {
+  const attrs = new Map();
+  const scrollIntoViewCalls = [];
+  const fakeElement = {
+    offsetWidth: 100,
+    setAttribute(name, value) {
+      attrs.set(name, value);
+    },
+    removeAttribute(name) {
+      attrs.delete(name);
+    },
+    scrollIntoView(opts) {
+      scrollIntoViewCalls.push(opts);
+    },
+  };
+
+  let mounted = false;
+  const fakeRoot = {
+    querySelector(selector) {
+      assert.equal(selector, '[data-message-id="u-2"][data-message-role="user"]');
+      return mounted ? fakeElement : null;
+    },
+  };
+
+  // Case 1: already mounted when scrollToIndex throws -> immediate scrollIntoView
+  mounted = true;
+  const framesImmediate = [];
+  const okImmediate = scrollToAndHighlightReply({
+    target: { messageId: "u-2", rowIndex: 2, previewText: "hi", resolved: true },
+    listRef: {
+      current: {
+        scrollToIndex() {
+          throw new Error("list not ready");
+        },
+        getScrollableNode: () => fakeRoot,
+      },
+    },
+    requestFrame: (cb) => framesImmediate.push(cb),
+    durationMs: 20,
+  });
+
+  assert.equal(okImmediate, true);
+  assert.deepEqual(scrollIntoViewCalls, [{ behavior: "smooth", block: "center" }]);
+  framesImmediate.shift()();
+  assert.equal(attrs.get("data-trial-reply-highlight"), "true");
+
+  // Case 2: not yet mounted when scrollToIndex throws -> poll fallback calls scrollIntoView
+  scrollIntoViewCalls.length = 0;
+  attrs.clear();
+  mounted = false;
+  const framesDelayed = [];
+  const okDelayed = scrollToAndHighlightReply({
+    target: { messageId: "u-2", rowIndex: 2, previewText: "hi", resolved: true },
+    listRef: {
+      current: {
+        scrollToIndex() {
+          throw new Error("list not ready");
+        },
+        getScrollableNode: () => fakeRoot,
+      },
+    },
+    requestFrame: (cb) => framesDelayed.push(cb),
+    durationMs: 20,
+  });
+
+  assert.equal(okDelayed, true);
+  assert.equal(scrollIntoViewCalls.length, 0);
+  mounted = true;
+  framesDelayed.shift()();
+  assert.deepEqual(scrollIntoViewCalls, [{ behavior: "smooth", block: "center" }]);
+  assert.equal(attrs.get("data-trial-reply-highlight"), "true");
+
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.equal(attrs.has("data-trial-reply-highlight"), false);
+});
+
+test("scrollToAndHighlightReply cancels the prior RAF poll on rapid clicks", async () => {
+  const attrsA = new Map();
+  const attrsB = new Map();
+  const makeEl = (attrs) => ({
+    offsetWidth: 100,
+    setAttribute(name, value) {
+      attrs.set(name, value);
+    },
+    removeAttribute(name) {
+      attrs.delete(name);
+    },
+  });
+  const elA = makeEl(attrsA);
+  const elB = makeEl(attrsB);
+
+  let mountedA = false;
+  let mountedB = false;
+  const fakeRoot = {
+    querySelector(selector) {
+      if (selector === '[data-message-id="u-1"][data-message-role="user"]') {
+        return mountedA ? elA : null;
+      }
+      if (selector === '[data-message-id="u-2"][data-message-role="user"]') {
+        return mountedB ? elB : null;
+      }
+      return null;
+    },
+  };
+
+  let nextId = 1;
+  const scheduled = new Map();
+  const cancelledIds = [];
+  const originalRaf = globalThis.requestAnimationFrame;
+  const originalCaf = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextId++;
+    scheduled.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    cancelledIds.push(id);
+    scheduled.delete(id);
+  };
+
+  try {
+    const listRef = {
+      current: {
+        scrollToIndex() {},
+        getScrollableNode: () => fakeRoot,
+      },
+    };
+
+    // Click 1 starts polling for u-1 (handle 1)
+    assert.equal(
+      scrollToAndHighlightReply({
+        target: { messageId: "u-1", rowIndex: 0, previewText: "first", resolved: true },
+        listRef,
+        durationMs: 25,
+      }),
+      true,
+    );
+    assert.deepEqual([...scheduled.keys()], [1]);
+
+    // Advance one frame while u-1 is still unmounted so it re-queues (handle 2)
+    const firstPoll = scheduled.get(1);
+    scheduled.delete(1);
+    firstPoll();
+    assert.deepEqual([...scheduled.keys()], [2]);
+    const staleCallback = scheduled.get(2);
+
+    // Rapid click 2 targets u-2 -> must cancel handle 2 and schedule handle 3
+    assert.equal(
+      scrollToAndHighlightReply({
+        target: { messageId: "u-2", rowIndex: 2, previewText: "second", resolved: true },
+        listRef,
+        durationMs: 25,
+      }),
+      true,
+    );
+    assert.deepEqual(cancelledIds, [2]);
+    assert.deepEqual([...scheduled.keys()], [3]);
+
+    // Even if u-1 mounts and the stale callback somehow runs, u-1 must not be highlighted
+    mountedA = true;
+    mountedB = true;
+    staleCallback();
+    assert.equal(attrsA.has("data-trial-reply-highlight"), false);
+
+    // Running the active poll highlights u-2 only
+    const activePoll = scheduled.get(3);
+    scheduled.delete(3);
+    activePoll();
+    assert.equal(attrsA.has("data-trial-reply-highlight"), false);
+    assert.equal(attrsB.get("data-trial-reply-highlight"), "true");
+
+    await new Promise((resolve) => setTimeout(resolve, 45));
+    assert.equal(attrsB.has("data-trial-reply-highlight"), false);
+  } finally {
+    globalThis.requestAnimationFrame = originalRaf;
+    globalThis.cancelAnimationFrame = originalCaf;
   }
 });
