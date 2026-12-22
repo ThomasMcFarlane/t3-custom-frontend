@@ -568,6 +568,78 @@ class PatcherTests(unittest.TestCase):
                 res = subprocess.run(["node", "--check", str(mjs)], capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_patch_reload_guard_registers_modules_and_transforms_bundles(self):
+        ns = runpy.run_path(str(SRC / "patch-reload-guard.py"))
+        modules = []
+        patches = []
+
+        def fake_patch(name, replacements, *, prefix="", matcher=None):
+            patches.append((name, replacements, prefix, matcher))
+
+        def fake_add(src, target):
+            modules.append((src, target))
+
+        ns["patch_reload_guard"](fake_patch, fake_add)
+        self.assertEqual(
+            modules,
+            [
+                ("reload-guard.mjs", "reload-guard.mjs"),
+                ("reload-guard.css", "reload-guard.css"),
+            ],
+        )
+        self.assertEqual(
+            [p[0] for p in patches],
+            ["preload-helper-reload-guard", "router-reload-guard"],
+        )
+
+        preload_sample = (
+            "var i={reloadScheduled:!1},a=0,o=new WeakSet,s=new WeakSet;"
+            "function t(){return!0}"
+            "function d(){return t()?(i.reloadScheduled=!0,!0):!1}"
+            "function f(){window.addEventListener(`vite:preloadError`,e=>{let t=e.payload;"
+            "a>0&&typeof t==`object`&&t?setTimeout(()=>{(!o.has(t)||s.has(t))&&d()},0):"
+            "d()&&e.preventDefault()})}"
+        )
+        router_sample = (
+            "function Q3(e,t){let n,r,i,a,o=()=>(n||=e().then(e=>{n=void 0,r=e[t??`default`]}).catch(e=>{"
+            "if(i=e,Io(i)&&i instanceof Error&&typeof window<`u`&&typeof sessionStorage<`u`){"
+            "let e=`tanstack_router_reload:${i.message}`;"
+            "sessionStorage.getItem(e)||(sessionStorage.setItem(e,`1`),a=!0)}}),n),"
+            "s=function(e){if(a)throw window.location.reload(),new Promise(()=>{});if(i)throw i;return null};"
+            "return s}"
+        )
+
+        self.assertTrue(ns["is_preload_helper_bundle"](preload_sample))
+        self.assertFalse(ns["is_preload_helper_bundle"](router_sample))
+        self.assertTrue(ns["is_router_reload_bundle"](router_sample))
+        self.assertFalse(ns["is_router_reload_bundle"](preload_sample))
+
+        patched_preload = ns["PRELOAD_IMPORTS"] + ns["patch_preload_helper_reload"](preload_sample)
+        self.assertIn("trialGetSharedReloadGuard();", patched_preload)
+        self.assertIn("trialGuardedReload(", patched_preload)
+        self.assertIn("reason:`vite:preloadError`", patched_preload)
+
+        patched_router = ns["ROUTER_IMPORTS"] + ns["patch_router_lazy_reload"](router_sample)
+        self.assertIn("trialGuardedReload(", patched_router)
+        self.assertIn("reason:`tanstack-router-reload`", patched_router)
+
+        # Duplicate anchor must fail fast
+        with self.assertRaises(ValueError):
+            ns["patch_preload_helper_reload"](preload_sample + preload_sample)
+        with self.assertRaises(ValueError):
+            ns["patch_router_lazy_reload"](router_sample + router_sample)
+
+        # Patched outputs must be valid JS modules
+        with tempfile.TemporaryDirectory() as tmp:
+            for fname, content in (
+                ("preload-helper.mjs", patched_preload),
+                ("main-router.mjs", patched_router),
+            ):
+                mjs = Path(tmp) / fname
+                mjs.write_text(content)
+                res = subprocess.run(["node", "--check", str(mjs)], capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

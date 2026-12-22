@@ -324,7 +324,7 @@ def main(argv=None):
         shutil.copyfile(Path(__file__).with_name(source), dist / "assets" / target)
 
 
-    for feature in ("pending", "provider-order", "reply-chips", "voice-reconnect"):
+    for feature in ("pending", "provider-order", "reply-chips", "voice-reconnect", "reload-guard"):
         patch = runpy.run_path(str(Path(__file__).with_name(f"patch-{feature}.py")))
         patch[f"patch_{feature.replace('-', '_')}"](patch_bundle, add_module)
 

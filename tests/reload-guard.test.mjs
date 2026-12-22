@@ -1,0 +1,468 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import {
+  RELOAD_BANNER_ID,
+  createReloadGuard,
+  hasActiveVoiceDomIndicator,
+  hasUnsentComposerText,
+  readEditorText,
+} from "../src/reload-guard.mjs";
+import {
+  acquireVoiceSession,
+  hasActiveVoiceSession,
+  resetTrackedVoiceSessionsForTests,
+} from "../src/voice-reconnect.mjs";
+
+function makeFakeElement({
+  tagName = "DIV",
+  value = "",
+  textContent = "",
+  className = "",
+  attrs = {},
+  isContentEditable = false,
+  hidden = false,
+  inert = false,
+  disabled = false,
+  readOnly = false,
+  closestMatches = {},
+} = {}) {
+  const listeners = new Map();
+  const children = [];
+  const el = {
+    tagName,
+    value,
+    textContent,
+    className,
+    isContentEditable,
+    hidden,
+    inert,
+    disabled,
+    readOnly,
+    children,
+    parentNode: null,
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null;
+    },
+    setAttribute(name, val) {
+      attrs[name] = String(val);
+    },
+    closest(selector) {
+      for (const [key, match] of Object.entries(closestMatches)) {
+        if (selector.includes(key)) return match;
+      }
+      return null;
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    click() {
+      for (const fn of listeners.get("click") ?? []) fn({ target: el });
+    },
+    appendChild(child) {
+      child.parentNode = el;
+      children.push(child);
+      return child;
+    },
+    remove() {
+      if (!el.parentNode) return;
+      const idx = el.parentNode.children.indexOf(el);
+      if (idx >= 0) el.parentNode.children.splice(idx, 1);
+      el.parentNode = null;
+    },
+  };
+  return el;
+}
+
+function makeFakeDom({ editors = [], voiceIndicators = [], activeElement = null } = {}) {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const body = makeFakeElement({ tagName: "BODY" });
+
+  const documentImpl = {
+    body,
+    activeElement,
+    createElement(tag) {
+      return makeFakeElement({ tagName: tag.toUpperCase() });
+    },
+    querySelectorAll(selector) {
+      if (selector.includes("composer") || selector.includes("textbox") || selector.includes("textarea") || selector.includes("lexical") || selector.includes("split-chat")) {
+        return editors;
+      }
+      return [];
+    },
+    querySelector(selector) {
+      if (selector.includes("speech") || selector.includes("aria-pressed")) {
+        return voiceIndicators.find((el) => !el.hidden) ?? null;
+      }
+      return null;
+    },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn);
+    },
+    dispatch(type, event) {
+      for (const fn of docListeners.get(type) ?? []) fn(event);
+    },
+  };
+
+  let reloadCount = 0;
+  const windowImpl = {
+    location: {
+      reload() {
+        reloadCount += 1;
+      },
+    },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      winListeners.get(type)?.delete(fn);
+    },
+    dispatch(type, event) {
+      for (const fn of winListeners.get(type) ?? []) fn(event);
+    },
+    get reloadCount() {
+      return reloadCount;
+    },
+  };
+
+  return { documentImpl, windowImpl, body };
+}
+
+function makeFakeClock(initialNow = 1000) {
+  let currentNow = initialNow;
+  let nextId = 1;
+  const timeouts = new Map();
+  const intervals = new Map();
+
+  return {
+    now: () => currentNow,
+    setTimeoutImpl(fn, ms) {
+      const id = nextId++;
+      timeouts.set(id, { fn, at: currentNow + ms });
+      return id;
+    },
+    clearTimeoutImpl(id) {
+      timeouts.delete(id);
+    },
+    setIntervalImpl(fn, ms) {
+      const id = nextId++;
+      intervals.set(id, { fn, every: ms, nextAt: currentNow + ms });
+      return id;
+    },
+    clearIntervalImpl(id) {
+      intervals.delete(id);
+    },
+    advance(ms) {
+      const target = currentNow + ms;
+      while (true) {
+        let nextTime = Infinity;
+        let nextKind = null;
+        let nextKey = null;
+        for (const [id, item] of timeouts) {
+          if (item.at <= target && item.at < nextTime) {
+            nextTime = item.at;
+            nextKind = "timeout";
+            nextKey = id;
+          }
+        }
+        for (const [id, item] of intervals) {
+          if (item.nextAt <= target && item.nextAt < nextTime) {
+            nextTime = item.nextAt;
+            nextKind = "interval";
+            nextKey = id;
+          }
+        }
+        if (nextKind === null) break;
+        currentNow = nextTime;
+        if (nextKind === "timeout") {
+          const item = timeouts.get(nextKey);
+          timeouts.delete(nextKey);
+          item.fn();
+        } else {
+          const item = intervals.get(nextKey);
+          item.nextAt = currentNow + item.every;
+          item.fn();
+        }
+      }
+      currentNow = target;
+    },
+  };
+}
+
+test("voice-reconnect tracks active and retryable voice sessions globally", () => {
+  resetTrackedVoiceSessionsForTests();
+  const sessions = new Map();
+  const listeners = new Set();
+  const subs = new Set();
+  const session = {
+    key: { prepared: { id: 1 }, grantId: "g1", cloudProvider: "openai", cloudModel: "whisper", onDevice: false },
+    state: { phase: "recording" },
+    disposed: false,
+    subscribe(fn) {
+      subs.add(fn);
+      return () => subs.delete(fn);
+    },
+    dispose() {
+      this.disposed = true;
+    },
+  };
+
+  assert.equal(hasActiveVoiceSession(), false);
+  const release = acquireVoiceSession(sessions, listeners, session.key, () => session);
+  assert.equal(hasActiveVoiceSession(), true);
+
+  session.state = { phase: "transcribing" };
+  assert.equal(hasActiveVoiceSession(), true);
+
+  session.state = { phase: "error", errorCode: "transcription-failed" };
+  assert.equal(hasActiveVoiceSession(), true);
+
+  session.state = { phase: "idle" };
+  assert.equal(hasActiveVoiceSession(), false);
+
+  release();
+  assert.equal(hasActiveVoiceSession(), false);
+  resetTrackedVoiceSessionsForTests();
+});
+
+test("reload guard allows immediate reload when idle", () => {
+  const { documentImpl, windowImpl, body } = makeFakeDom();
+  const clock = makeFakeClock();
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+    ...clock,
+  });
+  guard.install();
+
+  let ran = 0;
+  const res = guard.requestReload(() => {
+    ran += 1;
+    return true;
+  });
+  assert.equal(res.reloaded, true);
+  assert.equal(res.deferred, false);
+  assert.equal(ran, 1);
+  assert.equal(body.children.length, 0);
+  guard.uninstall();
+});
+
+test("reload guard defers reload while voice input is active and reloads after quiet grace period", () => {
+  const { documentImpl, windowImpl, body } = makeFakeDom();
+  const clock = makeFakeClock();
+  let voiceActive = true;
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => voiceActive,
+    idleReloadDelayMs: 2000,
+    pollIntervalMs: 500,
+    ...clock,
+  });
+  guard.install();
+
+  let ran = 0;
+  const res = guard.requestReload(() => {
+    ran += 1;
+    return true;
+  });
+  assert.equal(res.reloaded, false);
+  assert.equal(res.deferred, true);
+  assert.equal(res.blockReason, "voice");
+  assert.equal(ran, 0);
+  assert.equal(body.children.length, 1);
+  assert.equal(body.children[0].id, RELOAD_BANNER_ID);
+
+  // Stays blocked while voice remains active.
+  clock.advance(5000);
+  assert.equal(ran, 0);
+
+  // Voice ends -> poll notices idle -> 2s grace period elapses -> reload fires.
+  voiceActive = false;
+  clock.advance(1000);
+  assert.equal(ran, 0);
+  clock.advance(2000);
+  assert.equal(ran, 1);
+  assert.equal(body.children.length, 0);
+  guard.uninstall();
+});
+
+test("reload guard defers reload when composer has unsent text and cancels grace timer if typing resumes", () => {
+  const composer = makeFakeElement({
+    tagName: "DIV",
+    isContentEditable: true,
+    textContent: "Draft prompt in progress",
+    attrs: { contenteditable: "true", role: "textbox" },
+    closestMatches: { composer: true },
+  });
+  const { documentImpl, windowImpl, body } = makeFakeDom({
+    editors: [composer],
+    activeElement: composer,
+  });
+  const clock = makeFakeClock();
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+    typingGraceMs: 10_000,
+    idleReloadDelayMs: 2_000,
+    pollIntervalMs: 500,
+    ...clock,
+  });
+  guard.install();
+
+  let ran = 0;
+  const res = guard.requestReload(() => {
+    ran += 1;
+    return true;
+  });
+  assert.equal(res.deferred, true);
+  assert.equal(res.blockReason, "draft");
+  assert.equal(ran, 0);
+
+  // User clears composer -> grace period starts on next poll.
+  composer.textContent = "";
+  clock.advance(1000);
+  assert.equal(ran, 0);
+
+  // User starts typing again before the 2s grace period finishes -> timer cancelled!
+  documentImpl.dispatch("keydown", { target: composer, key: "a" });
+  clock.advance(2500);
+  assert.equal(ran, 0);
+  assert.equal(guard.getBlockReason(), "typing");
+
+  // After typing grace (10s) expires + poll + 2s idle grace -> reload fires.
+  clock.advance(10_500);
+  assert.equal(ran, 1);
+  assert.equal(body.children.length, 0);
+  guard.uninstall();
+});
+
+test("reload guard supports manual Reload now and Dismiss banner buttons", () => {
+  const composer = makeFakeElement({
+    tagName: "TEXTAREA",
+    value: "Unsent text",
+  });
+  const { documentImpl, windowImpl, body } = makeFakeDom({ editors: [composer] });
+  const clock = makeFakeClock();
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+    ...clock,
+  });
+  guard.install();
+
+  let ran = 0;
+  guard.requestReload(() => {
+    ran += 1;
+    return true;
+  });
+  const banner = body.children[0];
+  const actions = banner.children[1];
+  const reloadBtn = actions.children[0];
+  const dismissBtn = actions.children[1];
+
+  // Dismiss hides banner and cancels automatic reload even when composer becomes empty.
+  dismissBtn.click();
+  assert.equal(body.children.length, 0);
+  composer.value = "";
+  clock.advance(5000);
+  assert.equal(ran, 0);
+
+  // A new reload request shows the banner again; clicking Reload now runs immediately.
+  composer.value = "Another draft";
+  guard.requestReload(() => {
+    ran += 1;
+    return true;
+  });
+  const banner2 = body.children[0];
+  banner2.children[1].children[0].click();
+  assert.equal(ran, 1);
+  assert.equal(body.children.length, 0);
+  guard.uninstall();
+});
+
+test("beforeunload guard prompts only while voice or draft is active, not when idle or reloading manually", () => {
+  const composer = makeFakeElement({ tagName: "TEXTAREA", value: "" });
+  const { documentImpl, windowImpl } = makeFakeDom({ editors: [composer] });
+  let voiceActive = false;
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => voiceActive,
+  });
+  guard.install();
+
+  // Idle -> does not prevent unload.
+  const idleEvent = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+  windowImpl.dispatch("beforeunload", idleEvent);
+  assert.equal(idleEvent.defaultPrevented, false);
+
+  // Voice active -> prevents unload.
+  voiceActive = true;
+  const voiceEvent = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+  windowImpl.dispatch("beforeunload", voiceEvent);
+  assert.equal(voiceEvent.defaultPrevented, true);
+  assert.equal(voiceEvent.returnValue, "");
+
+  // Unsent draft -> prevents unload.
+  voiceActive = false;
+  composer.value = "unsent";
+  const draftEvent = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+  windowImpl.dispatch("beforeunload", draftEvent);
+  assert.equal(draftEvent.defaultPrevented, true);
+
+  // Deliberate manual "Reload now" bypasses beforeunload so it does not double-prompt.
+  guard.requestReload(() => {
+    const manualEvent = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    windowImpl.dispatch("beforeunload", manualEvent);
+    assert.equal(manualEvent.defaultPrevented, false);
+    return true;
+  });
+  guard.triggerPendingReloadNow();
+  guard.uninstall();
+});
+
+test("editor and voice DOM helpers ignore zero-width spaces, hidden editors, and xterm helper textareas", () => {
+  const zwspEditor = makeFakeElement({
+    tagName: "DIV",
+    isContentEditable: true,
+    textContent: "\u200B  \n ",
+    attrs: { contenteditable: "true" },
+  });
+  const xtermTextarea = makeFakeElement({
+    tagName: "TEXTAREA",
+    value: "terminal buffer",
+    className: "xterm-helper-textarea",
+  });
+  const hiddenComposer = makeFakeElement({
+    tagName: "TEXTAREA",
+    value: "hidden pane",
+    hidden: true,
+  });
+  const { documentImpl } = makeFakeDom({
+    editors: [zwspEditor, xtermTextarea, hiddenComposer],
+    voiceIndicators: [makeFakeElement({ tagName: "BUTTON", attrs: { "aria-pressed": "true" } })],
+  });
+
+  assert.equal(readEditorText(zwspEditor), "");
+  assert.equal(hasUnsentComposerText(documentImpl), false);
+  assert.equal(hasActiveVoiceDomIndicator(documentImpl), true);
+});
+
+test("reload-guard.css constrains banner width and wrapping for desktop and 360px mobile", () => {
+  const css = readFileSync(new URL("../src/reload-guard.css", import.meta.url), "utf8");
+  assert.match(css, /max-width:\s*min\(420px,\s*calc\(100vw - 32px\)\)/);
+  assert.match(css, /min-width:\s*0/);
+  assert.match(css, /overflow-wrap:\s*anywhere/);
+  assert.match(css, /@media\s*\(max-width:\s*480px\)/);
+});
