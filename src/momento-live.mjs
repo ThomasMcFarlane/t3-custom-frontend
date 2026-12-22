@@ -822,6 +822,21 @@ export function normaliseSnapshot(raw, project = null) {
       assignee: item.assignee ?? null,
       owner: item.owner ?? null,
       progress: typeof item.progress === "number" ? item.progress : null,
+      etaAt: item.eta_at ?? item.etaAt ?? item.target_at ?? item.due_at ?? item.lease?.expires_at ?? null,
+      description: typeof item.description === "string" && item.description.trim() ? item.description.trim() : null,
+      notes: typeof item.notes === "string" && item.notes.trim()
+        ? item.notes.trim()
+        : typeof item.status_note === "string" && item.status_note.trim()
+          ? item.status_note.trim()
+          : typeof item.next_step === "string" && item.next_step.trim()
+            ? item.next_step.trim()
+            : null,
+      url: typeof item.url === "string" && item.url.trim() ? item.url.trim() : null,
+      prUrl: typeof item.pr_url === "string" && item.pr_url.trim()
+        ? item.pr_url.trim()
+        : typeof item.pull_request_url === "string" && item.pull_request_url.trim()
+          ? item.pull_request_url.trim()
+          : null,
       updatedAt: item.updated_at ?? null,
       revision: typeof item.revision === "number" ? item.revision : null,
       lease: item.lease

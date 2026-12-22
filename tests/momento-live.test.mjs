@@ -387,13 +387,21 @@ test("createStickyWidgetRegistry hosts Momento and future OpenUI widgets", () =>
   assert.deepEqual(registry.list().map((w) => w.id), ["momento"]);
 
   const strip = buildMomentoStripModel({
+    baseUrl: "https://momento.example.test",
     connectionState: "connected",
     project: "example-org/example-repo",
-    snapshot: { summary: { activeWorkers: 2, stale: 1, blockedOnOwner: 1, readyTodo: 4 } },
+    snapshot: {
+      issues: [
+        { ref: "mo-aaa111", title: "Ship feature", status: "in_progress" },
+        { ref: "mo-bbb222", title: "Fix bug", status: "blocked_on_owner" },
+        { ref: "mo-ccc333", title: "Old task", status: "done" },
+      ],
+    },
   });
   assert.equal(strip.scopeLabel, "example-org/example-repo");
-  assert.equal(strip.badges.find((b) => b.id === "stale").tone, "warn");
-  assert.equal(strip.badges.find((b) => b.id === "blocked").tone, "alert");
+  assert.equal(strip.activeTaskCount, 2);
+  assert.equal(strip.totalTaskCount, 3);
+  assert.equal(strip.boardUrl, "https://momento.example.test/p/example-org%2Fexample-repo/board");
 });
 
 test("createMomentoBridge isolates tokens, forwards SSE updates, and validates actions", async () => {
