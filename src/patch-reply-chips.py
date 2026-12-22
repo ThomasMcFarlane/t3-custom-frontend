@@ -14,12 +14,20 @@ SHARED_STATE_RE = re.compile(
     r"onReplyToResponse:[^,]+,"
     r"listRef:[^,]+,)"
 )
-CHAT_MARKDOWN_HEAD_RE = re.compile(
-    r"\(0,([A-Za-z_$][\w$]*)\.jsx\)\(([A-Za-z_$][\w$]*),\{text:([^,]+),"
-    r"renderInsights:(?:!0|true),previewMarkdownFences:(?:!0|true),"
-    r"cwd:([A-Za-z_$][\w$]*)\.markdownCwd,"
+JSX_CALL_RE = re.compile(
+    r"\(0,([A-Za-z_$][\w$]*)\.jsx\)\(([A-Za-z_$][\w$]*),\{"
 )
-STREAMING_ID_RE = re.compile(r"streamingId:([A-Za-z_$][\w$]*)\.message\.id\b")
+IDENT_RE = re.compile(r"^[A-Za-z_$][\w$]*$")
+TRUTHY_FLAG_VALUES = frozenset({"!0", "true"})
+CTX_PROP_PATTERNS = (
+    ("cwd", re.compile(r"^([A-Za-z_$][\w$]*)\.markdownCwd$")),
+    ("skills", re.compile(r"^([A-Za-z_$][\w$]*)\.skills$")),
+    ("onUseArtifactTemplate", re.compile(r"^([A-Za-z_$][\w$]*)\.onUseArtifactTemplate$")),
+    ("onRunShellCommand", re.compile(r"^([A-Za-z_$][\w$]*)\.onRunShellCommand$")),
+    ("onImageExpand", re.compile(r"^([A-Za-z_$][\w$]*)\.onImageExpand$")),
+    ("threadRef", re.compile(r"^([A-Za-z_$][\w$]*)\.threadRef\b")),
+)
+BOOLEAN_CALL_RE = re.compile(r"^Boolean\([^()]+\)$")
 
 
 def _find_matching_brace(code: str, open_index: int) -> int:
@@ -48,6 +56,151 @@ def _find_matching_brace(code: str, open_index: int) -> int:
     raise ValueError("Unbalanced braces while locating assistant ChatMarkdown props")
 
 
+def _parse_top_level_props(props_literal: str) -> dict[str, str]:
+    """Parse top-level key:value pairs from a JS object literal '{...}'."""
+    if not (props_literal.startswith("{") and props_literal.endswith("}")):
+        raise ValueError("Expected object literal starting with '{' and ending with '}'")
+    inner = props_literal[1:-1]
+    props: dict[str, str] = {}
+    depth_brace = 0
+    depth_paren = 0
+    depth_bracket = 0
+    quote = None
+    escaped = False
+    start = 0
+
+    def record_entry(entry: str) -> None:
+        entry = entry.strip()
+        if not entry or entry.startswith("..."):
+            return
+        d_b = d_p = d_k = 0
+        q = None
+        esc = False
+        colon_idx = -1
+        for i, ch in enumerate(entry):
+            if q is not None:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == q:
+                    q = None
+                continue
+            if ch in ("'", '"', "`"):
+                q = ch
+            elif ch == "{":
+                d_b += 1
+            elif ch == "}":
+                d_b -= 1
+            elif ch == "(":
+                d_p += 1
+            elif ch == ")":
+                d_p -= 1
+            elif ch == "[":
+                d_k += 1
+            elif ch == "]":
+                d_k -= 1
+            elif ch == ":" and d_b == 0 and d_p == 0 and d_k == 0:
+                colon_idx = i
+                break
+        if colon_idx == -1:
+            if IDENT_RE.match(entry):
+                props[entry] = entry
+            return
+        key = entry[:colon_idx].strip().strip("'\"")
+        value = entry[colon_idx + 1 :].strip()
+        if key:
+            props[key] = value
+
+    for idx, ch in enumerate(inner):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch == "{":
+            depth_brace += 1
+        elif ch == "}":
+            depth_brace -= 1
+        elif ch == "(":
+            depth_paren += 1
+        elif ch == ")":
+            depth_paren -= 1
+        elif ch == "[":
+            depth_bracket += 1
+        elif ch == "]":
+            depth_bracket -= 1
+        elif ch == "," and depth_brace == 0 and depth_paren == 0 and depth_bracket == 0:
+            record_entry(inner[start:idx])
+            start = idx + 1
+
+    record_entry(inner[start:])
+    return props
+
+
+def _resolve_ctx_var(code: str, match_start: int, props: dict[str, str]) -> str:
+    """Resolve the TimelineRowCtx variable name from ChatMarkdown props or prior bindings."""
+    ctx_vars: set[str] = set()
+    for prop_name, pattern in CTX_PROP_PATTERNS:
+        value = props.get(prop_name)
+        if value:
+            prop_match = pattern.match(value)
+            if prop_match:
+                ctx_vars.add(prop_match.group(1))
+    if len(ctx_vars) == 1:
+        return next(iter(ctx_vars))
+    if len(ctx_vars) > 1:
+        raise ValueError(
+            f"Ambiguous TimelineRowCtx variables in assistant ChatMarkdown props: {sorted(ctx_vars)}"
+        )
+
+    cwd_val = props.get("cwd", "")
+    if IDENT_RE.match(cwd_val):
+        window = code[max(0, match_start - 4000) : match_start]
+        hoisted = list(
+            re.finditer(
+                rf"(?<![\w$.]){re.escape(cwd_val)}=([A-Za-z_$][\w$]*)\.markdownCwd\b",
+                window,
+            )
+        )
+        if hoisted:
+            return hoisted[-1].group(1)
+
+    raise ValueError("Could not locate TimelineRowCtx variable for assistant ChatMarkdown")
+
+
+def _find_assistant_markdown_calls(code: str) -> list[tuple[int, int, str, str, str, dict[str, str]]]:
+    """Locate assistant ChatMarkdown JSX calls using prop-order-independent matching."""
+    found = []
+    for match in JSX_CALL_RE.finditer(code):
+        if "renderInsights:" not in code[match.end() : match.end() + 4000]:
+            continue
+        props_open = match.end() - 1
+        try:
+            props_close = _find_matching_brace(code, props_open)
+        except ValueError:
+            continue
+        if props_close + 1 >= len(code) or code[props_close + 1] != ")":
+            continue
+        props_literal = code[props_open : props_close + 1]
+        props = _parse_top_level_props(props_literal)
+        if (
+            props.get("renderInsights") in TRUTHY_FLAG_VALUES
+            and props.get("previewMarkdownFences") in TRUTHY_FLAG_VALUES
+            and "text" in props
+            and "isStreaming" in props
+            and "streamingId" in props
+        ):
+            jsx_var, md_comp = match.groups()
+            found.append((match.start(), props_close + 2, jsx_var, md_comp, props_literal, props))
+    return found
+
+
 def inject_timeline_entries(code: str) -> str:
     """Expose timeline rows on TimelineRowCtx sharedState with single-anchor safety."""
     row_matches = list(ROW_COUNT_RE.finditer(code))
@@ -69,38 +222,34 @@ def inject_timeline_entries(code: str) -> str:
 
 def wrap_assistant_markdown(code: str) -> str:
     """Wrap assistant ChatMarkdown in AssistantReplyBlocks with single-anchor safety."""
-    matches = list(CHAT_MARKDOWN_HEAD_RE.finditer(code))
+    matches = _find_assistant_markdown_calls(code)
     if len(matches) != 1:
         raise ValueError(
             f"Expected one assistant ChatMarkdown anchor, found {len(matches)}"
         )
-    match = matches[0]
-    jsx_var, md_comp, text_expr, ctx_var = match.groups()
-    props_open = code.index("{", match.start())
-    props_close = _find_matching_brace(code, props_open)
-    if props_close + 1 >= len(code) or code[props_close + 1] != ")":
-        raise ValueError("Expected ')' immediately after assistant ChatMarkdown props")
-
-    props_literal = code[props_open : props_close + 1]
-    streaming_matches = list(STREAMING_ID_RE.finditer(props_literal))
-    if len(streaming_matches) != 1:
-        raise ValueError(
-            f"Expected one streamingId anchor in assistant ChatMarkdown props, found {len(streaming_matches)}"
-        )
-    row_var = streaming_matches[0].group(1)
+    call_start, call_end, jsx_var, md_comp, props_literal, props = matches[0]
+    ctx_var = _resolve_ctx_var(code, call_start, props)
+    text_expr = props["text"]
+    message_id_expr = props["streamingId"]
+    is_streaming_expr = props["isStreaming"]
+    is_streaming_prop = (
+        is_streaming_expr
+        if BOOLEAN_CALL_RE.match(is_streaming_expr)
+        else f"Boolean({is_streaming_expr})"
+    )
 
     replacement = (
         f"(0,{jsx_var}.jsx)(AssistantReplyBlocks,{{"
         f"jsx:{jsx_var},"
         f"text:{text_expr},"
-        f"messageId:{row_var}.message.id,"
-        f"isStreaming:Boolean({row_var}.message.streaming),"
+        f"messageId:{message_id_expr},"
+        f"isStreaming:{is_streaming_prop},"
         f"timelineEntries:{ctx_var}.trialTimelineEntries,"
         f"listRef:{ctx_var}.listRef,"
         f"renderMarkdown:trialReplyText=>(0,{jsx_var}.jsx)({md_comp},{{...({props_literal}),text:trialReplyText}})"
         f"}})"
     )
-    return code[: match.start()] + replacement + code[props_close + 2 :]
+    return code[:call_start] + replacement + code[call_end:]
 
 
 def patch_reply_chips(patch, add_module):

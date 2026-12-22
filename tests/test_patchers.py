@@ -215,10 +215,65 @@ class PatcherTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ns["inject_timeline_entries"]("no anchors here")
         with self.assertRaises(ValueError):
+            ns["wrap_assistant_markdown"]("no anchors here")
+        with self.assertRaises(ValueError):
             ns["wrap_assistant_markdown"](sample_bundle + sample_bundle)
 
         build_assets = (SRC / "build-assets.py").read_text()
         self.assertIn('"reply-chips"', build_assets)
+
+    def test_patch_reply_chips_handles_react_compiler_hoisted_and_reordered_props(self):
+        ns = runpy.run_path(str(SRC / "patch-reply-chips.py"))
+        # Matches real React-Compiler-minified ReadOnlyThreadTimeline output (e.g. 0.1.16 / 0.1.17)
+        minified_bundle = (
+            "function AssistantRow(e){let r=(0,Q.use)(tp),c=e.row.message.text,"
+            "y=r.markdownCwd,b=()=>[],x=r.threadRef??void 0,S=!!e.row.message.streaming,"
+            "C=e.row.message.id,w=Z0(c),T;"
+            "T=(0,$.jsx)(pc,{text:c,renderInsights:!0,previewMarkdownFences:!0,cwd:y,"
+            "agentDirectories:b,threadRef:x,isStreaming:S,streamingId:C,lineBreaks:w,"
+            "skills:r.skills,headingLevelOffset:3,onUseArtifactTemplate:r.onUseArtifactTemplate,"
+            "onRunShellCommand:r.onRunShellCommand,onImageExpand:r.onImageExpand});return T;}"
+            "function OtherMarkdown(e){let r=(0,Q.use)(tp),u=e.text,d=r.markdownCwd;"
+            "return (0,$.jsx)(pc,{text:u,previewMarkdownFences:!0,cwd:d,skills:r.skills});}"
+        )
+        patched = ns["wrap_assistant_markdown"](minified_bundle)
+        self.assertIn(
+            "T=(0,$.jsx)(AssistantReplyBlocks,{jsx:$,text:c,messageId:C,"
+            "isStreaming:Boolean(S),timelineEntries:r.trialTimelineEntries,"
+            "listRef:r.listRef,renderMarkdown:trialReplyText=>(0,$.jsx)(pc,{...({text:c,",
+            patched,
+        )
+        self.assertIn(
+            "onImageExpand:r.onImageExpand}),text:trialReplyText})});return T;}",
+            patched,
+        )
+        # Non-assistant markdown without renderInsights must remain untouched
+        self.assertIn(
+            "return (0,$.jsx)(pc,{text:u,previewMarkdownFences:!0,cwd:d,skills:r.skills});",
+            patched,
+        )
+
+        # Fallback resolution when all context props are hoisted and prop order differs
+        all_hoisted_reordered = (
+            "function AssistantRow(e){let r=(0,Q.use)(tp),y=r.markdownCwd,k=r.skills;"
+            "return (0,$.jsx)(pc,{cwd:y,streamingId:C,isStreaming:S,"
+            "previewMarkdownFences:true,renderInsights:true,text:c,skills:k});}"
+        )
+        patched_hoisted = ns["wrap_assistant_markdown"](all_hoisted_reordered)
+        self.assertIn(
+            "(0,$.jsx)(AssistantReplyBlocks,{jsx:$,text:c,messageId:C,"
+            "isStreaming:Boolean(S),timelineEntries:r.trialTimelineEntries,"
+            "listRef:r.listRef,renderMarkdown:trialReplyText=>(0,$.jsx)(pc,{...({cwd:y,",
+            patched_hoisted,
+        )
+
+        # Missing TimelineRowCtx variable must fail loudly
+        missing_ctx = (
+            "function AssistantRow(){return (0,$.jsx)(pc,{text:c,renderInsights:!0,"
+            "previewMarkdownFences:!0,cwd:y,isStreaming:S,streamingId:C});}"
+        )
+        with self.assertRaises(ValueError):
+            ns["wrap_assistant_markdown"](missing_ctx)
 
     def test_patch_voice_reconnect_registers_module_and_transforms_bundles(self):
         ns = runpy.run_path(str(SRC / "patch-voice-reconnect.py"))
