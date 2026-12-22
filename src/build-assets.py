@@ -62,6 +62,8 @@ def main(argv=None):
         isSnoozed: thread => Ph(thread, { now }),
         pendingKeys,
         customGroups: trialSections.customGroups,
+        sectionOrder: trialSections.order,
+        pinnedGroups: trialSections.pinnedGroups,
         orchestratorExpanded: trialSections.orchestratorExpanded,
         subagentsExpanded: trialSections.subagentsExpanded,
         pinnedThreads: trialSections.pinnedThreads,
@@ -75,7 +77,7 @@ def main(argv=None):
                  'trialPendingRequests=trialUsePendingRequests(),trialAllThreads=trialUseThreadShells(),trialSections=useSidebarSections(Z),[_,v]=ur')
     replace_once(
         '{pinnedThreads:M,activeThreads:N,workingThreads:P,snoozedThreads:F,settledThreads:I}=j,L;',
-        '''{orchestratorGroups:trialOrchestratorGroups,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,customGroupThreads:trialCustomGroupThreads,pinned:M,active:N,working:P,snoozed:F,settled:I,inboxThread:trialInboxThread,inboxKey:trialInboxKey}=trialPartitionSidebar({
+        '''{orchestratorGroups:trialOrchestratorGroups,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,customGroupThreads:trialCustomGroupThreads,pinned:M,active:N,working:P,snoozed:F,settled:I,inboxThread:trialInboxThread,inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys}=trialPartitionSidebar({
           pinned:j.pinnedThreads,active:j.activeThreads,working:j.workingThreads,snoozed:j.snoozedThreads,settled:j.settledThreads,
         },trialAllThreads,a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests),trialSections,l),
         trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,l)||c.hasActiveDescendant)})).filter(g=>shownInView(g.key,l)||g.visibleChildren.length>0),
@@ -88,32 +90,35 @@ def main(argv=None):
         '''{...j,workingShelfEnabled:m,pinnedThreads:M,activeThreads:N,workingThreads:P,snoozedThreads:F,settledThreads:I,
         orchestratorCount:trialOrchestratorGroups.length,orchestratorShelfExpanded:trialExpanded,
         toggleOrchestratorShelf:()=>trialSetExpanded(value=>!value),visibleOrchestrators:trialVisible,
-        trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,
+        trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,trialPlacedPendingKeys,
         trialCustomGroupThreads,trialPendingRequests,trialAllThreads,trialSections,
         threads:s,searchableThreads:o===null?j.searchableThreads:[...j.pinnedThreads,...j.activeThreads,...j.workingThreads,...j.snoozedThreads,...j.settledThreads],''',
     )
     replace_once(
         'snoozeNow:er,searchableThreads:tr',
         'snoozeNow:er,orchestratorCount:trialCount,orchestratorShelfExpanded:trialExpanded,toggleOrchestratorShelf:trialToggle,'
-        'visibleOrchestrators:trialVisible,trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,'
+        'visibleOrchestrators:trialVisible,trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,trialPlacedPendingKeys,'
         'trialCustomGroupThreads,trialPendingRequests:trialPending,trialAllThreads,trialSections,searchableThreads:tr',
     )
     assert code.count('Gn.length+qn.length+Jn.length+Yn.length') == 2
     code = code.replace('Gn.length+qn.length+Jn.length+Yn.length', '(trialInboxThread?1:0)+trialCount+trialCustomGroupThreads.size+Gn.length+qn.length+Jn.length+Yn.length')
-    replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",trialSections.hoverFlushNonce??0,[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...trialVisibleChildKeys(g.visibleChildren)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),...yo.slice(1)].join(`\\0`)')
+    replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",trialSections.hoverFlushNonce??0,[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...trialVisibleChildKeys(g.visibleChildren)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.order),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),...yo.slice(1)].join(`\\0`)')
     replace_once('let Do=Eo.join(`:`)', 'let Do=[trialExpanded,trialSections.hoverFlushNonce??0,JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),...Eo].join(`:`)')
     replace_once('s=r||!o?hY:gY,c;', 's=r==="all"?trialOrchestratorSortDisabled:r||!o?hY:gY,c;')
-    # In xse, apply per-group "Hide 'Orchestrator' suffix" AFTER dg() resolves the live
-    # store thread so live threads visually strip " Orchestrator" without mutating store state.
+    # In xse, apply per-group "Hide 'Orchestrator' suffix" and widget_attention needs_input
+    # pending indicator AFTER dg() resolves the live store thread so rows staying in a
+    # higher-placed section still display their native pending/needs-input indicator.
     replace_once(
         't[9]!==y||t[10]!==a.thread?(b=y===null?a.thread:a.thread.runtime===null?y:Vv(y),t[9]=y,t[10]=a.thread,t[11]=b):b=t[11];let x=b,S;',
         't[9]!==y||t[10]!==a.thread?(b=y===null?a.thread:a.thread.runtime===null?y:Vv(y),t[9]=y,t[10]=a.thread,t[11]=b):b=t[11];'
-        'let x=a.trialHideOrchestratorSuffix&&isOrchestratorThread(b)?{...b,title:formatOrchestratorDisplayTitle(b.title)}:b,S;',
+        'let x=b;'
+        'if(a.trialNeedsInput&&!x.hasPendingApprovals&&!x.hasPendingUserInput)x={...x,hasPendingUserInput:!0};'
+        'if(a.trialHideOrchestratorSuffix&&isOrchestratorThread(x))x={...x,title:formatOrchestratorDisplayTitle(x.title)};let S;',
     )
     # In xY, allow a dedicated row icon override (used by the top Inbox row, or null to omit
     # the project icon on nested child rows) while keeping the native status indicator.
     replace_once('t[187]=gn):gn=t[187];let _n=gn,vn;', 't[187]=gn):gn=t[187];let _n=e.trialRowIcon!==void 0?e.trialRowIcon:gn,vn;')
-    replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 'trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0,trialHideSuffix=false)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
+    replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 'trialAllPendingKeys=trialPendingThreadKeys(trialPending),trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0,trialHideSuffix=false)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
     # The thread context menu looks the thread up in the visible list (tr). Pending,
     # Orchestrators, and nested subagents show threads that "Everything else" leaves out,
     # so fall back to all sidebar threads ($t) and threadShellsAtom (trialAllThreads).
@@ -127,10 +132,11 @@ def main(argv=None):
     replace_once('navigationParent:o?.id??r??', 'navigationParent:(inTrialShelf?"shelf:"+inTrialShelf:undefined)??o?.id??r??')
     replace_once('pinningSupported:d.has(t.environmentId),multiplePullRequestsSupported:d.has(t.environmentId),isPinned:t.pinnedAt!=null,',
                  'pinningSupported:!1,multiplePullRequestsSupported:d.has(t.environmentId),isPinned:!1,'
-                 'trialRowIcon:inTrialShelf==="inbox"?inboxTrayIcon(Q.jsx):isNestedChildShelf(inTrialShelf)?null:void 0,trialHideOrchestratorSuffix:trialHideSuffix,')
+                 'trialRowIcon:inTrialShelf==="inbox"?inboxTrayIcon(Q.jsx):isNestedChildShelf(inTrialShelf)?null:void 0,trialHideOrchestratorSuffix:trialHideSuffix,'
+                 'trialNeedsInput:trialAllPendingKeys.has(i),')
     replace_once('onThreadClick:ea,onThreadActivate:Ii,onStartRename:Ji,',
-                 'onThreadClick:(inTrialShelf==="pending"||inTrialShelf==="inbox")?(...x)=>(selectPendingThread(t),ea(...x)):ea,'
-                 'onThreadActivate:(inTrialShelf==="pending"||inTrialShelf==="inbox")?(...x)=>(selectPendingThread(t),Ii(...x)):Ii,'
+                 'onThreadClick:(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))?(...x)=>(selectPendingThread(t),ea(...x)):ea,'
+                 'onThreadActivate:(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))?(...x)=>(selectPendingThread(t),Ii(...x)):Ii,'
                  'onStartRename:(ref,_title)=>Ji(ref,t.title),')
     replace_once('onSettle:ia,onActionSweepStart:Ka,onUnsettle:ma,onSnooze:Xo,onUnsnooze:ga,onUnpin:Xa,',
                  'onSettle:(...x)=>(notifySidebarUserAction(),ia(...x)),'
@@ -225,9 +231,11 @@ def main(argv=None):
             row:trialBaseRow(trialInboxThread,"active",undefined,"inbox",orchestratorCardLayout),
           }));
         }
-        const trialFilteredPending=trialInboxKey
-          ?trialPending.filter(req=>lc(Nd(req.ref.environmentId,req.ref.threadId))!==trialInboxKey)
-          :trialPending;
+        const trialFilteredPending=trialPending.filter(req=>{
+          const key=lc(Nd(req.ref.environmentId,req.ref.threadId));
+          if(trialInboxKey&&key===trialInboxKey)return false;
+          return trialPlacedPendingKeys?trialPlacedPendingKeys.has(key):true;
+        });
         const trialPendingGroups=freezeSidebarPendingGroups(
           applyPinnedAndManualThreadOrder(pendingThreadGroups(trialFilteredPending),"pending",trialSections.pinnedThreads,trialSections.threadOrder,g=>lc(Nd(g.ref.environmentId,g.ref.threadId))),
           g=>lc(Nd(g.ref.environmentId,g.ref.threadId)),

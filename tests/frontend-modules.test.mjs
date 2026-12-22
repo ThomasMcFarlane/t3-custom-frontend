@@ -49,6 +49,7 @@ import {
   getEffectiveSectionOrder,
   getGroupIconId,
   getPinnedThreadsForSection,
+  getQualifyingSidebarSections,
   getSidebarState,
   getThreadOrderForSection,
   hideOrchestratorSuffixKey,
@@ -80,6 +81,7 @@ import {
   renameCustomGroup,
   renderOrchestratorTree,
   reorderThreadInSection,
+  resolveThreadSectionByOrder,
   revealStuckHeader,
   sectionDragType,
   sectionDragWrap,
@@ -3369,6 +3371,213 @@ test("mo-2x0tyc: level-1 chevron aligns over project icon in compact and non-com
     const childToggle = findNodes(childEl, (n) => n.type === "button" && n.props?.className === "t3-orchestrator-toggle");
     assert.equal(childToggle.length, 1);
   }
+});
+
+test("mo-dxs5wk: resolveThreadSectionByOrder and getQualifyingSidebarSections follow rendered vertical order generically", () => {
+  assert.equal(
+    resolveThreadSectionByOrder(
+      getQualifyingSidebarSections({ isPending: true, customGroupId: "grp-a", isActive: true }),
+      ["custom:grp-a", "pending", "orchestrators", "everything", "working", "snoozed", "settled"],
+    ),
+    "custom:grp-a",
+  );
+  assert.equal(
+    resolveThreadSectionByOrder(
+      getQualifyingSidebarSections({ isPending: true, customGroupId: "grp-a", isActive: true }),
+      ["pending", "custom:grp-a", "orchestrators", "everything", "working", "snoozed", "settled"],
+    ),
+    "pending",
+  );
+  // Settled and snoozed remain exclusive even when also assigned or pending.
+  assert.deepEqual(
+    [...getQualifyingSidebarSections({ isSettled: true, isPending: true, customGroupId: "grp-a", isWorking: true })],
+    ["settled"],
+  );
+  assert.deepEqual(
+    [...getQualifyingSidebarSections({ isSnoozed: true, isPending: true, customGroupId: "grp-a", isActive: true })],
+    ["snoozed"],
+  );
+});
+
+test("mo-dxs5wk: custom group ABOVE Pending keeps needs_input threads in custom group (native + widget_attention), while Pending ABOVE custom group surfaces them", () => {
+  const mk = (id, title, extra = {}) => ({
+    environmentId: "hq0",
+    id,
+    title,
+    projectId: "proj-1",
+    updatedAt: 5000,
+    archivedAt: null,
+    settledOverride: null,
+    ...extra,
+  });
+
+  const nativePendingInGroup = mk("t-native-pending", "Billing review", {
+    hasPendingUserInput: true,
+    updatedAt: 9000,
+  });
+  const widgetPendingInGroup = mk("t-widget-pending", "Deploy approval widget", {
+    updatedAt: 8000,
+  });
+  const ungroupedPending = mk("t-ungrouped-pending", "Standalone question", {
+    hasPendingApprovals: true,
+    updatedAt: 7000,
+  });
+
+  const customGroups = {
+    groups: [{ id: "top-grp", name: "Focus", expanded: true }],
+    assignments: {
+      "hq0:t-native-pending": "top-grp",
+      "hq0:t-widget-pending": "top-grp",
+    },
+  };
+  const pendingKeys = new Set([
+    "hq0:t-native-pending",
+    "hq0:t-widget-pending",
+    "hq0:t-ungrouped-pending",
+  ]);
+
+  // Case A: custom:top-grp placed ABOVE pending.
+  const customAbovePending = partitionSidebarThreads({
+    active: [nativePendingInGroup, widgetPendingInGroup, ungroupedPending],
+    allThreads: [nativePendingInGroup, widgetPendingInGroup, ungroupedPending],
+    connectedEnvironmentIds: ["hq0"],
+    pendingKeys,
+    customGroups,
+    sectionOrder: ["custom:top-grp", "pending", "orchestrators", "everything", "working", "snoozed", "settled"],
+  });
+  assert.deepEqual(
+    customAbovePending.customGroupThreads.get("top-grp").map((e) => e.thread.id),
+    ["t-native-pending", "t-widget-pending"],
+  );
+  assert.deepEqual([...customAbovePending.pendingKeys], ["hq0:t-ungrouped-pending"]);
+
+  // If ALL pending threads live in a higher-placed custom group, Pending has 0 items.
+  const allPendingAbove = partitionSidebarThreads({
+    active: [nativePendingInGroup, widgetPendingInGroup],
+    allThreads: [nativePendingInGroup, widgetPendingInGroup],
+    connectedEnvironmentIds: ["hq0"],
+    pendingKeys: new Set(["hq0:t-native-pending", "hq0:t-widget-pending"]),
+    customGroups,
+    sectionOrder: ["custom:top-grp", "pending", "orchestrators", "everything", "working", "snoozed", "settled"],
+  });
+  assert.equal(allPendingAbove.pendingKeys.size, 0);
+  assert.deepEqual(
+    allPendingAbove.customGroupThreads.get("top-grp").map((e) => e.thread.id),
+    ["t-native-pending", "t-widget-pending"],
+  );
+
+  // Case B: pending placed ABOVE custom:top-grp -> pending threads surface into Pending.
+  const pendingAboveCustom = partitionSidebarThreads({
+    active: [nativePendingInGroup, widgetPendingInGroup, ungroupedPending],
+    allThreads: [nativePendingInGroup, widgetPendingInGroup, ungroupedPending],
+    connectedEnvironmentIds: ["hq0"],
+    pendingKeys,
+    customGroups,
+    sectionOrder: ["pending", "custom:top-grp", "orchestrators", "everything", "working", "snoozed", "settled"],
+  });
+  assert.deepEqual(pendingAboveCustom.customGroupThreads.get("top-grp"), []);
+  assert.deepEqual(
+    [...pendingAboveCustom.pendingKeys].sort(),
+    ["hq0:t-native-pending", "hq0:t-ungrouped-pending", "hq0:t-widget-pending"],
+  );
+});
+
+test("mo-dxs5wk: Orchestrators vs Pending, Working vs Orchestrators/custom groups, pinned section precedence, and Inbox/Settled/Snoozed invariants", () => {
+  const mk = (id, title, extra = {}) => ({
+    environmentId: "hq0",
+    id,
+    title,
+    projectId: "proj-x",
+    updatedAt: 5000,
+    archivedAt: null,
+    settledOverride: null,
+    ...extra,
+  });
+
+  const inbox = mk("t-inbox", "Inbox", { updatedAt: 9999 });
+  const orchPending = mk("t-orch-pend", "Infra Orchestrator", { projectId: "proj-infra", updatedAt: 8000 });
+  const orchWorking = mk("t-orch-work", "Platform Orchestrator", { projectId: "proj-plat", updatedAt: 7500 });
+  const workerInCustom = mk("t-work-custom", "Build worker", { projectId: "proj-solo", updatedAt: 7000 });
+  const settledAssigned = mk("t-settled", "Done task", { settledOverride: "settled", updatedAt: 6000 });
+  const snoozedAssigned = mk("t-snoozed", "Later task", { updatedAt: 5500 });
+
+  const customGroups = {
+    groups: [{ id: "g-ops", name: "Ops", expanded: true }],
+    assignments: {
+      "hq0:t-work-custom": "g-ops",
+      "hq0:t-settled": "g-ops",
+      "hq0:t-snoozed": "g-ops",
+      "hq0:t-inbox": "g-ops",
+    },
+  };
+
+  // 1. Orchestrators ABOVE Pending -> pending orchestrator stays in Orchestrators.
+  const orchAbovePending = partitionSidebarThreads({
+    active: [inbox, orchPending],
+    working: [orchWorking, workerInCustom],
+    snoozed: [snoozedAssigned],
+    settled: [settledAssigned],
+    allThreads: [inbox, orchPending, orchWorking, workerInCustom, snoozedAssigned, settledAssigned],
+    connectedEnvironmentIds: ["hq0"],
+    pendingKeys: new Set(["hq0:t-inbox", "hq0:t-orch-pend", "hq0:t-settled", "hq0:t-snoozed"]),
+    customGroups,
+    sectionOrder: ["orchestrators", "pending", "custom:g-ops", "working", "everything", "snoozed", "settled"],
+  });
+  assert.equal(orchAbovePending.inboxKey, "hq0:t-inbox");
+  assert.deepEqual(
+    orchAbovePending.orchestratorGroups.map((g) => g.thread.id),
+    ["t-orch-pend", "t-orch-work"],
+  );
+  assert.equal(orchAbovePending.pendingKeys.has("hq0:t-orch-pend"), false);
+  assert.equal(orchAbovePending.pendingKeys.has("hq0:t-inbox"), false);
+  // Custom group is above Working -> workerInCustom stays in custom group.
+  assert.deepEqual(orchAbovePending.customGroupThreads.get("g-ops").map((e) => e.thread.id), ["t-work-custom"]);
+  assert.deepEqual(orchAbovePending.working, []);
+  // Settled and Snoozed stay strictly in Settled / Snoozed (never reappear in custom group or Pending).
+  assert.deepEqual(orchAbovePending.settled.map((t) => t.id), ["t-settled"]);
+  assert.deepEqual(orchAbovePending.snoozed.map((t) => t.id), ["t-snoozed"]);
+
+  // 2. Pending ABOVE Orchestrators -> pending orchestrator surfaces into Pending.
+  const pendingAboveOrch = partitionSidebarThreads({
+    active: [orchPending],
+    working: [orchWorking],
+    allThreads: [orchPending, orchWorking],
+    connectedEnvironmentIds: ["hq0"],
+    pendingKeys: new Set(["hq0:t-orch-pend"]),
+    sectionOrder: ["pending", "orchestrators", "working", "everything", "snoozed", "settled"],
+  });
+  assert.equal(pendingAboveOrch.pendingKeys.has("hq0:t-orch-pend"), true);
+  assert.deepEqual(pendingAboveOrch.orchestratorGroups.map((g) => g.thread.id), ["t-orch-work"]);
+
+  // 3. Working ABOVE Orchestrators and custom groups -> working threads surface into Working.
+  const workingAboveAll = partitionSidebarThreads({
+    active: [orchPending],
+    working: [orchWorking, workerInCustom],
+    allThreads: [orchPending, orchWorking, workerInCustom],
+    connectedEnvironmentIds: ["hq0"],
+    customGroups,
+    sectionOrder: ["working", "orchestrators", "custom:g-ops", "pending", "everything", "snoozed", "settled"],
+  });
+  assert.deepEqual(
+    workingAboveAll.working.map((t) => t.id),
+    ["t-orch-work", "t-work-custom"],
+  );
+  assert.deepEqual(workingAboveAll.orchestratorGroups.map((g) => g.thread.id), ["t-orch-pend"]);
+  assert.deepEqual(workingAboveAll.customGroupThreads.get("g-ops"), []);
+
+  // 4. Pinned (sticky) section precedence: custom:g-ops is lower in raw order,
+  //    but pinning it renders it ABOVE Pending, so its pending thread stays in custom:g-ops.
+  const pinnedCustomWins = partitionSidebarThreads({
+    active: [workerInCustom],
+    allThreads: [workerInCustom],
+    connectedEnvironmentIds: ["hq0"],
+    pendingKeys: new Set(["hq0:t-work-custom"]),
+    customGroups,
+    sectionOrder: ["pending", "orchestrators", "custom:g-ops", "everything", "working", "snoozed", "settled"],
+    pinnedGroups: ["custom:g-ops"],
+  });
+  assert.deepEqual(pinnedCustomWins.customGroupThreads.get("g-ops").map((e) => e.thread.id), ["t-work-custom"]);
+  assert.equal(pinnedCustomWins.pendingKeys.size, 0);
 });
 
 test("CustomGroupCreator portals overlays to document.body, updates icon from ... menu, persists across reload, and closes on Escape/backdrop", () => {
