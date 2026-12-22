@@ -639,7 +639,8 @@ function scrollParent(node) {
 function revealStuckHeader(event) {
   if (event.target?.closest?.(".t3-section-actions, .t3-custom-group-input")) return;
   const header = event.currentTarget.closest("li");
-  const scroller = header && scrollParent(header);
+  if (!header?.classList?.contains?.("t3-section-sticky")) return;
+  const scroller = scrollParent(header);
   if (!scroller) return;
   const previous = header.previousElementSibling;
   const flowTop = previous ? previous.getBoundingClientRect().bottom + 1
@@ -1038,8 +1039,9 @@ function wrapNativeThreadRow(React, element) {
 // - pending always stays at the very top.
 // - pinned always stays right below pending.
 // - pinned groups stick at the top of the group list above unpinned groups.
-// - Sticky offsets use CSS custom properties (--t3-sticky-top-index / --t3-sticky-bottom-index)
-//   so arbitrarily many sticky/pinned headers work without a hardcoded cap.
+// - Only locked top sections and pinned groups stick to the top of the scroll container,
+//   using --t3-sticky-top-index so arbitrarily many pinned headers work without a hardcoded cap.
+// - Unpinned sections flow normally without bottom-sticking or mt-auto gaps.
 export function orderSidebarSections(
   React,
   children,
@@ -1069,44 +1071,38 @@ export function orderSidebarSections(
     else lead.push(element);
   }
   const result = [...lead];
-  const present = effectiveOrder.filter((id) => {
-    const items = sections.get(id);
-    const header = items?.[0];
-    return header && sectionIdFromHeaderKey(header.key) === id;
-  });
-  let alignNext = false;
+  let stickyTopIndex = 0;
   for (const id of effectiveOrder) {
     const items = sections.get(id);
     if (!items?.length) continue;
     const [header, ...rows] = items;
     const wrappedRows = rows.map((row) => wrapNativeThreadRow(React, row));
-    const position = present.indexOf(id);
-    if (position < 0) {
+    if (sectionIdFromHeaderKey(header.key) !== id) {
       result.push(header, ...wrappedRows);
       continue;
     }
-    const bottomPosition = present.length - 1 - position;
     const isPinned = pinnedSet.has(id);
+    const isTopSticky = LOCKED_TOP_SECTIONS.includes(id) || isPinned;
     const className = [
       withoutAuto(header.props.className),
-      alignNext ? "mt-auto" : "",
-      "t3-section-sticky",
+      "t3-section-header",
+      isTopSticky ? "t3-section-sticky" : "",
       isPinned ? "t3-section-pinned" : "",
-      `t3-sticky-top-${position}`,
-      `t3-sticky-bottom-${bottomPosition}`,
+      isTopSticky ? `t3-sticky-top-${stickyTopIndex}` : "",
     ].filter(Boolean).join(" ");
-    const style = {
-      ...(header.props.style ?? {}),
-      "--t3-sticky-top-index": position,
-      "--t3-sticky-bottom-index": bottomPosition,
-    };
+    const nextStyle = { ...(header.props.style ?? {}) };
+    if (isTopSticky) {
+      nextStyle["--t3-sticky-top-index"] = stickyTopIndex;
+      stickyTopIndex += 1;
+    } else {
+      delete nextStyle["--t3-sticky-top-index"];
+    }
     const extraProps = {
       className,
-      style,
+      style: Object.keys(nextStyle).length > 0 ? nextStyle : undefined,
       ...(isPinned ? { "data-t3-section-pinned": "true" } : {}),
     };
     result.push(React.cloneElement(header, extraProps), ...wrappedRows);
-    alignNext = id === "everything";
   }
   result.push(...trail);
   return result;

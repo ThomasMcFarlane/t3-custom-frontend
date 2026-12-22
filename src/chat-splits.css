@@ -97,15 +97,39 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 .t3-split-breadcrumb-button:hover { background: var(--accent); color: var(--foreground); }
 .t3-split-breadcrumb-handle { cursor: grab; }
 /* Sidebar section reordering, pinned groups, custom groups, and orchestrator hierarchy. */
+.t3-section-header {
+  min-width: 0;
+  margin-inline: calc(-1 * var(--sidebar-content-inset, 0.5rem));
+  padding-inline: calc(var(--sidebar-content-inset, 0.5rem) + 0.125rem);
+  overflow-x: clip;
+}
 .t3-section-drag {
   display: flex;
   align-items: center;
+  width: 100%;
   min-width: 0;
   gap: 2px;
+  overflow: hidden;
 }
 .t3-section-drag > :first-child {
   flex: 1 1 auto;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3-section-drag > :first-child > * {
+  min-width: 0;
+}
+.t3-section-drag > :first-child span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3-section-drag > :first-child .tabular-nums {
+  flex-shrink: 0;
 }
 .t3-section-drag[data-t3-section-drop="before"] { box-shadow: inset 0 2px 0 var(--ring); }
 .t3-section-drag[data-t3-section-drop="after"] { box-shadow: inset 0 -2px 0 var(--ring); }
@@ -153,15 +177,16 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   color: var(--foreground);
 }
 
-/* Section headers stick to the top and bottom of the list in section order. */
-/* Sticky offsets use CSS custom properties so arbitrarily many pinned/sticky headers work without a cap. */
+/* Locked top sections and pinned group headers stick to the top of the list in section order. */
+/* Sticky offsets use CSS custom properties so arbitrarily many pinned headers work without a cap. */
 .t3-section-sticky {
   position: sticky;
   z-index: 5;
   top: calc(var(--t3-sticky-top-index, 0) * var(--t3-sticky-header-height, 2rem));
-  bottom: calc(var(--t3-sticky-bottom-index, 0) * var(--t3-sticky-header-height, 2rem));
+  min-width: 0;
   margin-inline: calc(-1 * var(--sidebar-content-inset, 0.5rem));
   padding-inline: calc(var(--sidebar-content-inset, 0.5rem) + 0.125rem);
+  overflow-x: clip;
   background-color: var(--sidebar);
   background-image: var(--surface-grain);
   background-repeat: repeat;
