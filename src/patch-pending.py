@@ -13,7 +13,10 @@ def patch_pending(patch, add_module):
          "function Yae(e){"),
     ], prefix='import {createTrialPendingAtom,pendingThreadGroups,pendingFallbackRow,selectPendingThread}'
     ' from "./trial-pending-requests.js";\n'
-    'import {useSidebarSections,toggleSection,sectionDragWrap,pinnedSection,orderSidebarSections,shownInView}'
+    'import {useSidebarSections,toggleSection,toggleCustomGroupExpanded,sectionDragWrap,'
+    'pinnedSection,orderSidebarSections,shownInView,partitionSidebarThreads,'
+    'customSectionId,customHeaderKey,customGroupThreadRow,customGroupEmptyRow,'
+    'customGroupCreatorRow,orchestratorParentRow,orchestratorChildRow}'
     ' from "./trial-sidebar-sections.js";\n')
 
     patch("ChatView", [
