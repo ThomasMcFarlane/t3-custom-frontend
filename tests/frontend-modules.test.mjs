@@ -3370,3 +3370,161 @@ test("mo-2x0tyc: level-1 chevron aligns over project icon in compact and non-com
     assert.equal(childToggle.length, 1);
   }
 });
+
+test("CustomGroupCreator portals overlays to document.body, updates icon from ... menu, persists across reload, and closes on Escape/backdrop", () => {
+  withMemoryStorage(() => {
+    const prevDocument = globalThis.document;
+    const keydownListeners = new Set();
+    const fakeBody = { nodeName: "BODY" };
+    globalThis.document = {
+      body: fakeBody,
+      documentElement: fakeBody,
+      addEventListener(type, fn) {
+        if (type === "keydown") keydownListeners.add(fn);
+      },
+      removeEventListener(type, fn) {
+        if (type === "keydown") keydownListeners.delete(fn);
+      },
+      querySelector() {
+        return null;
+      },
+    };
+    try {
+      const states = [];
+      let stateIdx = 0;
+      const cleanups = [];
+      const fakeReact = {
+        useState(init) {
+          const i = stateIdx++;
+          if (!(i in states)) states[i] = typeof init === "function" ? init() : init;
+          return [states[i], (val) => { states[i] = typeof val === "function" ? val(states[i]) : val; }];
+        },
+        useRef(init) {
+          return { current: init };
+        },
+        useEffect(fn) {
+          const cleanup = fn();
+          if (typeof cleanup === "function") cleanups.push(cleanup);
+        },
+      };
+      const jsx = (type, props, key) => ({ type, props, key });
+      const portalCalls = [];
+      const fakeCreatePortal = (node, target) => {
+        portalCalls.push({ node, target });
+        return { $$portal: true, node, target };
+      };
+      const render = () => {
+        while (cleanups.length) cleanups.pop()();
+        stateIdx = 0;
+        portalCalls.length = 0;
+        return CustomGroupCreator({ React: fakeReact, jsx, createPortal: fakeCreatePortal });
+      };
+      const findNodes = (node, predicate, out = []) => {
+        if (!node || typeof node !== "object") return out;
+        if (Array.isArray(node)) {
+          for (const item of node) findNodes(item, predicate, out);
+          return out;
+        }
+        if (predicate(node)) out.push(node);
+        if (node.props?.children) findNodes(node.props.children, predicate, out);
+        return out;
+      };
+
+      const grp = createCustomGroup("Ops", { icon: "folder" });
+      const secId = customSectionId(grp.id);
+      assert.equal(getGroupIconId(secId), "folder");
+
+      // 1. Open custom group ... menu and verify it portals to document.body.
+      toggleSectionMenu(secId, { top: 100, right: 240, bottom: 132, left: 218 });
+      let tree = render();
+      assert.equal(portalCalls.length, 1);
+      assert.equal(portalCalls[0].target, fakeBody);
+      assert.equal(tree.props.children.$$portal, true);
+      const changeIconBtn = findNodes(
+        portalCalls[0].node,
+        (n) => n.props?.["data-t3-menu-action"] === "change-icon",
+      )[0];
+      assert.ok(changeIconBtn, "Change icon menu item must exist for custom group");
+
+      // 2. Click "Change icon" -> closes menu and opens portaled 16-icon picker modal.
+      let stopped = false;
+      changeIconBtn.props.onClick({ stopPropagation() { stopped = true; } });
+      assert.equal(stopped, true);
+      assert.equal(getSidebarState().openMenu, null);
+      assert.equal(getSidebarState().iconPickerGroupId, grp.id);
+
+      tree = render();
+      assert.equal(portalCalls.length, 1);
+      assert.equal(portalCalls[0].target, fakeBody);
+      const modalBackdrop = portalCalls[0].node;
+      assert.equal(modalBackdrop.props["data-t3-icon-group-modal"], "true");
+      const iconButtons = findNodes(modalBackdrop, (n) => typeof n.props?.["data-t3-icon-option"] === "string");
+      assert.equal(iconButtons.length, CUSTOM_GROUP_ICONS.length);
+      assert.equal(iconButtons.length, 16);
+
+      // 3. Click "rocket" icon -> updates group icon immediately, closes modal, persists across reload.
+      const rocketBtn = iconButtons.find((b) => b.props["data-t3-icon-option"] === "rocket");
+      assert.ok(rocketBtn);
+      rocketBtn.props.onClick({ stopPropagation() {} });
+      assert.equal(getSidebarState().iconPickerGroupId, null);
+      assert.equal(getGroupIconId(secId), "rocket");
+      const headerLabel = sectionHeaderLabel(jsx, secId, grp.name);
+      assert.equal(headerLabel.props.children[0].props["data-t3-icon-id"], "rocket");
+
+      reloadSidebarState();
+      assert.equal(getGroupIconId(secId), "rocket");
+
+      // 4. Re-open icon picker and verify Escape closes it cleanly.
+      openIconPickerForCustomGroup(grp.id);
+      render();
+      assert.equal(getSidebarState().iconPickerGroupId, grp.id);
+      for (const listener of [...keydownListeners]) {
+        listener({ key: "Escape", preventDefault() {}, stopPropagation() {} });
+      }
+      assert.equal(getSidebarState().iconPickerGroupId, null);
+
+      // 5. Re-open icon picker and verify clicking backdrop closes it cleanly.
+      openIconPickerForCustomGroup(grp.id);
+      render();
+      const backdropTarget = {};
+      portalCalls[0].node.props.onClick({
+        target: backdropTarget,
+        currentTarget: backdropTarget,
+        stopPropagation() {},
+      });
+      assert.equal(getSidebarState().iconPickerGroupId, null);
+
+      // 6. Open New group creator modal, pick "sparkles" icon, submit, and verify persistence.
+      states[0] = true; // creating = true
+      render();
+      assert.equal(portalCalls.length, 1);
+      assert.equal(portalCalls[0].target, fakeBody);
+      assert.equal(portalCalls[0].node.props["data-t3-create-group-modal"], "true");
+      const creatorIcons = findNodes(portalCalls[0].node, (n) => typeof n.props?.["data-t3-icon-option"] === "string");
+      assert.equal(creatorIcons.length, 16);
+      const sparklesBtn = creatorIcons.find((b) => b.props["data-t3-icon-option"] === "sparkles");
+      sparklesBtn.props.onClick({ stopPropagation() {} });
+      const nameInput = findNodes(portalCalls[0].node, (n) => n.type === "input" && n.props?.type === "text")[0];
+      nameInput.props.onChange({ target: { value: "Design" } });
+      render();
+      const form = findNodes(portalCalls[0].node, (n) => n.type === "form")[0];
+      form.props.onSubmit({ preventDefault() {} });
+      const created = getSidebarState().customGroups.groups.find((g) => g.name === "Design");
+      assert.ok(created);
+      assert.equal(getGroupIconId(customSectionId(created.id)), "sparkles");
+      reloadSidebarState();
+      assert.equal(getGroupIconId(customSectionId(created.id)), "sparkles");
+
+      // 7. Escape closes New group creator even when focus is not in text input.
+      states[0] = true;
+      render();
+      for (const listener of [...keydownListeners]) {
+        listener({ key: "Escape", preventDefault() {}, stopPropagation() {} });
+      }
+      assert.equal(states[0], false);
+      while (cleanups.length) cleanups.pop()();
+    } finally {
+      globalThis.document = prevDocument;
+    }
+  });
+});

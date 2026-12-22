@@ -180,7 +180,7 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("orchestratorParentRow(", build_assets)
         self.assertIn("renderOrchestratorTree(", build_assets)
         self.assertIn("customGroupThreadRow(", build_assets)
-        self.assertIn("customGroupCreatorRow(", build_assets)
+        self.assertIn("customGroupCreatorRow(Q.jsx,Z,s6.createPortal)", build_assets)
         self.assertIn("e.style?{...e.style,...g}:g", build_assets)
         self.assertIn(
             "trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,l)||c.hasActiveDescendant)})).filter(g=>shownInView(g.key,l)||g.visibleChildren.length>0)",

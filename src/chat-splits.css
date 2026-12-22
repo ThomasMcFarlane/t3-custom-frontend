@@ -253,11 +253,13 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 }
 .t3-section-menu-popover {
   position: fixed;
-  z-index: 70;
+  z-index: 100;
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
   min-width: 196px;
   max-width: min(240px, calc(100vw - 16px));
+  overflow-x: clip;
   padding: 4px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -445,18 +447,23 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 .t3-custom-group-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 110;
+  pointer-events: auto;
   display: grid;
   place-items: center;
   padding: 16px;
   background: color-mix(in srgb, #000 45%, transparent);
 }
 .t3-custom-group-modal {
+  box-sizing: border-box;
   width: min(320px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
   min-width: 0;
   padding: 14px;
   border: 1px solid var(--border);
   border-radius: 10px;
+  overflow-y: auto;
+  overflow-x: clip;
   background: var(--popover, var(--background));
   color: var(--popover-foreground, var(--foreground));
   box-shadow: 0 12px 32px color-mix(in srgb, #000 28%, transparent);
@@ -468,6 +475,8 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   min-width: 0;
 }
 .t3-custom-group-modal-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 13px;
   font-weight: 600;
   line-height: 1.3;
@@ -536,11 +545,14 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   display: grid;
   grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 4px;
+  width: 100%;
   min-width: 0;
 }
 .t3-icon-picker-btn {
   display: grid;
   place-items: center;
+  width: 100%;
+  min-width: 0;
   height: 30px;
   padding: 0;
   border: 1px solid var(--border);
@@ -553,6 +565,10 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 .t3-icon-picker-btn:hover {
   background: var(--accent);
   color: var(--foreground);
+}
+.t3-icon-picker-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 .t3-icon-picker-btn-selected {
   border-color: var(--ring);
