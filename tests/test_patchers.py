@@ -167,7 +167,11 @@ class PatcherTests(unittest.TestCase):
 
         css = (SRC / "chat-splits.css").read_text()
         self.assertIn("--t3-sticky-top-index", css)
-        self.assertIn("--t3-sticky-bottom-index", css)
+        self.assertNotIn("--t3-sticky-bottom-index", css)
+        self.assertNotIn("t3-sticky-bottom", css)
+        self.assertIn(".t3-section-header", css)
+        self.assertIn("overflow-x: clip;", css)
+        self.assertIn("text-overflow: ellipsis;", css)
         self.assertIn(".t3-subagent-badge", css)
         self.assertNotIn(".t3-sticky-top-2 {", css)
 

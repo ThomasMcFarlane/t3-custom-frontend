@@ -168,18 +168,42 @@ test("sidebar-sections filters collapsed rows and orders sticky headers", () => 
   const row = (key) => ({ key, props: {} });
   const ordered = orderSidebarSections(
     fakeReact,
-    [header("everything-else-header"), row("r1"), header("trial-pending-header"), row("r2")],
-    ["pending", "everything"],
+    [
+      header("everything-else-header"),
+      row("r1"),
+      header("working-shelf-header"),
+      row("r3"),
+      header("trial-pending-header"),
+      row("r2"),
+    ],
+    ["pending", "everything", "working"],
   );
   assert.equal(ordered[0].key, "trial-pending-header");
   assert.doesNotMatch(ordered[0].props.className, /\bmx-0\.5\b/);
   assert.doesNotMatch(ordered[0].props.className, /\bmt-auto\b/);
-  assert.match(ordered[0].props.className, /t3-section-sticky/);
-  assert.match(ordered[0].props.className, /t3-sticky-top-0/);
-  assert.match(ordered[0].props.className, /t3-sticky-bottom-1/);
+  assert.match(ordered[0].props.className, /\bt3-section-header\b/);
+  assert.match(ordered[0].props.className, /\bt3-section-sticky\b/);
+  assert.match(ordered[0].props.className, /\bt3-sticky-top-0\b/);
+  assert.doesNotMatch(ordered[0].props.className, /t3-sticky-bottom/);
   assert.equal(ordered[0].props.style["--t3-sticky-top-index"], 0);
-  assert.equal(ordered[0].props.style["--t3-sticky-bottom-index"], 1);
+  assert.equal(ordered[0].props.style["--t3-sticky-bottom-index"], undefined);
+
   assert.equal(ordered[2].key, "everything-else-header");
+  assert.match(ordered[2].props.className, /\bt3-section-header\b/);
+  assert.doesNotMatch(ordered[2].props.className, /\bmt-auto\b/);
+  assert.doesNotMatch(ordered[2].props.className, /\bt3-section-sticky\b/);
+  assert.doesNotMatch(ordered[2].props.className, /t3-sticky-top-/);
+  assert.doesNotMatch(ordered[2].props.className, /t3-sticky-bottom/);
+  assert.equal(ordered[2].props.style, undefined);
+
+  // The section immediately following "everything" must not get mt-auto or sticky classes.
+  assert.equal(ordered[4].key, "working-shelf-header");
+  assert.match(ordered[4].props.className, /\bt3-section-header\b/);
+  assert.doesNotMatch(ordered[4].props.className, /\bmt-auto\b/);
+  assert.doesNotMatch(ordered[4].props.className, /\bt3-section-sticky\b/);
+  assert.doesNotMatch(ordered[4].props.className, /t3-sticky-top-/);
+  assert.doesNotMatch(ordered[4].props.className, /t3-sticky-bottom/);
+  assert.equal(ordered[4].props.style, undefined);
   assert.ok(sectionIds.includes("pending"));
 });
 
@@ -271,9 +295,32 @@ test("pinned groups stay sticky at top, persist in localStorage, and reorder wit
     assert.equal(ordered.length, 13);
     assert.equal(ordered[0].key, "trial-pending-header");
     assert.equal(ordered[1].key, "trial-pinned-header");
-    assert.equal(ordered[12].props.style["--t3-sticky-top-index"], 12);
-    assert.equal(ordered[12].props.style["--t3-sticky-bottom-index"], 0);
     assert.equal(ordered[2].props["data-t3-section-pinned"], "true");
+
+    // Locked top sections (0..1) and pinned groups (2..9) are top-sticky with sequential indices.
+    for (let i = 0; i < 10; i++) {
+      assert.match(ordered[i].props.className, /\bt3-section-sticky\b/);
+      assert.match(ordered[i].props.className, new RegExp(`\\bt3-sticky-top-${i}\\b`));
+      assert.doesNotMatch(ordered[i].props.className, /t3-sticky-bottom/);
+      assert.doesNotMatch(ordered[i].props.className, /\bmt-auto\b/);
+      assert.equal(ordered[i].props.style["--t3-sticky-top-index"], i);
+      assert.equal(ordered[i].props.style["--t3-sticky-bottom-index"], undefined);
+      if (i >= 2) {
+        assert.equal(ordered[i].props["data-t3-section-pinned"], "true");
+        assert.match(ordered[i].props.className, /\bt3-section-pinned\b/);
+      }
+    }
+
+    // Unpinned groups (10..12) flow normally without top/bottom stickiness or mt-auto gaps.
+    for (let i = 10; i < 13; i++) {
+      assert.match(ordered[i].props.className, /\bt3-section-header\b/);
+      assert.doesNotMatch(ordered[i].props.className, /\bt3-section-sticky\b/);
+      assert.doesNotMatch(ordered[i].props.className, /t3-sticky-top-/);
+      assert.doesNotMatch(ordered[i].props.className, /t3-sticky-bottom/);
+      assert.doesNotMatch(ordered[i].props.className, /\bmt-auto\b/);
+      assert.equal(ordered[i].props.style, undefined);
+      assert.equal(ordered[i].props["data-t3-section-pinned"], undefined);
+    }
   });
 });
 
