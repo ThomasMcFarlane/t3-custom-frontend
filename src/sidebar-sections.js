@@ -733,32 +733,67 @@ export function customGroupEmptyRow(jsx, groupId) {
   }, `custom-empty:${groupId}`);
 }
 
-export function orchestratorParentRow(jsx, orchestratorKey, child, { expanded, childCount }) {
+// Single-line resting card layout for orchestrator parent rows:
+// project icon + truncated title + compact status icon only (no model badge or extra rows).
+export const orchestratorCardLayout = {
+  top: [
+    { id: "projectIcon", form: null, key: "orch-projectIcon" },
+    { id: "title", form: null, key: "orch-title" },
+  ],
+  middle: [],
+  bottom: [],
+  hidden: [{ id: "time", form: null, key: "orch-time" }],
+  keepLines: [],
+};
+
+export function orchestratorParentRow(jsx, orchestratorKey, child, { expanded, childCount = 0 } = {}) {
+  const count = Number(childCount) > 0 ? Number(childCount) : 0;
+  const hasChildren = count > 0;
+  const unit = count === 1 ? "child thread" : "child threads";
+  const label = expanded ? `Collapse ${count} ${unit}` : `Expand ${count} ${unit}`;
+  const content = hasChildren
+    ? [
+        jsx("button", {
+          type: "button",
+          className: "t3-orchestrator-toggle",
+          "aria-expanded": expanded,
+          "aria-label": label,
+          title: label,
+          onClick: (event) => {
+            event.stopPropagation();
+            toggleOrchestratorGroup(orchestratorKey);
+          },
+          children: jsx(
+            "span",
+            { className: "t3-orchestrator-chevron", "aria-hidden": true, children: expanded ? "▾" : "▸" },
+            "chev",
+          ),
+        }, "toggle"),
+        jsx("div", { className: "t3-orchestrator-main", children: child }, "main"),
+      ]
+    : jsx("div", { className: "t3-orchestrator-main", children: child }, "main");
   return jsx("li", {
-    className: "list-none t3-orchestrator-row",
+    className: hasChildren
+      ? "list-none t3-orchestrator-row t3-orchestrator-has-children"
+      : "list-none t3-orchestrator-row",
     "data-t3-orchestrator-key": orchestratorKey,
     "data-t3-orchestrator-expanded": expanded ? "true" : "false",
-    children: threadDragWrap(jsx, orchestratorKey, [
-      jsx("button", {
-        type: "button",
-        className: "t3-orchestrator-toggle",
-        "aria-expanded": expanded,
-        "aria-label": expanded ? "Collapse project threads" : "Expand project threads",
-        title: expanded ? "Collapse project threads" : "Expand project threads",
-        onClick: (event) => {
-          event.stopPropagation();
-          toggleOrchestratorGroup(orchestratorKey);
-        },
-        children: [
-          jsx("span", { className: "t3-orchestrator-chevron", children: expanded ? "▾" : "▸" }, "chev"),
-          childCount > 0
-            ? jsx("span", { className: "t3-orchestrator-badge", children: String(childCount) }, "badge")
-            : null,
-        ],
-      }, "toggle"),
-      jsx("div", { className: "t3-orchestrator-main", children: child }, "main"),
-    ]),
+    "data-t3-has-children": hasChildren ? "true" : "false",
+    children: threadDragWrap(jsx, orchestratorKey, content),
   }, `orch-parent:${orchestratorKey}`);
+}
+
+export function orchestratorChildrenGroup(jsx, orchestratorKey, children) {
+  if (!Array.isArray(children) || children.length === 0) return null;
+  return jsx("li", {
+    className: "list-none t3-orchestrator-branch",
+    "data-t3-orchestrator-branch": orchestratorKey,
+    children: jsx("ul", {
+      className: "t3-orchestrator-tree",
+      role: "group",
+      children,
+    }),
+  }, `orch-branch:${orchestratorKey}`);
 }
 
 export function orchestratorChildRow(jsx, orchestratorKey, childKey, child, { isSubagent = false } = {}) {

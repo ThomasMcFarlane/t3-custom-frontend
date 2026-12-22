@@ -93,7 +93,7 @@ def main(argv=None):
     replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialVisible.flatMap(g=>[g.key+":"+g.children.length,...g.visibleChildren.map(c=>c.key)]).join("\\n"),JSON.stringify(trialSections.customGroups),...yo.slice(1)].join(`\\0`)')
     replace_once('let Do=Eo.join(`:`)', 'let Do=[trialExpanded,JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),...Eo].join(`:`)')
     replace_once('s=r||!o?hY:gY,c;', 's=r==="all"?trialOrchestratorSortDisabled:r||!o?hY:gY,c;')
-    replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 't=(t,n,r,inTrialShelf=false)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
+    replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 't=(t,n,r,inTrialShelf=false,trialLayout=void 0)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
     # The thread context menu looks the thread up in the visible list (tr). Pending,
     # Orchestrators, and nested subagents show threads that "Everything else" leaves out,
     # so fall back to all sidebar threads ($t) and threadShellsAtom (trialAllThreads).
@@ -103,6 +103,7 @@ def main(argv=None):
     # both, so shelf rows get their own React key and sortable id.
     replace_once('sortableId:i,contextDrag:Ca,', 'sortableId:inTrialShelf?inTrialShelf+":"+i:i,contextDrag:Ca,')
     replace_once('sortableDisabled:dt===i||!Kn.has(i)||Be!==null,', 'sortableDisabled:inTrialShelf?"all":dt===i||!Kn.has(i)||Be!==null,')
+    replace_once('groupTint:he?pm(o?.group.icon):void 0,layout:Cn,section:n,', 'groupTint:he?pm(o?.group.icon):void 0,layout:trialLayout??Cn,section:n,')
     replace_once('navigationParent:o?.id??r??', 'navigationParent:(inTrialShelf?"shelf:"+inTrialShelf:undefined)??o?.id??r??')
     replace_once('onThreadClick:ea,onThreadActivate:Ii,',
                  'onThreadClick:inTrialShelf==="pending"?(...x)=>(selectPendingThread(t),ea(...x)):ea,'
@@ -162,11 +163,13 @@ def main(argv=None):
             r({$_hash:"d20a07c5586c88aa",$_tree:"Orchestrators",context:"sidebar section"}),
             trialCount,trialExpanded,trialToggle));
           for(const group of trialVisible){
-            a.push(orchestratorParentRow(Q.jsx,group.key,t(group.thread,group.section,undefined,"orchestrators"),{
+            a.push(orchestratorParentRow(Q.jsx,group.key,t(group.thread,group.section,undefined,"orchestrators",orchestratorCardLayout),{
               expanded:group.expanded,childCount:group.children.length,
             }));
-            for(const child of group.visibleChildren){
-              a.push(orchestratorChildRow(Q.jsx,group.key,child.key,t(child.thread,child.section,undefined,"orchestrators"),{isSubagent:Boolean(child.isSubagent)}));
+            if(group.visibleChildren.length>0){
+              a.push(orchestratorChildrenGroup(Q.jsx,group.key,group.visibleChildren.map(child=>
+                orchestratorChildRow(Q.jsx,group.key,child.key,t(child.thread,child.section,undefined,"orchestrators"),{isSubagent:Boolean(child.isSubagent)})
+              )));
             }
           }
         }

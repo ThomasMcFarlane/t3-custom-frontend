@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -33,7 +34,9 @@ import {
   isOrchestratorThread,
   isSubagentThread,
   moveSection,
+  orchestratorCardLayout,
   orchestratorChildRow,
+  orchestratorChildrenGroup,
   orchestratorGroupsKey,
   orchestratorParentRow,
   orderSidebarSections,
@@ -524,17 +527,64 @@ test("orchestrator hierarchy detects suffix, persists expand/collapse, and prese
     assert.equal(toggleOrchestratorGroup(orchKey), false);
     assert.deepEqual(JSON.parse(store.get(orchestratorGroupsKey)), { "e1:o1": false });
 
-    // Parent row renders toggle + child count badge.
+    // Parent row with >0 children renders chevron-only toggle (no count badge) and descriptive aria-label.
     const jsx = (type, props, key) => ({ type, props, key });
     const parentEl = orchestratorParentRow(jsx, orchKey, "native-row", {
       expanded: false,
       childCount: 2,
     });
-    const toggleBtn = parentEl.props.children.props.children[0];
+    assert.equal(parentEl.props["data-t3-has-children"], "true");
+    assert.match(parentEl.props.className, /\bt3-orchestrator-has-children\b/);
+    const dragChildren = parentEl.props.children.props.children;
+    assert.ok(Array.isArray(dragChildren));
+    const toggleBtn = dragChildren[0];
+    assert.equal(toggleBtn.type, "button");
+    assert.equal(toggleBtn.props.className, "t3-orchestrator-toggle");
     assert.equal(toggleBtn.props["aria-expanded"], false);
-    assert.equal(toggleBtn.props.children[1].props.children, "2");
+    assert.equal(toggleBtn.props["aria-label"], "Expand 2 child threads");
+    // Chevron glyph only: no numeric count badge element rendered inside the toggle button.
+    assert.equal(toggleBtn.props.children.type, "span");
+    assert.equal(toggleBtn.props.children.props.className, "t3-orchestrator-chevron");
+    assert.equal(toggleBtn.props.children.props.children, "▸");
     toggleBtn.props.onClick({ stopPropagation: () => {} });
     assert.equal(getSidebarState().orchestratorExpanded[orchKey], true);
+
+    // Parent row with 0 children renders NO chevron/toggle button at all.
+    const emptyParentEl = orchestratorParentRow(jsx, "e1:o-empty", "native-row", {
+      expanded: false,
+      childCount: 0,
+    });
+    assert.equal(emptyParentEl.props["data-t3-has-children"], "false");
+    assert.doesNotMatch(emptyParentEl.props.className, /\bt3-orchestrator-has-children\b/);
+    const emptyMain = emptyParentEl.props.children.props.children;
+    assert.equal(Array.isArray(emptyMain), false);
+    assert.equal(emptyMain.type, "div");
+    assert.equal(emptyMain.props.className, "t3-orchestrator-main");
+
+    // Expanded children render inside an indented tree branch container.
+    assert.equal(orchestratorChildrenGroup(jsx, orchKey, []), null);
+    const childRowEl = orchestratorChildRow(jsx, orchKey, "e1:c1", "child-native-row");
+    const branchEl = orchestratorChildrenGroup(jsx, orchKey, [childRowEl]);
+    assert.equal(branchEl.type, "li");
+    assert.equal(branchEl.props["data-t3-orchestrator-branch"], orchKey);
+    assert.match(branchEl.props.className, /\bt3-orchestrator-branch\b/);
+    const treeList = branchEl.props.children;
+    assert.equal(treeList.type, "ul");
+    assert.equal(treeList.props.className, "t3-orchestrator-tree");
+    assert.equal(treeList.props.role, "group");
+    assert.deepEqual(treeList.props.children, [childRowEl]);
+
+    // Single-line orchestrator card layout shows only projectIcon + title on top, no model/branch lines.
+    assert.deepEqual(
+      orchestratorCardLayout.top.map((t) => t.id),
+      ["projectIcon", "title"],
+    );
+    assert.deepEqual(orchestratorCardLayout.middle, []);
+    assert.deepEqual(orchestratorCardLayout.bottom, []);
+    assert.deepEqual(
+      orchestratorCardLayout.hidden.map((t) => t.id),
+      ["time"],
+    );
   });
 });
 
@@ -932,4 +982,42 @@ test("partitionSidebarThreads excludes naturally-settled threads and non-subagen
   assert.equal(result.claimedKeys.has("hq0:sub-naturally-settled"), false);
   assert.equal(result.claimedKeys.has("hq0:fork-naturally-settled"), false);
   assert.equal(result.claimedKeys.has("hq0:fork-active"), false);
+});
+
+test("chat-splits.css keeps tree connectors unclipped and preserves status dots and icons", () => {
+  const css = readFileSync(new URL("../src/chat-splits.css", import.meta.url), "utf8");
+
+  const treeBlock = css.match(/\.t3-orchestrator-tree\s*\{([^}]*)\}/);
+  assert.ok(treeBlock, "expected .t3-orchestrator-tree rule");
+  assert.match(treeBlock[1], /padding:\s*0;/);
+
+  const childBodies = [...css.matchAll(/\.t3-orchestrator-child\s*\{([^}]*)\}/g)]
+    .map((m) => m[1])
+    .join("\n");
+  assert.ok(childBodies.length > 0, "expected .t3-orchestrator-child rule");
+  assert.match(childBodies, /padding-left:\s*12px;/);
+  assert.match(childBodies, /overflow-x:\s*clip;/);
+
+  const connectorBlock = css.match(/\.t3-orchestrator-child::before\s*\{([^}]*)\}/);
+  assert.ok(connectorBlock, "expected .t3-orchestrator-child::before rule");
+  assert.match(connectorBlock[1], /left:\s*0;/);
+  assert.match(connectorBlock[1], /width:\s*8px;/);
+  assert.doesNotMatch(connectorBlock[1], /left:\s*-/);
+
+  assert.match(
+    css,
+    /\.t3-orchestrator-row\s+\.group\\\/sidebar-status-slot\s*>\s*:first-child\s*>\s*span\s*>\s*span:not\(\.rounded-full\)/,
+  );
+  assert.match(
+    css,
+    /\.t3-orchestrator-row\s+\.group\\\/sidebar-status-slot\s*>\s*:first-child\s*>\s*button\s*>\s*span:not\(\.rounded-full\)/,
+  );
+  assert.doesNotMatch(
+    css,
+    /\.group\\\/sidebar-status-slot\s*>\s*:first-child\s*>\s*span\s*>\s*span\s*\{/,
+  );
+  assert.match(
+    css,
+    /\.t3-orchestrator-row\s+\.group\\\/sidebar-status-slot\s*>\s*:first-child\s+svg\s*\{/,
+  );
 });
