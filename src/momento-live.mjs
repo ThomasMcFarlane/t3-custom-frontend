@@ -1,5 +1,11 @@
 export const CONFIG_STORAGE_KEY = "t3code:momento-live:config:v1";
 export const TOKEN_STORAGE_KEY = "t3code:momento-live:token:v1";
+export const DEFAULT_MOMENTO_BASE_URL = "https://momento.dynacom.dev";
+export const TAILSCALE_WIDGET_TOKEN_ENDPOINT = "/api/v1/auth/tailscale-widget-token";
+export const MOMENTO_CLIENT_HEADER_VALUE = "t3-custom-frontend";
+export const DEFAULT_AUTO_TOKEN_TTL_SECONDS = 1800;
+export const TOKEN_REFRESH_LEAD_MS = 2 * 60 * 1000;
+export const MIN_TOKEN_REFRESH_DELAY_MS = 10 * 1000;
 export const PROJECT_KEY_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 export const ISSUE_ID_PATTERN = /^mo-[0-9a-z]+$/;
 export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -407,13 +413,269 @@ function safeStorage(kind) {
   }
 }
 
+const ORCHESTRATOR_TITLE_PREFIX_RE = /^(.+?)\s+Orchestrator$/i;
+const GENERIC_PATH_SEGMENTS = new Set([
+  "",
+  "home",
+  "users",
+  "var",
+  "opt",
+  "srv",
+  "tmp",
+  "src",
+  "app",
+  "workspace",
+  "workspaces",
+  "projects",
+  "repositories",
+  "repo",
+  "repos",
+  ".worktrees",
+  ".base",
+  ".data",
+]);
+
+function stripGitSuffix(segment) {
+  return typeof segment === "string" ? segment.replace(/\.git$/i, "") : "";
+}
+
+/**
+ * Extract an `<owner>/<repo>` project key from a local repository, worktree,
+ * or git remote path when possible.
+ */
+export function extractProjectKeyFromPath(pathValue) {
+  if (typeof pathValue !== "string") return null;
+  const trimmed = pathValue.trim();
+  if (!trimmed) return null;
+
+  const direct = parseProjectKey(stripGitSuffix(trimmed));
+  if (direct) return direct.key;
+
+  const normalised = trimmed.replaceAll("\\", "/");
+
+  // `.worktrees/<owner>/<task>/<repo>` (including `.worktrees/<owner>/.base/<repo>`)
+  const worktreeMatch = normalised.match(/(?:^|\/)\.worktrees\/([^/]+)\/[^/]+\/([^/]+)(?:\/|$)/);
+  if (worktreeMatch) {
+    const parsed = parseProjectKey(`${worktreeMatch[1]}/${stripGitSuffix(worktreeMatch[2])}`);
+    if (parsed) return parsed.key;
+  }
+
+  // `repositories/<owner>/<repo>` (excluding `.worktrees` and `.data`)
+  const repoDirMatch = normalised.match(
+    /(?:^|\/)repositories\/(?!\.worktrees(?:\/|$)|\.data(?:\/|$))([^/]+)\/([^/]+)(?:\/|$)/,
+  );
+  if (repoDirMatch) {
+    const parsed = parseProjectKey(`${repoDirMatch[1]}/${stripGitSuffix(repoDirMatch[2])}`);
+    if (parsed) return parsed.key;
+  }
+
+  // Git remote URLs such as `https://github.com/<owner>/<repo>.git` or `git@github.com:<owner>/<repo>.git`
+  const remoteMatch = normalised.match(/(?:github\.com|gitlab\.com|bitbucket\.org)[:/]([^/]+)\/([^/]+?)(?:\.git)?(?:\/|$)/i);
+  if (remoteMatch) {
+    const parsed = parseProjectKey(`${remoteMatch[1]}/${stripGitSuffix(remoteMatch[2])}`);
+    if (parsed) return parsed.key;
+  }
+
+  return null;
+}
+
+/**
+ * Extract the project or repository name prefix from an orchestrator thread title
+ * such as `t3-custom-frontend Orchestrator`.
+ */
+export function extractOrchestratorProjectName(title) {
+  if (typeof title !== "string") return null;
+  const match = title.trim().match(ORCHESTRATOR_TITLE_PREFIX_RE);
+  if (!match) return null;
+  const prefix = match[1].trim();
+  return prefix.length > 0 ? prefix : null;
+}
+
+function normaliseProjectSlug(value) {
+  if (typeof value !== "string") return "";
+  return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function pathBasename(pathValue) {
+  if (typeof pathValue !== "string") return null;
+  const segments = pathValue.trim().replaceAll("\\", "/").split("/").filter(Boolean);
+  if (segments.length === 0) return null;
+  const last = stripGitSuffix(segments[segments.length - 1]);
+  if (!last || GENERIC_PATH_SEGMENTS.has(last.toLowerCase())) return null;
+  return last;
+}
+
+function normaliseKnownProjectKeys(knownProjects) {
+  if (!Array.isArray(knownProjects)) return [];
+  const seen = new Set();
+  const keys = [];
+  for (const entry of knownProjects) {
+    const raw = typeof entry === "string" ? entry : entry?.key;
+    const parsed = parseProjectKey(raw ?? "");
+    if (!parsed) continue;
+    const lower = parsed.key.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    keys.push(parsed.key);
+  }
+  return keys;
+}
+
+/**
+ * Resolve the active Momento `<owner>/<repo>` project key from active thread/project
+ * metadata and Momento's known project list. Returns `null` for Inbox / projectless
+ * threads or when no tracked Momento project matches.
+ */
+export function resolveActiveMomentoProject(
+  context,
+  knownProjects = [],
+  { knownProjectsLoaded = false } = {},
+) {
+  if (!context || typeof context !== "object") return null;
+
+  const knownKeys = normaliseKnownProjectKeys(knownProjects);
+  const byExactLower = new Map();
+  const byRepoLower = new Map();
+  const byRepoSlug = new Map();
+  for (const key of knownKeys) {
+    const parsed = parseProjectKey(key);
+    if (!parsed) continue;
+    byExactLower.set(key.toLowerCase(), key);
+
+    const repoLower = parsed.repo.toLowerCase();
+    const repoMatches = byRepoLower.get(repoLower) ?? [];
+    repoMatches.push(key);
+    byRepoLower.set(repoLower, repoMatches);
+
+    const slug = normaliseProjectSlug(parsed.repo);
+    if (slug) {
+      const slugMatches = byRepoSlug.get(slug) ?? [];
+      slugMatches.push(key);
+      byRepoSlug.set(slug, slugMatches);
+    }
+  }
+
+  const orchestratorPrefix = extractOrchestratorProjectName(context.threadTitle ?? context.title);
+
+  // 1. Direct `<owner>/<repo>` candidates from explicit keys, paths, or orchestrator title.
+  const directCandidates = [
+    parseProjectKey(context.projectKey ?? "")?.key ?? null,
+    parseProjectKey(context.repo ?? "")?.key ?? null,
+    parseProjectKey(context.projectName ?? "")?.key ?? null,
+    extractProjectKeyFromPath(context.workspaceRoot),
+    extractProjectKeyFromPath(context.worktreePath),
+    extractProjectKeyFromPath(context.cwd),
+    extractProjectKeyFromPath(context.repo),
+    parseProjectKey(orchestratorPrefix ?? "")?.key ?? null,
+  ].filter(Boolean);
+
+  for (const candidate of directCandidates) {
+    if (knownKeys.length > 0) {
+      const matched = byExactLower.get(candidate.toLowerCase());
+      if (matched) return matched;
+    } else if (!knownProjectsLoaded) {
+      return candidate;
+    }
+  }
+
+  // 2. Match repo / project names against known Momento projects.
+  if (knownKeys.length === 0) return null;
+
+  const nameCandidates = [];
+  const pushName = (value) => {
+    if (typeof value !== "string") return;
+    const trimmed = stripGitSuffix(value.trim());
+    if (trimmed) nameCandidates.push(trimmed);
+  };
+
+  pushName(context.projectName);
+  pushName(context.repo);
+  pushName(orchestratorPrefix);
+  pushName(pathBasename(context.workspaceRoot));
+  pushName(pathBasename(context.worktreePath));
+  pushName(pathBasename(context.cwd));
+
+  if (typeof context.breadcrumbText === "string" && context.breadcrumbText.trim()) {
+    for (const part of context.breadcrumbText.split(/(?:\s+\/\s+|[›>|·•\n])+/)) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const directInBreadcrumb = parseProjectKey(trimmed);
+      if (directInBreadcrumb) {
+        const matched = byExactLower.get(directInBreadcrumb.key.toLowerCase());
+        if (matched) return matched;
+      }
+      pushName(trimmed);
+    }
+  }
+
+  for (const candidate of nameCandidates) {
+    const exactRepo = byRepoLower.get(candidate.toLowerCase());
+    if (exactRepo && exactRepo.length === 1) return exactRepo[0];
+  }
+
+  for (const candidate of nameCandidates) {
+    const slug = normaliseProjectSlug(candidate);
+    if (!slug) continue;
+    const slugMatch = byRepoSlug.get(slug);
+    if (slugMatch && slugMatch.length === 1) return slugMatch[0];
+  }
+
+  return null;
+}
+
+/**
+ * Exchange Tailscale identity for a short-lived multi-project Momento widget token.
+ * Uses `credentials: "omit"` (ADR 0029, zero cookies/CSRF) and returns token metadata
+ * to be held strictly in memory.
+ */
+export async function fetchTailscaleWidgetToken({
+  baseUrl = DEFAULT_MOMENTO_BASE_URL,
+  ttlSeconds = DEFAULT_AUTO_TOKEN_TTL_SECONDS,
+  fetchImpl = globalThis.fetch,
+  signal,
+} = {}) {
+  const cleanUrl = normaliseBaseUrl(baseUrl);
+  if (!cleanUrl) throw new Error("Momento base URL is not configured");
+  if (typeof fetchImpl !== "function") throw new Error("Fetch API is unavailable");
+
+  const response = await fetchImpl(`${cleanUrl}${TAILSCALE_WIDGET_TOKEN_ENDPOINT}`, {
+    method: "POST",
+    credentials: "omit",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      "X-Momento-Client": MOMENTO_CLIENT_HEADER_VALUE,
+    },
+    body: JSON.stringify({
+      project: null,
+      ttl_seconds: ttlSeconds,
+    }),
+    signal,
+  });
+  const data = await readJsonResponse(response);
+  const rawToken = typeof data?.token === "string" ? data.token.trim() : "";
+  if (!rawToken) {
+    throw new Error("Momento auto-connect returned an empty widget token");
+  }
+  return {
+    token: rawToken,
+    tokenId: typeof data.token_id === "string" ? data.token_id : null,
+    principalId: typeof data.principal_id === "string" ? data.principal_id : null,
+    scope: typeof data.scope === "string" ? data.scope : "widget",
+    project: data.project ?? null,
+    expiresAt: typeof data.expires_at === "string" ? data.expires_at : null,
+  };
+}
+
 export function readMomentoConfig(
   localStore = safeStorage("localStorage"),
   sessionStore = safeStorage("sessionStorage"),
 ) {
   const hostDefaults = globalThis.__t3MomentoConfig ?? null;
-  let baseUrl = normaliseBaseUrl(hostDefaults?.baseUrl ?? "");
+  let baseUrl = normaliseBaseUrl(hostDefaults?.baseUrl ?? "") ?? DEFAULT_MOMENTO_BASE_URL;
+  let baseUrlOverride = false;
   let project = parseProjectKey(hostDefaults?.project ?? "")?.key ?? null;
+  let projectMode = project ? "manual" : "auto";
   let expanded = false;
   let token = typeof hostDefaults?.token === "string" ? hostDefaults.token.trim() : "";
 
@@ -423,12 +685,24 @@ export function readMomentoConfig(
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object") {
         const savedUrl = normaliseBaseUrl(parsed.baseUrl ?? "");
-        if (savedUrl) baseUrl = savedUrl;
-        if (parsed.project === null) {
+        if (savedUrl) {
+          baseUrl = savedUrl;
+          baseUrlOverride = savedUrl !== DEFAULT_MOMENTO_BASE_URL;
+        }
+        if (parsed.projectMode === "auto") {
+          projectMode = "auto";
+          project = null;
+        } else if (parsed.projectMode === "manual") {
+          projectMode = "manual";
+          project = parsed.project === null ? null : parseProjectKey(parsed.project ?? "")?.key ?? null;
+        } else if (parsed.project === null) {
           project = null;
         } else {
           const savedProject = parseProjectKey(parsed.project ?? "");
-          if (savedProject) project = savedProject.key;
+          if (savedProject) {
+            project = savedProject.key;
+            projectMode = "manual";
+          }
         }
         if (typeof parsed.expanded === "boolean") expanded = parsed.expanded;
       }
@@ -446,22 +720,32 @@ export function readMomentoConfig(
     // Ignore inaccessible session storage.
   }
 
-  return { baseUrl, project, token, expanded };
+  return {
+    baseUrl,
+    baseUrlOverride,
+    project,
+    projectMode,
+    token,
+    authMode: token ? "manual" : "auto",
+    expanded,
+  };
 }
 
 export function writeMomentoConfig(
-  { baseUrl, project, token, expanded },
+  { baseUrl, project, projectMode, token, expanded },
   localStore = safeStorage("localStorage"),
   sessionStore = safeStorage("sessionStorage"),
 ) {
   const cleanUrl = normaliseBaseUrl(baseUrl ?? "");
-  const cleanProject = project ? parseProjectKey(project)?.key ?? null : null;
+  const cleanMode = projectMode === "manual" ? "manual" : "auto";
+  const cleanProject = cleanMode === "manual" && project ? parseProjectKey(project)?.key ?? null : null;
   try {
     localStore?.setItem(
       CONFIG_STORAGE_KEY,
       JSON.stringify({
         baseUrl: cleanUrl,
         project: cleanProject,
+        projectMode: cleanMode,
         expanded: Boolean(expanded),
       }),
     );
@@ -1187,6 +1471,7 @@ export function createMomentoStore({
   sessionStorageImpl = safeStorage("sessionStorage"),
   scheduleTimeout = globalThis.setTimeout?.bind(globalThis),
   clearScheduledTimeout = globalThis.clearTimeout?.bind(globalThis),
+  now = () => Date.now(),
   createObjectUrl = typeof globalThis.URL?.createObjectURL === "function"
     ? (blob) => globalThis.URL.createObjectURL(blob)
     : null,
@@ -1196,24 +1481,44 @@ export function createMomentoStore({
   backoffBaseMs = DEFAULT_BACKOFF_BASE_MS,
   backoffMaxMs = DEFAULT_BACKOFF_MAX_MS,
   refreshDebounceMs = DEFAULT_REFRESH_DEBOUNCE_MS,
+  tokenRefreshLeadMs = TOKEN_REFRESH_LEAD_MS,
+  minTokenRefreshDelayMs = MIN_TOKEN_REFRESH_DELAY_MS,
 } = {}) {
   const initial = readMomentoConfig(localStorageImpl, sessionStorageImpl);
-  let token = initial.token;
+  let manualToken = initial.token;
+  let autoToken = "";
+  let autoTokenExpiresAt = null;
+  let authMode = manualToken ? "manual" : "auto";
+  let projectMode = initial.projectMode;
+  let manualProject = projectMode === "manual" ? initial.project : null;
+  let activeContext = null;
+  let knownProjects = [];
+  let knownProjectsLoaded = false;
+
   const iconCache = createProjectIconCache({
     fetchImpl,
     createObjectUrl,
     revokeObjectUrl,
   });
+
+  function currentToken() {
+    return authMode === "manual" ? manualToken : autoToken;
+  }
+
   let state = {
     baseUrl: initial.baseUrl,
-    project: initial.project,
-    configured: Boolean(initial.baseUrl && token),
+    project: projectMode === "manual" ? manualProject : null,
+    projectMode,
+    detectedProject: null,
+    knownProjects: [],
+    authMode,
+    configured: Boolean(initial.baseUrl && currentToken()),
     expanded: initial.expanded,
-    connectionState: initial.baseUrl && token ? "disconnected" : "unconfigured",
+    connectionState: initial.baseUrl && currentToken() ? "disconnected" : "connecting",
     lastEventId: null,
     lastEvent: null,
     lastError: null,
-    snapshot: normaliseSnapshot(null, initial.project),
+    snapshot: normaliseSnapshot(null, projectMode === "manual" ? manualProject : null),
     projectIcons: {},
     pendingAction: null,
     lastActionMessage: null,
@@ -1224,9 +1529,13 @@ export function createMomentoStore({
   let streamAbort = null;
   let snapshotAbort = null;
   let iconAbort = null;
+  let tokenAbort = null;
+  let projectsAbort = null;
   let snapshotSeq = 0;
   let reconnectTimer = null;
   let refreshTimer = null;
+  let tokenRefreshTimer = null;
+  let tokenRefreshPromise = null;
   let reconnectAttempt = 0;
   let active = false;
   let visibilityBound = false;
@@ -1240,6 +1549,13 @@ export function createMomentoStore({
     emit();
   }
 
+  function clearTokenRefreshTimer() {
+    if (tokenRefreshTimer !== null) {
+      clearScheduledTimeout?.(tokenRefreshTimer);
+      tokenRefreshTimer = null;
+    }
+  }
+
   function clearTimers() {
     if (reconnectTimer !== null) {
       clearScheduledTimeout?.(reconnectTimer);
@@ -1249,6 +1565,11 @@ export function createMomentoStore({
       clearScheduledTimeout?.(refreshTimer);
       refreshTimer = null;
     }
+  }
+
+  function clearAllTimers() {
+    clearTimers();
+    clearTokenRefreshTimer();
   }
 
   function abortStream() {
@@ -1273,13 +1594,230 @@ export function createMomentoStore({
     }
   }
 
+  function abortTokenFetch() {
+    if (tokenAbort) {
+      tokenAbort.abort();
+      tokenAbort = null;
+    }
+  }
+
+  function abortProjectsFetch() {
+    if (projectsAbort) {
+      projectsAbort.abort();
+      projectsAbort = null;
+    }
+  }
+
   function resetProjectIcons() {
     abortIcons();
     iconCache.clear();
   }
 
+  function formatAutoAuthError(error) {
+    if (error?.status) {
+      return `Auto-connect failed (HTTP ${error.status}). Retry or open Advanced to use a manual token.`;
+    }
+    const detail = error instanceof Error ? error.message : String(error);
+    return `Auto-connect failed: ${detail}`;
+  }
+
+  function scheduleTokenRefresh(expiresAtIso) {
+    clearTokenRefreshTimer();
+    if (!active || authMode !== "auto" || !expiresAtIso) return;
+    const expiresMs = Date.parse(expiresAtIso);
+    if (!Number.isFinite(expiresMs)) return;
+    const delay = Math.max(minTokenRefreshDelayMs, expiresMs - now() - tokenRefreshLeadMs);
+    tokenRefreshTimer = scheduleTimeout?.(() => {
+      tokenRefreshTimer = null;
+      void refreshAutoToken({ reconnectStream: true });
+    }, delay) ?? null;
+  }
+
+  async function refreshAutoToken({ reconnectStream = false } = {}) {
+    if (authMode !== "auto" || !state.baseUrl || typeof fetchImpl !== "function") {
+      return false;
+    }
+    if (tokenRefreshPromise) {
+      return tokenRefreshPromise;
+    }
+    abortTokenFetch();
+    const controller = new AbortController();
+    tokenAbort = controller;
+
+    const promise = (async () => {
+      try {
+        const result = await fetchTailscaleWidgetToken({
+          baseUrl: state.baseUrl,
+          fetchImpl,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || authMode !== "auto") {
+          return false;
+        }
+        autoToken = result.token;
+        autoTokenExpiresAt = result.expiresAt;
+        scheduleTokenRefresh(autoTokenExpiresAt);
+        update({
+          configured: true,
+          authMode: "auto",
+          lastError: null,
+        });
+        if (reconnectStream && active && documentImpl?.visibilityState !== "hidden") {
+          void openStream();
+        }
+        return true;
+      } catch (error) {
+        if (controller.signal.aborted || !active || authMode !== "auto") {
+          return false;
+        }
+        autoToken = "";
+        autoTokenExpiresAt = null;
+        clearAllTimers();
+        abortStream();
+        abortSnapshot();
+        reconnectAttempt = 0;
+        update({
+          configured: false,
+          authMode: "auto",
+          connectionState: "auth_error",
+          lastError: formatAutoAuthError(error),
+        });
+        return false;
+      } finally {
+        if (tokenAbort === controller) {
+          tokenAbort = null;
+        }
+        if (tokenRefreshPromise === promise) {
+          tokenRefreshPromise = null;
+        }
+      }
+    })();
+
+    tokenRefreshPromise = promise;
+    return promise;
+  }
+
+  async function withAutoAuthRetry(operation) {
+    let tok = currentToken();
+    if (!tok && authMode === "auto") {
+      const ok = await refreshAutoToken();
+      if (!ok) {
+        throw new Error(state.lastError ?? "Momento auto-connect failed");
+      }
+      tok = currentToken();
+    }
+    try {
+      return await operation(tok);
+    } catch (error) {
+      if (error?.status === 401 && authMode === "auto") {
+        const refreshed = await refreshAutoToken();
+        if (refreshed) {
+          return await operation(currentToken());
+        }
+      }
+      throw error;
+    }
+  }
+
+  function applyEffectiveProject({ reconnectIfChanged = true } = {}) {
+    const detected = resolveActiveMomentoProject(activeContext, knownProjects, {
+      knownProjectsLoaded,
+    });
+    const effective = projectMode === "manual" ? manualProject : detected;
+    const projectChanged = effective !== state.project;
+    const detectedChanged = detected !== state.detectedProject;
+    const modeChanged = projectMode !== state.projectMode;
+    if (!projectChanged && !detectedChanged && !modeChanged) return;
+
+    if (projectChanged) {
+      clearTimers();
+      abortStream();
+      abortSnapshot();
+      reconnectAttempt = 0;
+      update({
+        project: effective,
+        projectMode,
+        detectedProject: detected,
+        lastEventId: null,
+        lastError: null,
+        snapshot: normaliseSnapshot(null, effective),
+      });
+      if (reconnectIfChanged && active && currentToken()) {
+        void openStream();
+      }
+    } else {
+      update({
+        projectMode,
+        detectedProject: detected,
+      });
+    }
+  }
+
+  function updateKnownProjects(keys, { reconnectIfChanged = true } = {}) {
+    const normalised = normaliseKnownProjectKeys(keys);
+    knownProjects = normalised;
+    knownProjectsLoaded = true;
+    const sameList =
+      normalised.length === state.knownProjects.length &&
+      normalised.every((key, idx) => key === state.knownProjects[idx]);
+    if (!sameList) {
+      update({ knownProjects: normalised });
+    }
+    applyEffectiveProject({ reconnectIfChanged });
+  }
+
+  async function fetchKnownProjects({ retriedAuth = false, reconnectIfChanged = true } = {}) {
+    const tok = currentToken();
+    if (!state.baseUrl || !tok || typeof fetchImpl !== "function") return knownProjects;
+    abortProjectsFetch();
+    const controller = new AbortController();
+    projectsAbort = controller;
+    try {
+      const response = await fetchImpl(`${state.baseUrl}/api/v1/projects`, {
+        method: "GET",
+        credentials: "omit",
+        headers: {
+          Authorization: `Bearer ${tok}`,
+          Accept: "application/json",
+          "Momento-Schema-Version": "3",
+        },
+        signal: controller.signal,
+      });
+      const data = await readJsonResponse(response);
+      if (controller.signal.aborted) return knownProjects;
+      const rawItems = Array.isArray(data?.items)
+        ? data.items
+        : Array.isArray(data?.projects)
+          ? data.projects
+          : Array.isArray(data)
+            ? data
+            : [];
+      const items = rawItems.map((entry) => ({
+        key: String(entry?.key ?? ""),
+        iconUrl: typeof entry?.icon_url === "string" ? entry.icon_url : null,
+        iconEtag: typeof entry?.icon_etag === "string" ? entry.icon_etag : null,
+      }));
+      updateKnownProjects(items.map((item) => item.key), { reconnectIfChanged });
+      return knownProjects;
+    } catch (error) {
+      if (controller.signal.aborted) return knownProjects;
+      if (error?.status === 401 && authMode === "auto" && !retriedAuth) {
+        const refreshed = await refreshAutoToken();
+        if (refreshed && !controller.signal.aborted) {
+          return fetchKnownProjects({ retriedAuth: true, reconnectIfChanged });
+        }
+      }
+      return knownProjects;
+    } finally {
+      if (projectsAbort === controller) {
+        projectsAbort = null;
+      }
+    }
+  }
+
   async function syncProjectIcons(items, { prune = false, controller: externalController = null } = {}) {
-    if (!state.baseUrl || !token || typeof fetchImpl !== "function") return state.projectIcons;
+    const tok = currentToken();
+    if (!state.baseUrl || !tok || typeof fetchImpl !== "function") return state.projectIcons;
     const list = Array.isArray(items) ? items : [];
 
     let controller = externalController;
@@ -1317,14 +1855,14 @@ export function createMomentoStore({
     );
 
     const currentBase = state.baseUrl;
-    const currentToken = token;
+    const currentTok = tok;
     try {
       const results = relevant.length > 0
         ? await Promise.all(
             relevant.map((item) =>
               iconCache.ensure({
                 baseUrl: currentBase,
-                token: currentToken,
+                token: currentTok,
                 project: item.key,
                 iconUrl: item.iconUrl ?? null,
                 iconEtag: item.iconEtag ?? null,
@@ -1347,8 +1885,9 @@ export function createMomentoStore({
     }
   }
 
-  async function refreshProjectIcons() {
-    if (!state.baseUrl || !token || typeof fetchImpl !== "function") return state.projectIcons;
+  async function refreshProjectIcons(retriedAuth = false) {
+    const tok = currentToken();
+    if (!state.baseUrl || !tok || typeof fetchImpl !== "function") return state.projectIcons;
     abortIcons();
     const controller = new AbortController();
     iconAbort = controller;
@@ -1356,7 +1895,7 @@ export function createMomentoStore({
       const response = await fetchImpl(`${state.baseUrl}/api/v1/projects`, {
         method: "GET",
         headers: {
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${tok}`,
           Accept: "application/json",
           "Momento-Schema-Version": "3",
         },
@@ -1376,8 +1915,16 @@ export function createMomentoStore({
         iconUrl: typeof entry?.icon_url === "string" ? entry.icon_url : null,
         iconEtag: typeof entry?.icon_etag === "string" ? entry.icon_etag : null,
       }));
+      updateKnownProjects(items.map((item) => item.key));
       return await syncProjectIcons(items, { prune: true, controller });
-    } catch {
+    } catch (error) {
+      if (controller.signal.aborted) return state.projectIcons;
+      if (error?.status === 401 && authMode === "auto" && !retriedAuth) {
+        const refreshed = await refreshAutoToken();
+        if (refreshed && !controller.signal.aborted) {
+          return refreshProjectIcons(true);
+        }
+      }
       return state.projectIcons;
     } finally {
       if (iconAbort === controller) {
@@ -1402,8 +1949,9 @@ export function createMomentoStore({
     return `${state.baseUrl}/api/v1/events/stream${query ? `?${query}` : ""}`;
   }
 
-  async function refreshSnapshot() {
-    if (!state.baseUrl || !token || typeof fetchImpl !== "function") return null;
+  async function refreshSnapshot(retriedAuth = false) {
+    const tok = currentToken();
+    if (!state.baseUrl || !tok || typeof fetchImpl !== "function") return null;
     abortSnapshot();
     const seq = snapshotSeq;
     const targetProject = state.project;
@@ -1413,7 +1961,7 @@ export function createMomentoStore({
       const response = await fetchImpl(buildSnapshotUrl(), {
         method: "GET",
         headers: {
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${tok}`,
           Accept: "application/json",
           "Momento-Schema-Version": "3",
         },
@@ -1423,6 +1971,9 @@ export function createMomentoStore({
       if (seq !== snapshotSeq || controller.signal.aborted) return null;
       const snapshot = normaliseSnapshot(data, targetProject);
       update({ snapshot, lastError: null });
+      if (snapshot.mode === "inbox" && snapshot.projects.length > 0 && !knownProjectsLoaded) {
+        updateKnownProjects(snapshot.projects.map((entry) => entry.key));
+      }
       const iconItems = snapshot.mode === "project"
         ? (snapshot.project
             ? [{ key: snapshot.project, iconUrl: snapshot.iconUrl ?? null, iconEtag: snapshot.iconEtag ?? null }]
@@ -1440,8 +1991,15 @@ export function createMomentoStore({
       return snapshot;
     } catch (error) {
       if (seq !== snapshotSeq || controller.signal.aborted) return null;
+      if (error?.status === 401 && authMode === "auto" && !retriedAuth) {
+        const refreshed = await refreshAutoToken();
+        if (refreshed && seq === snapshotSeq && !controller.signal.aborted) {
+          return refreshSnapshot(true);
+        }
+        return null;
+      }
       if (error?.status === 401 || error?.status === 403) {
-        clearTimers();
+        clearAllTimers();
         abortStream();
         reconnectAttempt = 0;
         update({
@@ -1468,7 +2026,7 @@ export function createMomentoStore({
   }
 
   function scheduleReconnect(retryHintMs = null) {
-    if (!active || !state.baseUrl || !token) return;
+    if (!active || !state.baseUrl || !currentToken()) return;
     if (documentImpl?.visibilityState === "hidden") {
       update({ connectionState: "paused" });
       return;
@@ -1485,8 +2043,9 @@ export function createMomentoStore({
     }, delay) ?? null;
   }
 
-  async function openStream() {
-    if (!active || !state.baseUrl || !token || typeof fetchImpl !== "function") return;
+  async function openStream(retriedAuth = false) {
+    const tok = currentToken();
+    if (!active || !state.baseUrl || !tok || typeof fetchImpl !== "function") return;
     if (documentImpl?.visibilityState === "hidden") {
       update({ connectionState: "paused" });
       return;
@@ -1499,7 +2058,7 @@ export function createMomentoStore({
     let serverRetryHint = null;
     try {
       const headers = {
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${tok}`,
         Accept: "text/event-stream",
         "Momento-Schema-Version": "3",
       };
@@ -1514,8 +2073,15 @@ export function createMomentoStore({
       });
 
       if (!response.ok) {
+        if (response.status === 401 && authMode === "auto" && !retriedAuth) {
+          const refreshed = await refreshAutoToken();
+          if (refreshed && active && !controller.signal.aborted) {
+            return openStream(true);
+          }
+          return;
+        }
         if (response.status === 401 || response.status === 403) {
-          clearTimers();
+          clearAllTimers();
           abortStream();
           abortSnapshot();
           reconnectAttempt = 0;
@@ -1577,8 +2143,15 @@ export function createMomentoStore({
       }
     } catch (error) {
       if (controller.signal.aborted || !active) return;
+      if (error?.status === 401 && authMode === "auto" && !retriedAuth) {
+        const refreshed = await refreshAutoToken();
+        if (refreshed && active && !controller.signal.aborted) {
+          return openStream(true);
+        }
+        return;
+      }
       if (error?.status === 401 || error?.status === 403) {
-        clearTimers();
+        clearAllTimers();
         abortStream();
         abortSnapshot();
         reconnectAttempt = 0;
@@ -1596,15 +2169,23 @@ export function createMomentoStore({
   }
 
   function handleVisibilityChange() {
-    if (!active || !state.configured || state.connectionState === "auth_error") return;
+    if (
+      !active ||
+      state.connectionState === "auth_error" ||
+      state.connectionState === "disconnected"
+    ) {
+      return;
+    }
     if (documentImpl?.visibilityState === "hidden") {
       clearTimers();
       abortStream();
       abortSnapshot();
       update({ connectionState: "paused" });
-    } else {
+    } else if (currentToken()) {
       reconnectAttempt = 0;
       void openStream();
+    } else if (authMode === "auto") {
+      void startAutoConnect();
     }
   }
 
@@ -1620,20 +2201,52 @@ export function createMomentoStore({
     visibilityBound = false;
   }
 
+  async function startAutoConnect() {
+    if (!active || authMode !== "auto") return;
+    if (!state.baseUrl) {
+      update({ baseUrl: DEFAULT_MOMENTO_BASE_URL });
+    }
+    update({ connectionState: "connecting", lastError: null });
+    const ok = await refreshAutoToken();
+    if (!ok || !active || authMode !== "auto") return;
+    await fetchKnownProjects({ reconnectIfChanged: false });
+    if (!active || authMode !== "auto" || !currentToken()) return;
+    void openStream();
+  }
+
   function start() {
     active = true;
     bindVisibility();
-    if (!state.baseUrl || !token) {
-      update({ configured: false, connectionState: "unconfigured" });
+    if (authMode === "manual") {
+      if (!state.baseUrl || !manualToken) {
+        update({ configured: false, connectionState: "unconfigured" });
+        return;
+      }
+      void openStream();
       return;
     }
-    void openStream();
+    if (autoToken) {
+      scheduleTokenRefresh(autoTokenExpiresAt);
+      if (!knownProjectsLoaded) {
+        void fetchKnownProjects({ reconnectIfChanged: false }).then(() => {
+          if (active && authMode === "auto" && currentToken()) {
+            void openStream();
+          }
+        });
+      } else {
+        void openStream();
+      }
+      return;
+    }
+    void startAutoConnect();
   }
 
   function stop() {
     active = false;
     unbindVisibility();
-    clearTimers();
+    clearAllTimers();
+    abortTokenFetch();
+    abortProjectsFetch();
     abortStream();
     abortSnapshot();
     resetProjectIcons();
@@ -1643,51 +2256,138 @@ export function createMomentoStore({
     });
   }
 
-  function configure({ baseUrl, token: nextToken, project }) {
-    const cleanUrl = normaliseBaseUrl(baseUrl ?? "");
-    const cleanProject = project ? parseProjectKey(project)?.key ?? null : null;
-    if (typeof nextToken === "string") token = nextToken.trim();
-    const configured = Boolean(cleanUrl && token);
-
-    writeMomentoConfig(
-      { baseUrl: cleanUrl, project: cleanProject, token, expanded: state.expanded },
-      localStorageImpl,
-      sessionStorageImpl,
-    );
-
+  function retry() {
+    if (!active) {
+      start();
+      return;
+    }
     clearTimers();
     abortStream();
     abortSnapshot();
-    resetProjectIcons();
     reconnectAttempt = 0;
-
-    update({
-      baseUrl: cleanUrl,
-      project: cleanProject,
-      configured,
-      lastEventId: null,
-      lastError: null,
-      snapshot: normaliseSnapshot(null, cleanProject),
-      projectIcons: {},
-      connectionState: configured ? "disconnected" : "unconfigured",
-    });
-
-    if (active && configured) {
+    update({ lastError: null });
+    if (authMode === "auto") {
+      autoToken = "";
+      autoTokenExpiresAt = null;
+      void startAutoConnect();
+    } else if (state.baseUrl && manualToken) {
       void openStream();
     }
   }
 
+  function configure({ baseUrl, token: nextToken, project, projectMode: nextProjectMode } = {}) {
+    const cleanUrl = normaliseBaseUrl(baseUrl ?? "") ?? DEFAULT_MOMENTO_BASE_URL;
+    if (typeof nextToken === "string") {
+      const trimmed = nextToken.trim();
+      if (trimmed) {
+        manualToken = trimmed;
+        authMode = "manual";
+        autoToken = "";
+        autoTokenExpiresAt = null;
+        clearTokenRefreshTimer();
+      } else {
+        manualToken = "";
+        authMode = "auto";
+      }
+    }
+
+    if (nextProjectMode === "auto") {
+      projectMode = "auto";
+      manualProject = null;
+    } else if (nextProjectMode === "manual" || project !== undefined) {
+      projectMode = "manual";
+      manualProject = project ? parseProjectKey(project)?.key ?? null : null;
+    }
+
+    const detected = resolveActiveMomentoProject(activeContext, knownProjects, {
+      knownProjectsLoaded,
+    });
+    const effectiveProject = projectMode === "manual" ? manualProject : detected;
+    const configured = Boolean(cleanUrl && currentToken());
+
+    writeMomentoConfig(
+      {
+        baseUrl: cleanUrl,
+        project: projectMode === "manual" ? manualProject : null,
+        projectMode,
+        token: authMode === "manual" ? manualToken : "",
+        expanded: state.expanded,
+      },
+      localStorageImpl,
+      sessionStorageImpl,
+    );
+
+    clearAllTimers();
+    abortTokenFetch();
+    abortProjectsFetch();
+    abortStream();
+    abortSnapshot();
+    resetProjectIcons();
+    reconnectAttempt = 0;
+    knownProjectsLoaded = false;
+
+    update({
+      baseUrl: cleanUrl,
+      project: effectiveProject,
+      projectMode,
+      detectedProject: detected,
+      authMode,
+      configured,
+      lastEventId: null,
+      lastError: null,
+      snapshot: normaliseSnapshot(null, effectiveProject),
+      projectIcons: {},
+      connectionState: configured
+        ? "disconnected"
+        : authMode === "auto"
+          ? "connecting"
+          : "unconfigured",
+    });
+
+    if (active) {
+      if (authMode === "auto") {
+        autoToken = "";
+        autoTokenExpiresAt = null;
+        void startAutoConnect();
+      } else if (configured) {
+        void openStream();
+      }
+    }
+  }
+
+  function resetToAuto() {
+    configure({
+      baseUrl: DEFAULT_MOMENTO_BASE_URL,
+      token: "",
+      project: null,
+      projectMode: "auto",
+    });
+  }
+
   function disconnect() {
-    token = "";
+    manualToken = "";
+    autoToken = "";
+    autoTokenExpiresAt = null;
+    authMode = "auto";
+    projectMode = "auto";
+    manualProject = null;
+    knownProjects = [];
+    knownProjectsLoaded = false;
     clearMomentoConfig(localStorageImpl, sessionStorageImpl);
-    clearTimers();
+    clearAllTimers();
+    abortTokenFetch();
+    abortProjectsFetch();
     abortStream();
     abortSnapshot();
     resetProjectIcons();
     reconnectAttempt = 0;
     update({
-      baseUrl: null,
+      baseUrl: DEFAULT_MOMENTO_BASE_URL,
       project: null,
+      projectMode: "auto",
+      detectedProject: null,
+      knownProjects: [],
+      authMode: "auto",
       configured: false,
       lastEventId: null,
       lastEvent: null,
@@ -1695,38 +2395,72 @@ export function createMomentoStore({
       lastActionMessage: null,
       snapshot: normaliseSnapshot(null, null),
       projectIcons: {},
-      connectionState: "unconfigured",
+      connectionState: "disconnected",
     });
   }
 
-  function setProject(project) {
+  function setProject(project, { mode = "manual" } = {}) {
+    if (mode === "auto" || project === "auto") {
+      projectMode = "auto";
+      manualProject = null;
+      writeMomentoConfig(
+        { baseUrl: state.baseUrl, project: null, projectMode: "auto", expanded: state.expanded },
+        localStorageImpl,
+        sessionStorageImpl,
+      );
+      applyEffectiveProject();
+      return;
+    }
     const cleanProject = project ? parseProjectKey(project)?.key ?? null : null;
-    if (cleanProject === state.project) return;
+    const modeChanged = projectMode !== "manual";
+    const projectChanged = cleanProject !== state.project;
+    projectMode = "manual";
+    manualProject = cleanProject;
+    if (!modeChanged && !projectChanged) return;
     writeMomentoConfig(
-      { baseUrl: state.baseUrl, project: cleanProject, expanded: state.expanded },
+      { baseUrl: state.baseUrl, project: cleanProject, projectMode: "manual", expanded: state.expanded },
       localStorageImpl,
       sessionStorageImpl,
     );
-    clearTimers();
-    abortStream();
-    abortSnapshot();
-    reconnectAttempt = 0;
-    update({
-      project: cleanProject,
-      lastEventId: null,
-      lastError: null,
-      snapshot: normaliseSnapshot(null, cleanProject),
-    });
-    if (active && state.configured) {
-      void openStream();
+    if (projectChanged) {
+      clearTimers();
+      abortStream();
+      abortSnapshot();
+      reconnectAttempt = 0;
+      update({
+        project: cleanProject,
+        projectMode: "manual",
+        lastEventId: null,
+        lastError: null,
+        snapshot: normaliseSnapshot(null, cleanProject),
+      });
+      if (active && currentToken()) {
+        void openStream();
+      }
+    } else {
+      update({ projectMode: "manual" });
     }
+  }
+
+  function setProjectAuto() {
+    setProject(null, { mode: "auto" });
+  }
+
+  function setActiveContext(context) {
+    activeContext = context && typeof context === "object" ? { ...context } : null;
+    applyEffectiveProject();
   }
 
   function setExpanded(expanded) {
     const next = Boolean(expanded);
     if (next === state.expanded) return;
     writeMomentoConfig(
-      { baseUrl: state.baseUrl, project: state.project, expanded: next },
+      {
+        baseUrl: state.baseUrl,
+        project: projectMode === "manual" ? manualProject : null,
+        projectMode,
+        expanded: next,
+      },
       localStorageImpl,
       sessionStorageImpl,
     );
@@ -1736,13 +2470,15 @@ export function createMomentoStore({
   async function mutate(action, payload) {
     update({ pendingAction: action, lastError: null, lastActionMessage: null });
     try {
-      const result = await executeMomentoMutation({
-        baseUrl: state.baseUrl,
-        token,
-        action,
-        payload,
-        fetchImpl,
-      });
+      const result = await withAutoAuthRetry((tok) =>
+        executeMomentoMutation({
+          baseUrl: state.baseUrl,
+          token: tok,
+          action,
+          payload,
+          fetchImpl,
+        }),
+      );
       update({
         pendingAction: null,
         lastActionMessage: `${action} completed`,
@@ -1772,48 +2508,61 @@ export function createMomentoStore({
     },
     start,
     stop,
+    retry,
     configure,
+    resetToAuto,
     disconnect,
     setProject,
+    setProjectAuto,
+    setActiveContext,
     setExpanded,
     refreshSnapshot,
     refreshProjectIcons,
+    fetchKnownProjects,
     mutate,
     getWidgetState: ({ threadId, frameId }) =>
-      getWidgetState({
-        baseUrl: state.baseUrl,
-        token,
-        threadId,
-        frameId,
-        fetchImpl,
-      }),
+      withAutoAuthRetry((tok) =>
+        getWidgetState({
+          baseUrl: state.baseUrl,
+          token: tok,
+          threadId,
+          frameId,
+          fetchImpl,
+        }),
+      ),
     listWidgetStates: ({ threadId }) =>
-      listWidgetStates({
-        baseUrl: state.baseUrl,
-        token,
-        threadId,
-        fetchImpl,
-      }),
+      withAutoAuthRetry((tok) =>
+        listWidgetStates({
+          baseUrl: state.baseUrl,
+          token: tok,
+          threadId,
+          fetchImpl,
+        }),
+      ),
     setWidgetState: ({ threadId, frameId, project, state: widgetState, expectedRevision, keepalive }) =>
-      setWidgetState({
-        baseUrl: state.baseUrl,
-        token,
-        threadId,
-        frameId,
-        project: project !== undefined ? project : state.project,
-        state: widgetState,
-        expectedRevision,
-        keepalive,
-        fetchImpl,
-      }),
+      withAutoAuthRetry((tok) =>
+        setWidgetState({
+          baseUrl: state.baseUrl,
+          token: tok,
+          threadId,
+          frameId,
+          project: project !== undefined ? project : state.project,
+          state: widgetState,
+          expectedRevision,
+          keepalive,
+          fetchImpl,
+        }),
+      ),
     deleteWidgetState: ({ threadId, frameId }) =>
-      deleteWidgetState({
-        baseUrl: state.baseUrl,
-        token,
-        threadId,
-        frameId,
-        fetchImpl,
-      }),
+      withAutoAuthRetry((tok) =>
+        deleteWidgetState({
+          baseUrl: state.baseUrl,
+          token: tok,
+          threadId,
+          frameId,
+          fetchImpl,
+        }),
+      ),
   };
 }
 

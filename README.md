@@ -108,6 +108,25 @@ asset manifest (`assets.json`). A missing anchor stops the build.
 
 ![Move a provider down in Settings and see the new order in the model picker](docs/media/provider-order.gif)
 
+### Momento sticky live bar (zero-touch auto-connect)
+
+- Connects automatically on page load to `https://momento.dynacom.dev` (unless
+  overridden by `globalThis.__t3MomentoConfig.baseUrl` or an explicit Advanced
+  override).
+- Exchanges the Tailscale identity at
+  `POST /api/v1/auth/tailscale-widget-token` with `credentials: "omit"` and
+  `X-Momento-Client: t3-custom-frontend` for a short-lived multi-project
+  `motw_` widget token held in memory only (never written to browser storage or
+  exposed to sandboxed OpenUI iframes).
+- Refreshes the auto-fetched token proactively two minutes before `expires_at`
+  and retries once on HTTP `401`.
+- Tracks the active thread or split pane automatically against Momento's
+  `GET /api/v1/projects` list (from repository or worktree paths, project
+  metadata, or `<repo> Orchestrator` titles) and falls back to **Inbox** (all
+  projects) when no project matches.
+- Keeps manual URL, token, and project pinning available under the **Advanced**
+  toggle, with one-click **Auto** and **Retry** controls.
+
 ### Voice input reconnect preservation
 
 - Active voice capture stays alive when the server reconnects transiently.
