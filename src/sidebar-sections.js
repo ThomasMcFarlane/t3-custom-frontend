@@ -912,11 +912,13 @@ export function appendCustomGroupContextMenu(items, threadKey, options = {}) {
   const result = [];
   if (!isInbox && typeof threadKey === "string" && threadKey) {
     const sectionId = normaliseSectionId(options?.sectionId ?? getSectionForThread(threadKey));
-    const pinnedInGroup = sectionId ? isThreadPinnedInGroup(sectionId, threadKey) : false;
-    result.push({
-      id: pinnedInGroup ? "trial:unpin-in-group" : "trial:pin-in-group",
-      label: pinnedInGroup ? "Unpin in group" : "Pin in group",
-    });
+    if (sectionId) {
+      const pinnedInGroup = isThreadPinnedInGroup(sectionId, threadKey);
+      result.push({
+        id: pinnedInGroup ? "trial:unpin-in-group" : "trial:pin-in-group",
+        label: pinnedInGroup ? "Unpin in group" : "Pin in group",
+      });
+    }
   }
   result.push(...filtered);
   const group = getCustomGroupForThread(threadKey);
@@ -2042,6 +2044,20 @@ export function partitionSidebarThreads({
   for (const thread of outputResult.working) lastThreadSectionByKey.set(getKey(thread), "working");
   for (const thread of outputResult.snoozed) lastThreadSectionByKey.set(getKey(thread), "snoozed");
   for (const thread of outputResult.settled) lastThreadSectionByKey.set(getKey(thread), "settled");
+  const recordNestedChildKeys = (children) => {
+    if (!Array.isArray(children)) return;
+    for (const child of children) {
+      if (child?.key && !lastThreadSectionByKey.has(child.key)) {
+        lastThreadSectionByKey.set(child.key, null);
+      }
+      if (Array.isArray(child?.children)) recordNestedChildKeys(child.children);
+      if (Array.isArray(child?.visibleChildren)) recordNestedChildKeys(child.visibleChildren);
+    }
+  };
+  for (const group of outputResult.orchestratorGroups) {
+    recordNestedChildKeys(group.children);
+    recordNestedChildKeys(group.visibleChildren);
+  }
 
   return outputResult;
 }

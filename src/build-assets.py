@@ -46,6 +46,10 @@ def main(argv=None):
     function trialPendingThreadKeys(requests) {
       return new Set(requests.map(({ ref }) => lc(Nd(ref.environmentId, ref.threadId))));
     }
+    function trialVisibleChildKeys(children) {
+      if (!Array.isArray(children) || children.length === 0) return [];
+      return children.flatMap(c => [c.key, ...trialVisibleChildKeys(c.visibleChildren)]);
+    }
     function trialPartitionSidebar(sections, allThreads, environmentIds, now, pendingKeys, trialSections, routeKey) {
       return partitionSidebarThreads({
         pinned: sections.pinned,
@@ -74,7 +78,7 @@ def main(argv=None):
         '''{orchestratorGroups:trialOrchestratorGroups,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,customGroupThreads:trialCustomGroupThreads,pinned:M,active:N,working:P,snoozed:F,settled:I,inboxThread:trialInboxThread,inboxKey:trialInboxKey}=trialPartitionSidebar({
           pinned:j.pinnedThreads,active:j.activeThreads,working:j.workingThreads,snoozed:j.snoozedThreads,settled:j.settledThreads,
         },trialAllThreads,a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests),trialSections,l),
-        trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,l))})).filter(g=>shownInView(g.key,l)||g.visibleChildren.length>0),
+        trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,l)||c.hasActiveDescendant)})).filter(g=>shownInView(g.key,l)||g.visibleChildren.length>0),
         trialExpandOrch=thread=>{const grp=trialOrchestratorGroupsByKey.get(RX(thread));return grp?[thread,...grp.visibleChildren.map(c=>c.thread)]:[thread];},
         trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,l))).flatMap(({thread})=>trialExpandOrch(thread));}),L;''',
     )
@@ -96,7 +100,7 @@ def main(argv=None):
     )
     assert code.count('Gn.length+qn.length+Jn.length+Yn.length') == 2
     code = code.replace('Gn.length+qn.length+Jn.length+Yn.length', '(trialInboxThread?1:0)+trialCount+trialCustomGroupThreads.size+Gn.length+qn.length+Jn.length+Yn.length')
-    replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",trialSections.hoverFlushNonce??0,[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...g.visibleChildren.map(c=>c.key)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),...yo.slice(1)].join(`\\0`)')
+    replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",trialSections.hoverFlushNonce??0,[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...trialVisibleChildKeys(g.visibleChildren)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),...yo.slice(1)].join(`\\0`)')
     replace_once('let Do=Eo.join(`:`)', 'let Do=[trialExpanded,trialSections.hoverFlushNonce??0,JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),...Eo].join(`:`)')
     replace_once('s=r||!o?hY:gY,c;', 's=r==="all"?trialOrchestratorSortDisabled:r||!o?hY:gY,c;')
     # In xse, apply per-group "Hide 'Orchestrator' suffix" AFTER dg() resolves the live
@@ -128,6 +132,13 @@ def main(argv=None):
                  'onThreadClick:(inTrialShelf==="pending"||inTrialShelf==="inbox")?(...x)=>(selectPendingThread(t),ea(...x)):ea,'
                  'onThreadActivate:(inTrialShelf==="pending"||inTrialShelf==="inbox")?(...x)=>(selectPendingThread(t),Ii(...x)):Ii,'
                  'onStartRename:(ref,_title)=>Ji(ref,t.title),')
+    replace_once('onSettle:ia,onActionSweepStart:Ka,onUnsettle:ma,onSnooze:Xo,onUnsnooze:ga,onUnpin:Xa,',
+                 'onSettle:(...x)=>(notifySidebarUserAction(),ia(...x)),'
+                 'onActionSweepStart:Ka,'
+                 'onUnsettle:(...x)=>(notifySidebarUserAction(),ma(...x)),'
+                 'onSnooze:(...x)=>(notifySidebarUserAction(),Xo(...x)),'
+                 'onUnsnooze:(...x)=>(notifySidebarUserAction(),ga(...x)),'
+                 'onUnpin:(...x)=>(notifySidebarUserAction(),Xa(...x)),')
     replace_once(
         'onFileDropThreads:Bi},i)},n=Ca||e?',
         'onFileDropThreads:Bi},inTrialShelf?inTrialShelf+":"+i:i)},'
@@ -170,7 +181,7 @@ def main(argv=None):
     replace_once(
         'let Fs=Zt?',
         '''(0,Z.useEffect)(()=>{
-          if(!Zt){setNativeThreadDropHandler(null);return;}
+          if(!Zt){setNativeThreadDropHandler(null);setSidebarHoverFrozen(false);return;}
           const trialThreadByKey=new Map([...trialAllThreads,...$t].map(e=>[RX(e),e]));
           setNativeThreadDropHandler((threadKey,targetSec)=>{
             const thread=trialThreadByKey.get(threadKey);
@@ -184,7 +195,7 @@ def main(argv=None):
               if(Ph(thread,{now:er}))ga(ref);
             }
           });
-          return ()=>setNativeThreadDropHandler(null);
+          return ()=>{setNativeThreadDropHandler(null);setSidebarHoverFrozen(false);};
         });
         let Fs=Zt?''',
     )
@@ -202,7 +213,7 @@ def main(argv=None):
         const trialPendingThread=thread=>{
           let root=thread;
           for(let depth=0;depth<8&&root.lineage?.parentThreadId;depth++){
-            const parent=trialThreadByKey.get(lc(Nd(root.environmentId,root.lineage.parentThreadId)));
+            const parent=trialThreadByKey.get(lc(Nd(root.lineage?.parentEnvironmentId??root.delegatedFrom?.environmentId??root.environmentId,root.lineage.parentThreadId)));
             if(!parent)break;
             root=parent;
           }

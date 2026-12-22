@@ -183,7 +183,7 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("customGroupCreatorRow(", build_assets)
         self.assertIn("e.style?{...e.style,...g}:g", build_assets)
         self.assertIn(
-            "trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,l))})).filter(g=>shownInView(g.key,l)||g.visibleChildren.length>0)",
+            "trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,l)||c.hasActiveDescendant)})).filter(g=>shownInView(g.key,l)||g.visibleChildren.length>0)",
             build_assets,
         )
         self.assertIn(

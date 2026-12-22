@@ -595,6 +595,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 /* Orchestrator-grouped project hierarchy. */
 .t3-orchestrator-row {
   position: relative;
+  isolation: isolate;
   min-width: 0;
   overflow-x: clip;
 }
@@ -602,7 +603,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   position: absolute;
   left: 4px;
   top: 50%;
-  z-index: 20;
+  z-index: 2;
   display: inline-grid;
   flex: none;
   place-items: center;

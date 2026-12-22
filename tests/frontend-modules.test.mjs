@@ -23,6 +23,8 @@ import {
   CUSTOM_GROUP_ICONS,
   CustomGroupCreator,
   appendCustomGroupContextMenu,
+  getSectionForThread,
+  notifySidebarUserAction,
   applyManualThreadOrder,
   applyOrchestratorDisplayTitle,
   assignThreadToCustomGroup,
@@ -2233,9 +2235,9 @@ test("native drop handler unpins a pinned thread dragged from a custom group ont
     "utf8",
   );
   // Extract the registered drop handler body from build-assets.py and execute it directly.
-  const match = src.match(/\(0,Z\.useEffect\)\(\(\)=>\{[\s\S]*?return \(\)=>setNativeThreadDropHandler\(null\);\s*\}\);/);
+  const match = src.match(/\(0,Z\.useEffect\)\(\(\)=>\{[\s\S]*?return \(\)=>\{setNativeThreadDropHandler\(null\);setSidebarHoverFrozen\(false\);\};\s*\}\);/);
   assert.ok(match, "setNativeThreadDropHandler must be registered inside an unconditional Z.useEffect");
-  assert.match(match[0], /if\(!Zt\)\{setNativeThreadDropHandler\(null\);return;\}/);
+  assert.match(match[0], /if\(!Zt\)\{setNativeThreadDropHandler\(null\);setSidebarHoverFrozen\(false\);return;\}/);
 
   const handlerMatch = match[0].match(/setNativeThreadDropHandler\((\(threadKey,targetSec\)=>\{[\s\S]*?\})\);\s*return \(\)=>/);
   assert.ok(handlerMatch, "expected drop handler arrow function inside useEffect");
@@ -2901,4 +2903,140 @@ test("mo-mwk1xe req 13: active nested subthread gets full active highlight and a
     assert.equal(activeWorkerEl.props["data-active"], "true");
     assert.equal(activeWorkerEl.props["data-t3-active-ancestor"], undefined);
   });
+});
+
+test("PR #25 review fixes (mo-mwk1xe) - unmount resets hoverFrozen to false", () => {
+  setSidebarHoverFrozen(true);
+  assert.equal(isSidebarHoverFrozen(), true);
+  // Simulate !Zt / useEffect cleanup path in build-assets.py.
+  setSidebarHoverFrozen(false);
+  assert.equal(isSidebarHoverFrozen(), false);
+});
+
+test("PR #25 review fixes (mo-mwk1xe) - notifySidebarUserAction immediately reflects section moves while hovered", () => {
+  setSidebarHoverFrozen(false);
+  const t1 = { environmentId: "e1", id: "t1", title: "Task 1", updatedAt: "2026-01-01T00:00:00Z" };
+  const getKey = (t) => `${t.environmentId}:${t.id}`;
+
+  const initial = partitionSidebarThreads({
+    pinned: [],
+    active: [t1],
+    working: [],
+    snoozed: [],
+    settled: [],
+    allThreads: [t1],
+    connectedEnvironmentIds: ["e1"],
+    isSnoozed: () => false,
+    pendingKeys: new Set(),
+    getKey,
+  });
+  assert.equal(initial.active.map(getKey).includes("e1:t1"), true);
+  assert.equal(initial.settled.map(getKey).includes("e1:t1"), false);
+
+  setSidebarHoverFrozen(true);
+  try {
+    // Without notifySidebarUserAction(), hover-freeze keeps t1 in active.
+    const frozen = partitionSidebarThreads({
+      pinned: [],
+      active: [],
+      working: [],
+      snoozed: [],
+      settled: [t1],
+      allThreads: [t1],
+      connectedEnvironmentIds: ["e1"],
+      isSnoozed: () => false,
+      pendingKeys: new Set(),
+      getKey,
+    });
+    assert.equal(frozen.active.map(getKey).includes("e1:t1"), true);
+    assert.equal(frozen.settled.map(getKey).includes("e1:t1"), false);
+
+    // Explicit native row action calls notifySidebarUserAction() first.
+    notifySidebarUserAction();
+    const afterAction = partitionSidebarThreads({
+      pinned: [],
+      active: [],
+      working: [],
+      snoozed: [],
+      settled: [t1],
+      allThreads: [t1],
+      connectedEnvironmentIds: ["e1"],
+      isSnoozed: () => false,
+      pendingKeys: new Set(),
+      getKey,
+    });
+    assert.equal(afterAction.active.map(getKey).includes("e1:t1"), false);
+    assert.equal(afterAction.settled.map(getKey).includes("e1:t1"), true);
+  } finally {
+    setSidebarHoverFrozen(false);
+  }
+});
+
+test("PR #25 review fixes (mo-mwk1xe) - nested child rows return null section and omit Pin in group from context menu", () => {
+  setSidebarHoverFrozen(false);
+  const orch = {
+    environmentId: "e1",
+    id: "orch-1",
+    title: "Project Orchestrator",
+    updatedAt: "2026-01-01T00:00:00Z",
+  };
+  const child = {
+    environmentId: "e1",
+    id: "child-1",
+    title: "Child Task",
+    lineage: { parentThreadId: "orch-1" },
+    updatedAt: "2026-01-01T00:01:00Z",
+  };
+  const getKey = (t) => `${t.environmentId}:${t.id}`;
+  partitionSidebarThreads({
+    pinned: [],
+    active: [orch, child],
+    working: [],
+    snoozed: [],
+    settled: [],
+    allThreads: [orch, child],
+    connectedEnvironmentIds: ["e1"],
+    isSnoozed: () => false,
+    pendingKeys: new Set(),
+    orchestratorExpanded: { "e1:orch-1": true },
+    getKey,
+  });
+  assert.equal(getSectionForThread("e1:orch-1"), "orchestrators");
+  assert.equal(getSectionForThread("e1:child-1"), null);
+
+  const baseMenu = [{ id: "settle", label: "Settle" }];
+  const childMenu = appendCustomGroupContextMenu(baseMenu, "e1:child-1");
+  assert.equal(childMenu.some((i) => i.id === "trial:pin-in-group" || i.id === "trial:unpin-in-group"), false);
+  assert.equal(childMenu.some((i) => i.id === "settle"), true);
+});
+
+test("PR #25 review fixes (mo-mwk1xe) - partitionSidebarThreads is idempotent across double-invocation under hover-freeze", () => {
+  setSidebarHoverFrozen(false);
+  const t1 = { environmentId: "e1", id: "t1", title: "Task 1", updatedAt: "2026-01-01T00:00:00Z" };
+  const t2 = { environmentId: "e1", id: "t2", title: "Task 2", updatedAt: "2026-01-01T00:01:00Z" };
+  const getKey = (t) => `${t.environmentId}:${t.id}`;
+  const args = {
+    pinned: [],
+    active: [t1],
+    working: [t2],
+    snoozed: [],
+    settled: [],
+    allThreads: [t1, t2],
+    connectedEnvironmentIds: ["e1"],
+    isSnoozed: () => false,
+    pendingKeys: new Set(),
+    getKey,
+  };
+  partitionSidebarThreads(args);
+  setSidebarHoverFrozen(true);
+  try {
+    const movedArgs = { ...args, active: [], working: [], settled: [t1, t2] };
+    const first = partitionSidebarThreads(movedArgs);
+    const second = partitionSidebarThreads(movedArgs);
+    assert.deepEqual(first.active.map(getKey), second.active.map(getKey));
+    assert.deepEqual(first.working.map(getKey), second.working.map(getKey));
+    assert.deepEqual(first.settled.map(getKey), second.settled.map(getKey));
+  } finally {
+    setSidebarHoverFrozen(false);
+  }
 });

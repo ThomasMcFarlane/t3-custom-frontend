@@ -17,8 +17,8 @@ def patch_pending(patch, add_module):
         ("confirmsDelete:T},i),t,n,{minWidth:176})",
          "confirmsDelete:T},i),c,{isInbox:isInboxThread(u)}),t,n,{minWidth:176})"),
         ("case`ungroup`:jr(CU([u]));return;",
-         "case`trial:pin-in-group`:case`trial:unpin-in-group`:toggleThreadPinInGroup(getSectionForThread(c),c);return;"
-         "case`trial:unassign-custom-group`:unassignThreadFromCustomGroup(c);return;case`ungroup`:jr(CU([u]));return;"),
+         "case`trial:pin-in-group`:case`trial:unpin-in-group`:notifySidebarUserAction();toggleThreadPinInGroup(getSectionForThread(c),c);return;"
+         "case`trial:unassign-custom-group`:notifySidebarUserAction();unassignThreadFromCustomGroup(c);return;case`ungroup`:jr(CU([u]));return;"),
     ], prefix='import {createTrialPendingAtom,pendingThreadGroups,pendingFallbackRow,selectPendingThread}'
     ' from "./trial-pending-requests.js";\n'
     'import {useSidebarSections,toggleSection,toggleCustomGroupExpanded,sectionDragWrap,'
@@ -30,7 +30,7 @@ def patch_pending(patch, add_module):
     'orchestratorCardLayout,nestedChildCardLayout,isNestedChildShelf,orchestratorParentRow,'
     'orchestratorChildrenGroup,orchestratorChildRow,renderOrchestratorTree,'
     'appendCustomGroupContextMenu,unassignThreadFromCustomGroup,toggleThreadPinInGroup,'
-    'getSectionForThread,setNativeThreadDropHandler,setSidebarHoverFrozen,'
+    'getSectionForThread,setNativeThreadDropHandler,setSidebarHoverFrozen,notifySidebarUserAction,'
     'freezeSidebarPendingGroups}'
     ' from "./trial-sidebar-sections.js";\n')
 
