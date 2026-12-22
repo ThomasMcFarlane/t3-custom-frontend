@@ -139,12 +139,18 @@ class PatcherTests(unittest.TestCase):
             "isOrchestratorThread",
             "applyOrchestratorDisplayTitle",
             "inboxTopRow",
+            "inboxTrayIcon",
             "isSectionCompact",
+            "shouldHideOrchestratorSuffix",
+            "sectionHeaderLabel",
             "orchestratorCardLayout",
             "orchestratorParentRow",
             "orchestratorChildrenGroup",
             "orchestratorChildRow",
             "toggleCustomGroupExpanded",
+            "toggleThreadPinInGroup",
+            "applyPinnedAndManualThreadOrder",
+            "getSectionForThread",
             "appendCustomGroupContextMenu",
             "unassignThreadFromCustomGroup",
         ):
@@ -158,19 +164,24 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("allThreads,", build_assets)
         self.assertIn("trialAllThreads=trialUseThreadShells()", build_assets)
         self.assertIn("trialAllThreads.find(e=>RX(e)===c)", build_assets)
-        self.assertIn("isSubagent:Boolean(child.isSubagent)", build_assets)
+        self.assertIn("renderOrchestratorTree(", build_assets)
         self.assertIn("trialSections.pinnedGroups,trialSections.customGroups.groups,trialSections.compactSections", build_assets)
         self.assertIn("orchestratorCardLayout", build_assets)
         self.assertIn("isSectionCompact(", build_assets)
+        self.assertIn("shouldHideOrchestratorSuffix(", build_assets)
+        self.assertIn("sectionHeaderLabel(", build_assets)
+        self.assertIn("inboxTrayIcon(Q.jsx)", build_assets)
+        self.assertIn("trialHideOrchestratorSuffix", build_assets)
+        self.assertIn("trialRowIcon", build_assets)
         self.assertIn("layout:trialLayout??Cn,section:n,", build_assets)
-        self.assertIn("applyOrchestratorDisplayTitle(Z,el,thread)", build_assets)
+        self.assertIn("if(hideSuffix)el=applyOrchestratorDisplayTitle(Z,el,thread,true);", build_assets)
         self.assertIn("inboxTopRow(Q.jsx,trialInboxThread,", build_assets)
         self.assertIn("trialOrchestratorGroupsByKey", build_assets)
         self.assertIn("orchestratorParentRow(", build_assets)
-        self.assertIn("orchestratorChildrenGroup(", build_assets)
-        self.assertIn("orchestratorChildRow(", build_assets)
+        self.assertIn("renderOrchestratorTree(", build_assets)
         self.assertIn("customGroupThreadRow(", build_assets)
         self.assertIn("customGroupCreatorRow(", build_assets)
+        self.assertIn("e.style?{...e.style,...g}:g", build_assets)
         self.assertIn(
             "trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,l))})).filter(g=>shownInView(g.key,l)||g.visibleChildren.length>0)",
             build_assets,
@@ -182,9 +193,24 @@ class PatcherTests(unittest.TestCase):
 
         patch_pending = (SRC / "patch-pending.py").read_text()
         self.assertIn("function trialUseThreadShells(){return vf(km.threadShellsAtom);}", patch_pending)
+        self.assertIn("toggleThreadPinInGroup(", patch_pending)
+        self.assertIn("setSidebarHoverFrozen", patch_pending)
+        self.assertIn("freezeSidebarPendingGroups", patch_pending)
+
+        build_assets = (SRC / "build-assets.py").read_text()
+        self.assertIn("onPointerEnter:()=>setSidebarHoverFrozen(true)", build_assets)
+        self.assertIn("onPointerLeave:()=>setSidebarHoverFrozen(false)", build_assets)
+        self.assertIn("isNestedChildShelf(inTrialShelf)?null:void 0", build_assets)
 
         css = (SRC / "chat-splits.css").read_text()
         self.assertIn("--t3-sticky-top-index", css)
+        self.assertIn("--t3-pinned-header-count", css)
+        self.assertIn(".t3-section-flow-sticky", css)
+        self.assertIn(".t3-section-icon", css)
+        self.assertIn(".t3-icon-picker-grid", css)
+        self.assertIn(".t3-thread-pin-indicator", css)
+        self.assertIn(".t3-inbox-icon", css)
+        self.assertIn(":has([data-sidebar-update], [data-host-pressure])", css)
         self.assertNotIn("--t3-sticky-bottom-index", css)
         self.assertNotIn("t3-sticky-bottom", css)
         self.assertIn(".t3-inbox-row", css)
@@ -193,7 +219,10 @@ class PatcherTests(unittest.TestCase):
         self.assertIn(".t3-footer-new-group-item", css)
         self.assertIn("overflow-x: clip;", css)
         self.assertIn("text-overflow: ellipsis;", css)
-        self.assertIn(".t3-subagent-badge", css)
+        self.assertNotIn(".t3-subagent-badge", css)
+        self.assertIn(".t3-subagent-toggle-btn", css)
+        self.assertIn('.t3-orchestrator-child[data-t3-active="true"]', css)
+        self.assertIn('[data-t3-active-ancestor="true"]', css)
         self.assertIn(".t3-orchestrator-branch", css)
         self.assertIn(".t3-orchestrator-tree", css)
         self.assertNotIn(".t3-orchestrator-child::before", css)

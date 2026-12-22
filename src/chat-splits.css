@@ -100,7 +100,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 .t3-inbox-row {
   position: sticky;
   top: 0;
-  z-index: 8;
+  z-index: calc(25 + var(--t3-pinned-header-count, 0));
   display: flex;
   align-items: center;
   min-width: 0;
@@ -118,6 +118,33 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
+}
+.t3-inbox-icon {
+  display: block;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+.t3-section-label-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.t3-section-icon {
+  display: block;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+.t3-section-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .t3-section-header {
@@ -229,8 +256,8 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   z-index: 70;
   display: flex;
   flex-direction: column;
-  min-width: 168px;
-  max-width: min(220px, calc(100vw - 16px));
+  min-width: 196px;
+  max-width: min(240px, calc(100vw - 16px));
   padding: 4px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -292,12 +319,14 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   color: var(--destructive, #ef4444);
 }
 
-/* Locked top sections and pinned group headers stick to the top of the list in section order. */
-/* Sticky offsets use CSS custom properties so arbitrarily many pinned headers work without a cap. */
+/* Sticky section headers:
+   - Pinned group headers stack cleanly in order with deterministic cumulative top offsets
+     and monotonically decreasing z-index (>= 21), supporting arbitrarily many pinned groups.
+   - Non-pinned section headers stick directly beneath the pinned stack with lower z-index (10)
+     while scrolling through their items, so they never cover pinned headers. */
 .t3-section-sticky {
   position: sticky;
-  z-index: 5;
-  top: calc(var(--t3-inbox-offset, 0px) + var(--t3-sticky-top-index, 0) * var(--t3-sticky-header-height, 2rem));
+  height: var(--t3-section-header-h, 2rem);
   min-width: 0;
   margin-inline: calc(-1 * var(--sidebar-content-inset, 0.5rem));
   padding-inline: calc(var(--sidebar-content-inset, 0.5rem) + 0.125rem);
@@ -308,10 +337,15 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   background-size: var(--surface-grain-size);
 }
 .t3-section-pinned {
-  z-index: 6;
+  top: calc(var(--t3-inbox-offset, 0px) + var(--t3-sticky-top-index, 0) * var(--t3-section-header-h, 2rem));
+  z-index: calc(20 + var(--t3-pinned-header-count, 0) - var(--t3-sticky-top-index, 0));
+}
+.t3-section-flow-sticky {
+  top: calc(var(--t3-inbox-offset, 0px) + var(--t3-pinned-header-count, 0) * var(--t3-section-header-h, 2rem));
+  z-index: 10;
 }
 
-/* Custom sidebar groups and thread drag-and-drop overrides. */
+/* Custom sidebar groups, per-group pinned threads, and thread drag-and-drop overrides. */
 .t3-thread-drag {
   display: flex;
   align-items: center;
@@ -324,6 +358,32 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 .t3-thread-drag-host {
   min-width: 0;
   overflow-x: clip;
+}
+.t3-thread-drag-host.t3-thread-pinned {
+  display: flex;
+  align-items: center;
+}
+.t3-native-thread-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.t3-thread-pin-indicator {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-right: 4px;
+  color: var(--muted-foreground);
+  opacity: 0.72;
+  pointer-events: none;
+}
+.t3-thread-pin-svg {
+  display: block;
+  width: 12px;
+  height: 12px;
 }
 .t3-custom-thread-row,
 .t3-orchestrator-row,
@@ -351,9 +411,15 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   display: contents;
 }
 .t3-footer-new-group-item {
+  order: 999;
   margin-left: auto;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
+}
+[data-slot="sidebar-footer"] [data-sidebar="menu"]:has([data-sidebar-update], [data-host-pressure]) > .t3-footer-new-group-item,
+[data-sidebar="footer"] [data-sidebar="menu"]:has([data-sidebar-update], [data-host-pressure]) > .t3-footer-new-group-item {
+  margin-left: 0;
 }
 .t3-footer-new-group-btn {
   display: inline-grid;
@@ -454,6 +520,49 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   line-height: 1.3;
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
+}
+.t3-icon-picker-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.t3-icon-picker-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.t3-icon-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 4px;
+  min-width: 0;
+}
+.t3-icon-picker-btn {
+  display: grid;
+  place-items: center;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.t3-icon-picker-btn:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.t3-icon-picker-btn-selected {
+  border-color: var(--ring);
+  background: color-mix(in srgb, var(--ring) 16%, transparent);
+  color: var(--foreground);
+}
+.t3-icon-picker-svg {
+  display: block;
+  width: 15px;
+  height: 15px;
 }
 .t3-custom-group-modal-actions {
   display: flex;
@@ -636,18 +745,38 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   padding-left: 0;
   overflow-x: clip;
 }
-.t3-subagent-badge {
-  flex: none;
-  margin-right: 4px;
+.t3-orchestrator-child[data-t3-active="true"] {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 85%, transparent);
+  font-weight: 500;
+}
+.t3-orchestrator-row[data-t3-active-ancestor="true"],
+.t3-orchestrator-child[data-t3-active-ancestor="true"] {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.t3-subagent-toggle-row {
+  padding: 1px 0 2px 6px;
+}
+.t3-subagent-toggle-btn {
+  display: inline-flex;
+  align-items: center;
   padding: 1px 4px;
+  border: 0;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--ring) 16%, transparent);
+  background: transparent;
   color: var(--muted-foreground);
-  font-size: 9px;
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
+  font-size: 11px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.t3-subagent-toggle-btn:hover {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.t3-subagent-toggle-btn:focus-visible {
+  outline: 1.5px solid var(--ring);
+  outline-offset: 1px;
 }
 
 /* Desktop (every platform): the frame around the panes moves the window. Inside
