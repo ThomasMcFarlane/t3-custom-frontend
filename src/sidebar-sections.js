@@ -1515,6 +1515,7 @@ function serializeChildTreeForSnapshot(children) {
     key: c.key,
     section: c.section,
     isSubagent: Boolean(c.isSubagent),
+    isPending: Boolean(c.isPending),
     children: serializeChildTreeForSnapshot(c.children),
   }));
 }
@@ -1550,7 +1551,9 @@ function buildVisibilityForNode(parentKey, childNodes, { parentExpanded, subagen
   }
   const visibleSubagents = subagentsExpanded
     ? subagentChildren
-    : subagentChildren.filter((child) => isBranchShownInView(child, routeKey));
+    : subagentChildren.filter(
+        (child) => isBranchShownInView(child, routeKey) || Boolean(child.isPending) || Boolean(child.hasPendingDescendant),
+      );
   const visibleChildren = [...regularChildren, ...visibleSubagents];
   const hiddenSubagentCount = subagentChildren.length - visibleSubagents.length;
   const hasSubagentToggle = subagentChildren.length > 0 && (subagentsExpanded || hiddenSubagentCount > 0);
@@ -1703,6 +1706,8 @@ function reconstructFrozenPartition(snapshot, freshResult, liveByKey, pendingSet
     if (!liveChild) return null;
     nestedChildKeys.add(c.key);
     const grandChildren = (c.children ?? []).map(rebuildFrozenChildNode).filter(Boolean);
+    const isPending = Boolean(c.isPending || pendingSet?.has?.(c.key));
+    const hasPendingDescendant = grandChildren.some((g) => g.isPending || g.hasPendingDescendant);
     const expanded = orchestratorExpanded[c.key] !== false;
     const vis = buildVisibilityForNode(c.key, grandChildren, {
       parentExpanded: expanded,
@@ -1718,6 +1723,8 @@ function reconstructFrozenPartition(snapshot, freshResult, liveByKey, pendingSet
       thread: liveChild,
       section: c.section,
       isSubagent: Boolean(c.isSubagent),
+      isPending,
+      hasPendingDescendant,
       expanded,
       isActive,
       hasActiveDescendant,
@@ -2131,6 +2138,23 @@ export function partitionSidebarThreads({
     ...allOrchEntries.filter((entry) => !orchestratorKeySet.has(entry.key)),
   ];
   const matchOrchestratorForThread = createOrchestratorProjectMatcher(orderedOrchEntries, projects);
+  const pendingOrchEntries = allOrchEntries.filter((entry) => normaliseSectionId(entry.section) === "pending");
+  const matchPendingOrchestratorForThread = createOrchestratorProjectMatcher(pendingOrchEntries, projects);
+
+  // Non-orchestrator threads placed in Pending can nest under a Pending parent/orchestrator
+  // (preserving parent-child hierarchy inside Pending instead of flattening them as depth-0 siblings).
+  const placedPendingEntries = [];
+  for (const key of placedPendingKeys) {
+    if (allOrchKeySet.has(key)) continue;
+    const thread = candidateByKey.get(key) ?? allListByKey.get(key);
+    if (!thread) continue;
+    placedPendingEntries.push({
+      key,
+      thread,
+      section: "pending",
+      isPending: true,
+    });
+  }
 
   function canNestUnderOwner(entry, owner) {
     if (!entry || !owner) return false;
@@ -2139,6 +2163,12 @@ export function partitionSidebarThreads({
     const ownerSec = orchestratorKeySet.has(owner.key)
       ? "orchestrators"
       : normaliseSectionId(owner.section);
+    // Pending threads only nest under a parent/owner that is ALSO placed in Pending so a
+    // pending child is never hidden behind a collapsed parent in another section or pulled
+    // down below Pending.
+    if (entrySec === "pending" && ownerSec !== "pending") {
+      return false;
+    }
     const entryRank = effectiveOrder.indexOf(entrySec);
     const ownerRank = effectiveOrder.indexOf(ownerSec);
     // Preserve rendered vertical section-order hierarchy (mo-dxs5wk): never pull a thread
@@ -2150,7 +2180,7 @@ export function partitionSidebarThreads({
   }
 
   const ungroupedByLookupKey = new Map();
-  for (const entry of ungrouped) {
+  for (const entry of [...ungrouped, ...placedPendingEntries]) {
     ungroupedByLookupKey.set(entry.key, entry);
     if (entry.thread?.environmentId && entry.thread?.id) {
       ungroupedByLookupKey.set(`${entry.thread.environmentId}:${entry.thread.id}`, entry);
@@ -2216,10 +2246,24 @@ export function partitionSidebarThreads({
     return null;
   }
 
-  // First pass: attach ungrouped threads that have an explicit parent (cross-env delegatedFrom or lineage)
-  // already in the orchestrator tree. Use multi-pass so child -> permanent-parent -> orchestrator chains
-  // attach cleanly to their immediate parent regardless of array order.
-  const pendingUngrouped = ungrouped.filter((entry) => !allOrchKeySet.has(entry.key));
+  // First pass: attach ungrouped and pending threads that have an explicit parent (cross-env
+  // delegatedFrom or lineage) already in the orchestrator tree. Use multi-pass so
+  // child -> intermediate-parent -> orchestrator chains attach cleanly to their immediate
+  // parent regardless of array order.
+  const pendingUngrouped = [
+    ...ungrouped.filter((entry) => !allOrchKeySet.has(entry.key)),
+    ...placedPendingEntries,
+  ];
+  function matchOwnerForEntry(entry) {
+    const lineageOwner = findLineageOrchestrator(entry.thread);
+    if (lineageOwner && canNestUnderOwner(entry, lineageOwner)) {
+      return lineageOwner;
+    }
+    if (entry.section === "pending") {
+      return matchPendingOrchestratorForThread(entry.thread);
+    }
+    return matchOrchestratorForThread(entry.thread);
+  }
   function attachDirectChildrenPass() {
     for (let pass = 0; pass < 8; pass++) {
       let progressed = false;
@@ -2246,9 +2290,9 @@ export function partitionSidebarThreads({
   }
   attachDirectChildrenPass();
 
-  // Second pass (A): attach remaining top-level ungrouped threads (no direct parent in ungrouped)
-  // whose lineage reaches an orchestrator through a missing/archived intermediate parent, OR whose
-  // normalized project identity (same-node or cross-node) matches an orchestrator.
+  // Second pass (A): attach remaining top-level ungrouped/pending threads (no direct parent in
+  // ungrouped/pending) whose lineage reaches an orchestrator through a missing/archived intermediate
+  // parent, OR whose normalized project identity (same-node or cross-node) matches an orchestrator.
   function hasUngroupedDirectParent(thread) {
     const parentLookupKeys = getDirectParentLookupKeys(thread);
     for (const pk of parentLookupKeys) {
@@ -2259,7 +2303,7 @@ export function partitionSidebarThreads({
   for (const entry of pendingUngrouped) {
     if (nestedChildKeys.has(entry.key)) continue;
     if (hasUngroupedDirectParent(entry.thread)) continue;
-    const owner = findLineageOrchestrator(entry.thread) ?? matchOrchestratorForThread(entry.thread);
+    const owner = matchOwnerForEntry(entry);
     if (owner && canNestUnderOwner(entry, owner)) {
       addDirectChild(
         owner.key,
@@ -2271,16 +2315,83 @@ export function partitionSidebarThreads({
   // Second pass (B): attach children of top-level threads just nested in pass 2A.
   attachDirectChildrenPass();
 
-  // Second pass (C): fallback for any remaining ungrouped threads whose ungrouped parent stayed
+  // Second pass (C): fallback for any remaining ungrouped/pending threads whose ungrouped parent stayed
   // outside the orchestrator tree (e.g. parent stayed in a higher section or unrelated project).
   for (const entry of pendingUngrouped) {
     if (nestedChildKeys.has(entry.key)) continue;
-    const owner = findLineageOrchestrator(entry.thread) ?? matchOrchestratorForThread(entry.thread);
+    const owner = matchOwnerForEntry(entry);
     if (owner && canNestUnderOwner(entry, owner)) {
       addDirectChild(
         owner.key,
         isSubagentThread(entry.thread) ? { ...entry, isSubagent: true } : { ...entry, isSubagent: false },
       );
+    }
+  }
+
+  // Second pass (D): nest non-orchestrator parent -> child chains when both parent and child
+  // remain in Pending (e.g. parent is a regular thread or its orchestrator is in a lower section).
+  const pendingTreeRootEntries = [];
+  const remainingPendingEntries = placedPendingEntries.filter((entry) => !nestedChildKeys.has(entry.key));
+  if (remainingPendingEntries.length > 1) {
+    const remainingPendingByLookup = new Map();
+    for (const entry of remainingPendingEntries) {
+      remainingPendingByLookup.set(entry.key, entry);
+      if (entry.thread?.environmentId && entry.thread?.id) {
+        remainingPendingByLookup.set(`${entry.thread.environmentId}:${entry.thread.id}`, entry);
+      }
+    }
+    const candidatePendingRoots = [];
+    for (const entry of remainingPendingEntries) {
+      const parentLookupKeys = getDirectParentLookupKeys(entry.thread);
+      const hasRemainingPendingParent = parentLookupKeys.some((pk) => {
+        const parent = remainingPendingByLookup.get(pk);
+        return Boolean(parent && parent.key !== entry.key);
+      });
+      if (!hasRemainingPendingParent) {
+        candidatePendingRoots.push(entry);
+        treeNodeByLookupKey.set(entry.key, entry);
+        rootOwnerByNodeKey.set(entry.key, entry);
+        if (entry.thread?.environmentId && entry.thread?.id) {
+          treeNodeByLookupKey.set(`${entry.thread.environmentId}:${entry.thread.id}`, entry);
+        }
+      }
+    }
+    for (let pass = 0; pass < 8; pass++) {
+      let progressed = false;
+      for (const entry of remainingPendingEntries) {
+        if (nestedChildKeys.has(entry.key)) continue;
+        const parentLookupKeys = getDirectParentLookupKeys(entry.thread);
+        let directParent = null;
+        for (const pk of parentLookupKeys) {
+          const candidate = treeNodeByLookupKey.get(pk) ?? null;
+          if (candidate && candidate.key !== entry.key) {
+            directParent = candidate;
+            break;
+          }
+        }
+        if (!directParent) continue;
+        const rootOwner = rootOwnerByNodeKey.get(directParent.key) ?? directParent;
+        if (normaliseSectionId(rootOwner.section) !== "pending") continue;
+        addDirectChild(
+          directParent.key,
+          isSubagentThread(entry.thread) ? { ...entry, isSubagent: true } : { ...entry, isSubagent: false },
+        );
+        progressed = true;
+      }
+      if (!progressed) break;
+    }
+    for (const rootEntry of candidatePendingRoots) {
+      if ((directChildrenByParentKey.get(rootEntry.key)?.length ?? 0) > 0) {
+        pendingTreeRootEntries.push(rootEntry);
+      }
+    }
+  }
+
+  // Deduplicate nested pending children from top-level placedPendingKeys so they render
+  // strictly underneath their Pending parent instead of duplicating as flat depth-0 rows.
+  for (const entry of placedPendingEntries) {
+    if (nestedChildKeys.has(entry.key)) {
+      placedPendingKeys.delete(entry.key);
     }
   }
 
@@ -2342,6 +2453,8 @@ export function partitionSidebarThreads({
         .sort((a, b) => threadTimestamp(b.thread) - threadTimestamp(a.thread))
       : [];
     const childNodes = rawChildren.map((child) => buildChildNode(child, depth + 1));
+    const isPending = Boolean(entry.isPending || rawPendingSet.has(entry.key));
+    const hasPendingDescendant = childNodes.some((c) => c.isPending || c.hasPendingDescendant);
     const expanded = orchestratorExpanded[entry.key] !== false;
     const vis = buildVisibilityForNode(entry.key, childNodes, {
       parentExpanded: expanded,
@@ -2357,6 +2470,8 @@ export function partitionSidebarThreads({
       thread: entry.thread,
       section: entry.section,
       isSubagent: Boolean(entry.isSubagent),
+      isPending,
+      hasPendingDescendant,
       expanded,
       isActive,
       hasActiveDescendant,
@@ -2392,6 +2507,11 @@ export function partitionSidebarThreads({
   const orchestratorGroupsByKey = new Map();
   for (const entry of allOrchEntries) {
     orchestratorGroupsByKey.set(entry.key, buildOrchestratorGroup(entry));
+  }
+  for (const entry of pendingTreeRootEntries) {
+    if (!orchestratorGroupsByKey.has(entry.key)) {
+      orchestratorGroupsByKey.set(entry.key, buildOrchestratorGroup(entry));
+    }
   }
   const orchestratorGroups = applyPinnedAndManualThreadOrder(
     orchestratorEntries.map((entry) => orchestratorGroupsByKey.get(entry.key)),
@@ -2502,7 +2622,7 @@ export function partitionSidebarThreads({
       if (Array.isArray(child?.visibleChildren)) recordNestedChildKeys(child.visibleChildren);
     }
   };
-  for (const group of outputResult.orchestratorGroups) {
+  for (const group of outputResult.orchestratorGroupsByKey.values()) {
     recordNestedChildKeys(group.children);
     recordNestedChildKeys(group.visibleChildren);
   }

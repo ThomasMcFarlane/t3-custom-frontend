@@ -247,12 +247,11 @@ def main(argv=None):
         const trialPendingCompact=isSectionCompact("pending",trialSections.compactSections);
         const trialPendingLayout=trialPendingCompact?orchestratorCardLayout:void 0;
         for(const group of trialPendingGroups){
-          const key=lc(Nd(group.ref.environmentId,group.ref.threadId)),thread=trialThreadByKey.get(key);
-          if(!trialPendingExpanded&&!shownInView(key,Vt))continue;
+          const key=lc(Nd(group.ref.environmentId,group.ref.threadId)),thread=trialThreadByKey.get(key),orchGroup=trialOrchestratorGroupsByKey.get(key);
+          if(!trialPendingExpanded&&!shownInView(key,Vt)&&!orchGroup?.hasActiveDescendant)continue;
           if(thread){
             const pendingThread=trialPendingThread(thread);
-            if(isOrchestratorThread(pendingThread)){
-              const orchGroup=trialOrchestratorGroupsByKey.get(key);
+            if(isOrchestratorThread(pendingThread)||(orchGroup&&orchGroup.children.length>0)){
               a.push(orchestratorParentRow(Q.jsx,key,t(pendingThread,"active",undefined,"pending",trialPendingLayout),{
                 expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:pendingThread.title,sectionId:"pending",compact:trialPendingCompact,isActive:Boolean(orchGroup?.isActive),hasActiveDescendant:Boolean(orchGroup?.hasActiveDescendant),
               }));
