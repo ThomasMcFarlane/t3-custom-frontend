@@ -1,6 +1,92 @@
 export const WIDGET_PROTOCOL = "t3.widget.v1";
+export const TIMELINE_MARKER_MESSAGE_TYPES = Object.freeze(["timeline_marker", "t3:timeline_marker"]);
 export const MAX_COMPOSER_TEXT_LENGTH = 65536;
 export const ALLOWED_COMPOSER_MODES = Object.freeze(["replace", "append"]);
+
+const SAFE_MARKER_ICON_URL_PATTERN =
+  /^(?:https?:\/\/|data:image\/(?:png|svg\+xml|webp|x-icon|vnd\.microsoft\.icon);base64,)/i;
+const UNSAFE_MARKER_ID_PATTERN = /[\u0000-\u001f\u007f]/;
+
+export function parseTimelineMarkerMessage(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  if (data.protocol !== WIDGET_PROTOCOL) return null;
+  if (!TIMELINE_MARKER_MESSAGE_TYPES.includes(data.type)) return null;
+  const sourceId = typeof data.sourceId === "string" ? data.sourceId.trim() : "";
+  if (!sourceId || sourceId.length > 256 || UNSAFE_MARKER_ID_PATTERN.test(sourceId)) return null;
+  const label = typeof data.label === "string" && data.label.trim()
+    ? data.label.replace(/\s+/g, " ").trim().slice(0, 120)
+    : sourceId;
+  const rawState = typeof data.state === "string" ? data.state.trim().toLowerCase() : "seen";
+  const state = rawState === "needs" || rawState === "needs_input"
+    ? "needs"
+    : rawState === "new"
+      ? "new"
+      : "seen";
+  const summary = typeof data.summary === "string"
+    ? data.summary.replace(/\s+/g, " ").trim().slice(0, 400)
+    : "";
+  const timestamp = typeof data.timestamp === "string"
+    ? data.timestamp.replace(/\s+/g, " ").trim().slice(0, 64)
+    : "";
+  const projectKey = typeof data.projectKey === "string" && data.projectKey.trim()
+    ? data.projectKey.trim().slice(0, 256)
+    : null;
+  const rawIconUrl = typeof data.iconUrl === "string" ? data.iconUrl.trim() : "";
+  const iconUrl = rawIconUrl && SAFE_MARKER_ICON_URL_PATTERN.test(rawIconUrl) ? rawIconUrl : null;
+  return {
+    sourceId,
+    label,
+    state,
+    summary,
+    timestamp,
+    projectKey,
+    iconUrl,
+  };
+}
+
+export function resolveHtmlRenderRowContext(source, documentImpl = globalThis.document ?? null) {
+  const frame = findIframeElement(source, documentImpl);
+  if (!frame) return null;
+  const host = frame.closest?.("[data-html-render-attachment-id], [data-html-render-row-id]") ?? null;
+  const attachmentId =
+    host?.dataset?.htmlRenderAttachmentId
+    ?? (typeof host?.getAttribute === "function" ? host.getAttribute("data-html-render-attachment-id") : null)
+    ?? null;
+  const rowId =
+    host?.dataset?.htmlRenderRowId
+    ?? (typeof host?.getAttribute === "function" ? host.getAttribute("data-html-render-row-id") : null)
+    ?? null;
+  const timelineEl = frame.closest?.("[data-thread-find-key]") ?? null;
+  const paneEl = frame.closest?.("[data-t3-split-chat]") ?? null;
+  const threadKey =
+    timelineEl?.dataset?.threadFindKey
+    ?? (typeof timelineEl?.getAttribute === "function" ? timelineEl.getAttribute("data-thread-find-key") : null)
+    ?? paneEl?.dataset?.t3SplitChat
+    ?? (typeof paneEl?.getAttribute === "function" ? paneEl.getAttribute("data-t3-split-chat") : null)
+    ?? null;
+  if (!attachmentId && !rowId) return null;
+  return { attachmentId, rowId, threadKey };
+}
+
+const timelineMarkerListeners = new Set();
+
+export function subscribeTimelineMarkerEvents(listener) {
+  if (typeof listener !== "function") return () => {};
+  timelineMarkerListeners.add(listener);
+  return () => {
+    timelineMarkerListeners.delete(listener);
+  };
+}
+
+export function emitTimelineMarkerEvent(payload) {
+  for (const listener of timelineMarkerListeners) {
+    try {
+      listener(payload);
+    } catch {
+      // Isolate subscriber errors.
+    }
+  }
+}
 
 const T3_THREAD_HREF_PATTERN = /^t3-thread:\/\/v2\/([^/?#]+)\/([^/?#]+)$/;
 const UNSAFE_SEGMENT_PATTERN = /[/\\\u0000-\u001f\u007f]/;
@@ -802,6 +888,19 @@ export function createComposerMessageListener({
   function onMessage(event) {
     const data = event?.data;
     if (!data || typeof data !== "object") return;
+
+    if (data.protocol === WIDGET_PROTOCOL && TIMELINE_MARKER_MESSAGE_TYPES.includes(data.type)) {
+      const source = event.source;
+      if (!source || source === windowImpl) return;
+      if (!isTrustedFrame(source, event)) return;
+      const marker = parseTimelineMarkerMessage(data);
+      if (!marker) return;
+      const rowContext = resolveHtmlRenderRowContext(source, documentImpl);
+      if (!rowContext) return;
+      emitTimelineMarkerEvent({ marker, ...rowContext });
+      return;
+    }
+
     if (data.type !== "t3:draft_message" && data.type !== "t3:send_message") return;
 
     const source = event.source;

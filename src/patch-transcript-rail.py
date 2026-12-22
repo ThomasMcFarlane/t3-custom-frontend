@@ -1,0 +1,77 @@
+"""Wire the Ergon v6 left scroll-rail and project-icon timeline into ReadOnlyThreadTimeline."""
+
+import re
+
+IMPORTS = 'import {T3TranscriptRail} from "./t3-transcript-rail.mjs";\n'
+
+PIERRE_IMPORT_RE = re.compile(r'import\{([^}]+)\}from"(\./PierreEntryIcon-[^"]+)"')
+OWNER_IMPORT_RE = re.compile(r'import\{([^}]+)\}from"(\./ownerWindow-[^"]+)"')
+HTML_RENDER_WRAP_RE = re.compile(
+    r'className:`html-preview-lane min-w-0 px-1`,children:\(0,([A-Za-z_$][\w$]*)\.jsx\)\(Hy,'
+)
+MINIMAP_RENDER_RE = re.compile(
+    r'let ([A-Za-z_$][\w$]*);t\[471\]!==ys\|\|t\[472\]!==mi\|\|t\[473\]!==Ni\|\|t\[474\]!==Tr\|\|t\[475\]!==_n\|\|t\[476\]!==Fs\?'
+    r'\(\1=\(0,([A-Za-z_$][\w$]*)\.jsx\)\(c1,\{ref:Fi,items:Tr,hasPersistentGutter:mi,hitStrip:Ni,stripMap:_n,onWheel:ys,onSelect:Fs\}\),'
+    r't\[471\]=ys,t\[472\]=mi,t\[473\]=Ni,t\[474\]=Tr,t\[475\]=_n,t\[476\]=Fs,t\[477\]=\1\):\1=t\[477\];'
+)
+
+
+def _inject_named_import(code: str, pattern: re.Pattern[str], symbol: str, alias: str, label: str) -> str:
+    match = pattern.search(code)
+    if not match:
+        raise ValueError(f"Unable to locate {label} import in ReadOnlyThreadTimeline bundle")
+    existing = match.group(1)
+    if re.search(rf'\b{re.escape(symbol)} as {re.escape(alias)}\b', existing):
+        return code
+    updated = f'import{{{existing},{symbol} as {alias}}}from"{match.group(2)}"'
+    return code[: match.start()] + updated + code[match.end() :]
+
+
+def transform_timeline_bundle(code: str) -> str:
+    """Mount T3TranscriptRail in ReadOnlyThreadTimeline and tag html-render rows."""
+    code = _inject_named_import(code, PIERRE_IMPORT_RE, "db", "trialRailProjects", "PierreEntryIcon")
+    code = _inject_named_import(code, OWNER_IMPORT_RE, "qa", "trialRailFaviconCache", "ownerWindow")
+
+    # Tag html-render containers with attachmentId and rowId so postMessage timeline_marker
+    # events from html-render iframes can be mapped back to their virtualized row.
+    html_matches = list(HTML_RENDER_WRAP_RE.finditer(code))
+    if len(html_matches) != 1:
+        raise ValueError(
+            f"Expected one html-preview-lane wrapper in ReadOnlyThreadTimeline, found {len(html_matches)}"
+        )
+    hm = html_matches[0]
+    code = (
+        code[: hm.start()]
+        + f'className:`html-preview-lane min-w-0 px-1`,"data-html-render-row-id":n.id,"data-html-render-attachment-id":n.htmlRender.attachmentId,children:(0,{hm.group(1)}.jsx)(Hy,'
+        + code[hm.end() :]
+    )
+
+    # Replace upstream minimap `c1` render with T3TranscriptRail while preserving the
+    # imperative `Fi` ref (turnNavigationRef) and React Compiler memo slot invariants.
+    minimap_matches = list(MINIMAP_RENDER_RE.finditer(code))
+    if len(minimap_matches) != 1:
+        raise ValueError(
+            f"Expected one minimap c1 render in ReadOnlyThreadTimeline, found {len(minimap_matches)}"
+        )
+    mm = minimap_matches[0]
+    var_name = mm.group(1)
+    jsx_ns = mm.group(2)
+    replacement = (
+        f"let {var_name}=(0,{jsx_ns}.jsx)(T3TranscriptRail,{{"
+        f"React:$,jsx:{jsx_ns}.jsx,"
+        f"railRef:Fi,containerRef:co,listRef:N,rows:or,threadKey:K,"
+        f"projectsAtom:trialRailProjects.projectsAtom,threadShellsAtom:ea.threadShellsAtom,"
+        f"useAtomValue:sr,faviconCache:trialRailFaviconCache,"
+        f"onBeforeJump:Wr,onWheel:ys}});"
+    )
+    code = code[: mm.start()] + replacement + code[mm.end() :]
+    return code
+
+
+def patch_transcript_rail(patch, add_module):
+    add_module("transcript-rail-core.mjs", "transcript-rail-core.mjs")
+    add_module("transcript-rail-view.mjs", "transcript-rail-view.mjs")
+    add_module("transcript-rail.css", "transcript-rail.css")
+    add_module("t3-transcript-rail.mjs", "t3-transcript-rail.mjs")
+
+    patch("ReadOnlyThreadTimeline", [transform_timeline_bundle], prefix=IMPORTS)
