@@ -69,25 +69,18 @@ asset manifest (`assets.json`). A missing anchor stops the build.
 
 ![Drag section headers to reorder sidebar sections](docs/media/reorder-sections.gif)
 
-### Momento sticky live bar
+### Pinned-above-composer widget slot (`t3.widget.v1`)
 
-- Hosts a sticky live bar at the top of the workspace driven by Momento Server
-  Sent Events (SSE) with automatic `Last-Event-ID` resume and pause-when-hidden
-  handling.
-- Renders per-project icons fetched with Bearer authentication and ETag caching
-  (falling back to deterministic project monograms) and exposes an OpenUI sticky
-  widget registry.
-
-### Hybrid `html_render` widget-state and composer bridge
-
-- Lets sandboxed `html_render` iframes and host-marked OpenUI frames persist
-  JSON widget state in Momento (`widget_state_ready`, `widget_state_get`,
-  `widget_state_set`, `widget_state_delete`) without exposing Bearer tokens to
-  iframes.
-- Lets frames draft or submit messages into their owning T3 chat pane with
-  strict split-pane isolation. See
-  [docs/html-render-bridge.md](docs/html-render-bridge.md) for the full
-  protocol and security rules.
+- Renders a generic `<ComposerWidgetSlot />` directly above each chat pane's
+  composer (independent per split pane).
+- Supports optional runtime-configured embed URLs via `T3_COMPOSER_EMBEDS`
+  (served at `GET /t3-custom-config.json`), hidden with zero visible chrome
+  until an embed reports `visible: true` over `t3.widget.v1`.
+- Lets trusted `html_render` iframes pin collapsible sandboxed HTML widgets
+  above their owning pane's composer (`t3:pin_widget` / `t3:unpin_widget`) and
+  draft or submit messages into their owning pane (`t3:draft_message` /
+  `t3:send_message`). See [docs/composer-widget-slot.md](docs/composer-widget-slot.md)
+  for the full protocol and security rules.
 
 ### Agent-to-user reply chips
 
@@ -107,25 +100,6 @@ asset manifest (`assets.json`). A missing anchor stops the build.
   local browser storage.
 
 ![Move a provider down in Settings and see the new order in the model picker](docs/media/provider-order.gif)
-
-### Momento sticky live bar (zero-touch auto-connect)
-
-- Connects automatically on page load to `https://momento.dynacom.dev` (unless
-  overridden by `globalThis.__t3MomentoConfig.baseUrl` or an explicit Advanced
-  override).
-- Exchanges the Tailscale identity at
-  `POST /api/v1/auth/tailscale-widget-token` with `credentials: "omit"` and
-  `X-Momento-Client: t3-custom-frontend` for a short-lived multi-project
-  `motw_` widget token held in memory only (never written to browser storage or
-  exposed to sandboxed OpenUI iframes).
-- Refreshes the auto-fetched token proactively two minutes before `expires_at`
-  and retries once on HTTP `401`.
-- Tracks the active thread or split pane automatically against Momento's
-  `GET /api/v1/projects` list (from repository or worktree paths, project
-  metadata, or `<repo> Orchestrator` titles) and falls back to **Inbox** (all
-  projects) when no project matches.
-- Keeps manual URL, token, and project pinning available under the **Advanced**
-  toggle, with one-click **Auto** and **Retry** controls.
 
 ### Voice input reconnect preservation
 

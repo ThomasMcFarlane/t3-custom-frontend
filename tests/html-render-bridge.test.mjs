@@ -6,22 +6,21 @@ import { fileURLToPath } from "node:url";
 
 import {
   BRIDGE_PROTOCOL,
-  createMomentoBridge,
-  resolveHostFrameId,
-  resolveHostThreadId,
-} from "../src/momento-bridge.mjs";
-import {
   MAX_WIDGET_STATE_BYTES,
   MAX_WIDGET_STATE_ID_LENGTH,
-  createMomentoStore,
+  createMomentoBridge,
+  createWidgetStateStore,
   deleteWidgetState,
   getWidgetState,
   listWidgetStates,
+  resolveHostFrameId,
+  resolveHostThreadId,
   setWidgetState,
-} from "../src/momento-live.mjs";
+} from "../src/momento-bridge.mjs";
 import {
   MAX_COMPOSER_TEXT_LENGTH,
   createComposerBridge,
+  createComposerMessageListener,
   validateComposerPayload,
 } from "../src/t3-composer-bridge.mjs";
 
@@ -428,15 +427,10 @@ test("momento bridge debounces widget_state_set, flushes on pagehide, hydrates o
     return makeJsonResponse({});
   };
 
-  const store = createMomentoStore({
-    fetchImpl,
-    localStorageImpl: memoryStorage(),
-    sessionStorageImpl: memoryStorage(),
-  });
-  store.configure({
+  const store = createWidgetStateStore({
     baseUrl: "https://momento.example.com",
     token: "motw_top_secret",
-    project: "example-org/example-repo",
+    fetchImpl,
   });
 
   const pane = makeFakePane({ chatKey: "env-1:thread-77", active: true });
@@ -478,7 +472,7 @@ test("momento bridge debounces widget_state_set, flushes on pagehide, hydrates o
       type: "action",
       requestId: "save-2",
       action: "widget_state_set",
-      payload: { state: { ticks: [1, 2] } },
+      payload: { project: "example-org/example-repo", state: { ticks: [1, 2] } },
     },
   });
 
@@ -744,10 +738,10 @@ test("momento bridge routes top-level and protocol composer messages and rejects
   const doc = makeFakeDocument({ panes: [pane], frames: [trustedFrame, untrustedFrame] });
   const win = makeFakeWindow("/env-1/thread-5", "https://t3.example.com");
 
-  const store = createMomentoStore({
+  const store = createWidgetStateStore({
+    baseUrl: "https://momento.example.com",
+    token: "motw_top_secret",
     fetchImpl: async () => makeJsonResponse({}),
-    localStorageImpl: memoryStorage(),
-    sessionStorageImpl: memoryStorage(),
   });
   const bridge = createMomentoBridge({ store, windowImpl: win, documentImpl: doc });
 
@@ -794,4 +788,79 @@ test("momento bridge routes top-level and protocol composer messages and rejects
     ok: true,
     result: { ok: true, action: "send" },
   });
+});
+
+test("createComposerMessageListener authorizes configured composer embed iframes by exact origin", () => {
+  const textarea = makeFakeTextarea();
+  const pane = makeFakePane({ chatKey: "env-1:thread-9", active: true, composer: textarea });
+  const { frame: embedFrame, contentWindow: embedWin, posted: embedPosted } = makeIframe({
+    sandbox: "",
+    attrs: {
+      "data-t3-composer-embed": "status-bar",
+      "data-t3-composer-embed-origin": "https://widgets.example.com",
+    },
+    pane,
+  });
+  embedFrame.dataset.t3ComposerEmbedOrigin = "https://widgets.example.com";
+  const doc = makeFakeDocument({ panes: [pane], frames: [embedFrame] });
+  const win = makeFakeWindow("/env-1/thread-9", "https://t3.example.com");
+
+  const listener = createComposerMessageListener({ windowImpl: win, documentImpl: doc });
+
+  // Wrong origin is ignored.
+  listener.onMessage({
+    origin: "https://evil.example.com",
+    source: embedWin,
+    data: { type: "t3:draft_message", text: "blocked", requestId: "e-1" },
+  });
+  assert.equal(textarea.value, "");
+  assert.equal(embedPosted.length, 0);
+
+  // Matching embed origin drafts cleanly into the owning pane.
+  listener.onMessage({
+    origin: "https://widgets.example.com",
+    source: embedWin,
+    data: { type: "t3:draft_message", text: "From embed", requestId: "e-2" },
+  });
+  assert.equal(textarea.value, "From embed");
+  assert.deepEqual(embedPosted.at(-1), {
+    targetOrigin: "https://widgets.example.com",
+    message: {
+      type: "t3:composer_result",
+      requestId: "e-2",
+      ok: true,
+      action: "draft",
+    },
+  });
+});
+
+test("createWidgetStateStore exchanges Tailscale token lazily and retries once on 401", async () => {
+  const calls = [];
+  let tokenCount = 0;
+  let getCount = 0;
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url, method: init.method, headers: init.headers });
+    if (url.endsWith("/api/v1/auth/tailscale-widget-token")) {
+      tokenCount += 1;
+      return makeJsonResponse({
+        token: `motw_auto_${tokenCount}`,
+        expires_at: new Date(Date.now() + 1800_000).toISOString(),
+      });
+    }
+    getCount += 1;
+    if (getCount === 1) {
+      return makeJsonResponse({ error: "expired" }, 401);
+    }
+    return makeJsonResponse({ found: true, item: { state: { done: true } } });
+  };
+
+  const store = createWidgetStateStore({
+    baseUrl: "https://momento.example.com",
+    fetchImpl,
+  });
+  const result = await store.getWidgetState({ threadId: "t-1", frameId: "f-1" });
+  assert.equal(result.found, true);
+  assert.equal(tokenCount, 2);
+  assert.equal(getCount, 2);
+  assert.equal(calls.at(-1).headers.Authorization, "Bearer motw_auto_2");
 });

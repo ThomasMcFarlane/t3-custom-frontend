@@ -75,7 +75,7 @@ class PatcherTests(unittest.TestCase):
         self.assertEqual(modules, [("provider-order.js", "trial-provider-order.js")])
         self.assertEqual([b[0] for b in bundles], ["_chat.settings.providers", "ProviderModelPicker"])
 
-    def test_apply_splits_copies_momento_assets_and_links_stylesheets(self):
+    def test_apply_splits_copies_composer_slot_assets_and_links_stylesheets(self):
         chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_assets")
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp)
@@ -103,18 +103,21 @@ class PatcherTests(unittest.TestCase):
                 "chat-splits.mjs",
                 "chat-splits.css",
                 "reply-chips.css",
-                "momento-live.mjs",
-                "momento-bar.mjs",
-                "momento-bar.css",
+                "composer-widget-slot.mjs",
+                "composer-widget-slot.css",
                 "momento-bridge.mjs",
                 "t3-composer-bridge.mjs",
             ):
                 self.assertTrue((assets / name).is_file(), f"Missing copied asset {name}")
 
+            for removed in ("momento-live.mjs", "momento-bar.mjs", "momento-bar.css"):
+                self.assertFalse((assets / removed).exists(), f"Removed asset should not exist: {removed}")
+
             index_html = (dist / "index.html").read_text()
             self.assertIn('/assets/chat-splits.css', index_html)
             self.assertIn('/assets/reply-chips.css', index_html)
-            self.assertIn('/assets/momento-bar.css', index_html)
+            self.assertIn('/assets/composer-widget-slot.css', index_html)
+            self.assertNotIn('/assets/momento-bar.css', index_html)
 
     def test_patch_pending_imports_sidebar_group_and_orchestrator_helpers(self):
         ns = runpy.run_path(str(SRC / "patch-pending.py"))

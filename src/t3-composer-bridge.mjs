@@ -302,3 +302,122 @@ export function createComposerBridge({
     send,
   };
 }
+
+function getFrameSandboxTokens(frame) {
+  if (!frame) return null;
+  if (typeof frame.sandbox?.contains === "function") {
+    return { has: (token) => Boolean(frame.sandbox.contains(token)) };
+  }
+  const attr = typeof frame.sandbox === "string"
+    ? frame.sandbox
+    : typeof frame.getAttribute === "function"
+      ? frame.getAttribute("sandbox")
+      : null;
+  if (typeof attr !== "string") return null;
+  const tokens = new Set(attr.trim().split(/\s+/).filter(Boolean));
+  return { has: (token) => tokens.has(token) };
+}
+
+function isSameHostOrigin(origin, windowImpl) {
+  const hostOrigin = windowImpl?.location?.origin;
+  return typeof hostOrigin === "string" && hostOrigin.length > 0 && hostOrigin !== "null" && origin === hostOrigin;
+}
+
+export function isTrustedComposerFrame(
+  source,
+  documentImpl = globalThis.document ?? null,
+  event = null,
+  windowImpl = globalThis.window ?? null,
+) {
+  const frame = findIframeElement(source, documentImpl);
+  if (!frame) return false;
+
+  const embedOrigin = frame.dataset?.t3ComposerEmbedOrigin
+    ?? (typeof frame.getAttribute === "function" ? frame.getAttribute("data-t3-composer-embed-origin") : null);
+  if (typeof embedOrigin === "string" && embedOrigin.length > 0 && embedOrigin !== "null") {
+    return event ? event.origin === embedOrigin : true;
+  }
+
+  const sandbox = getFrameSandboxTokens(frame);
+  const isOpaqueSandboxed = Boolean(
+    sandbox && sandbox.has("allow-scripts") && !sandbox.has("allow-same-origin"),
+  );
+  const hasMarker = (typeof frame.getAttribute === "function"
+    && frame.getAttribute("data-t3-openui-frame") === "true")
+    || frame.dataset?.t3OpenuiFrame === "true";
+
+  if (!isOpaqueSandboxed && !hasMarker) return false;
+  if (!event) return true;
+  if (isOpaqueSandboxed) return event.origin === "null";
+  return isSameHostOrigin(event.origin, windowImpl);
+}
+
+function composerTargetOriginFor(origin) {
+  if (!origin || origin === "null") return "*";
+  return origin;
+}
+
+export function createComposerMessageListener({
+  windowImpl = globalThis.window ?? null,
+  documentImpl = globalThis.document ?? null,
+  composerBridge = null,
+  isTrustedFrame = (source, event) => isTrustedComposerFrame(source, documentImpl, event, windowImpl),
+} = {}) {
+  const bridge = composerBridge ?? createComposerBridge({ documentImpl, windowImpl });
+  let started = false;
+
+  function onMessage(event) {
+    const data = event?.data;
+    if (!data || typeof data !== "object") return;
+    if (data.type !== "t3:draft_message" && data.type !== "t3:send_message") return;
+
+    const source = event.source;
+    if (!source || source === windowImpl) return;
+    if (!isTrustedFrame(source, event)) return;
+
+    const requestId = typeof data.requestId === "string" && data.requestId.trim()
+      ? data.requestId.trim()
+      : null;
+    const outcome = data.type === "t3:send_message"
+      ? bridge.send({ source, text: data.text, mode: data.mode, requestId })
+      : bridge.draft({ source, text: data.text, mode: data.mode, requestId });
+
+    if (typeof source.postMessage === "function" && !source.closed) {
+      try {
+        source.postMessage(
+          { type: "t3:composer_result", requestId, ...outcome },
+          composerTargetOriginFor(event.origin),
+        );
+      } catch {
+        // Ignore postMessage failures when the frame has detached.
+      }
+    }
+  }
+
+  function start() {
+    if (started) return;
+    started = true;
+    windowImpl?.addEventListener?.("message", onMessage);
+  }
+
+  function stop() {
+    if (!started) return;
+    started = false;
+    windowImpl?.removeEventListener?.("message", onMessage);
+  }
+
+  return { start, stop, onMessage };
+}
+
+let activeComposerListener = null;
+export function installComposerBridge(options = {}) {
+  if (activeComposerListener) {
+    activeComposerListener.stop();
+  }
+  activeComposerListener = createComposerMessageListener(options);
+  activeComposerListener.start();
+  return () => {
+    activeComposerListener?.stop();
+    activeComposerListener = null;
+  };
+}

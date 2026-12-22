@@ -4,17 +4,24 @@ import { createServer } from "node:http";
 import { extname, join } from "node:path";
 import { pipeline } from "node:stream";
 import {
-  challengeHeader, heartbeatMs, isBackendPath, keyHeader, keyType, maxAssetBytes, proof,
-  proofHeader, watchPath,
+  challengeHeader, heartbeatMs, isBackendPath, keyHeader, keyType, maxAssetBytes,
+  parseComposerEmbeds, proof, proofHeader, watchPath,
 } from "./protocol.mjs";
 
-const { ASSET_DIR, FRONTEND_HOST, FRONTEND_PORT, METRICS_PORT, SIGNING_KEY_FILE } = process.env;
+const {
+  ASSET_DIR, FRONTEND_HOST, FRONTEND_PORT, METRICS_PORT, SIGNING_KEY_FILE, T3_COMPOSER_EMBEDS,
+} = process.env;
 const assetDir = ASSET_DIR ?? "/assets";
 const manifest = readFileSync(join(assetDir, "assets.json"));
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+const composerEmbeds = parseComposerEmbeds(T3_COMPOSER_EMBEDS);
+const configBody = Buffer.from(JSON.stringify({ composerEmbeds }) + "\n", "utf8");
+const configDigest = sha256(configBody);
 // All pods serving the same bytes share an instance. A rollout to different bytes fails
 // the desktop's instance check if kube-proxy sends an old session to a new pod.
-const instance = sha256(manifest);
+const instance = composerEmbeds.length > 0
+  ? sha256(Buffer.concat([manifest, configBody]))
+  : sha256(manifest);
 const assets = new Map(JSON.parse(manifest).map(([name, size, digest]) => ["/" + name, { name, size, digest }]));
 const key = createPrivateKey({
   key: Buffer.from(readFileSync(SIGNING_KEY_FILE, "utf8"), "base64"),
@@ -128,6 +135,19 @@ const frontend = createServer({ headersTimeout: 5_000, requestTimeout: 10_000 },
   }
   if (target === watchPath) {
     openWatch(response, challenge);
+    return;
+  }
+  if (path === "/t3-custom-config.json") {
+    const type = "application/json";
+    response.writeHead(200, {
+      [challengeHeader]: instance,
+      [proofHeader]: signature(challenge, instance, target, 200, type, configDigest),
+      "Cache-Control": "no-store, no-transform",
+      "Content-Type": type,
+      "Content-Length": configBody.byteLength,
+    });
+    count(200);
+    response.end(configBody);
     return;
   }
   sendAsset(request, response, challenge, target, path);

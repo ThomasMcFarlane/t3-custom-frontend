@@ -1,0 +1,137 @@
+/* Generic pinned-above-composer widget slot (t3.widget.v1).
+ * Sits directly above the chat composer inside [data-chat-composer-stack="true"].
+ * Hidden embeds occupy zero height and zero chrome.
+ */
+
+.t3-composer-widget-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  margin-bottom: 6px;
+  overflow-x: clip;
+  box-sizing: border-box;
+}
+
+.t3-composer-widget-slot[data-has-visible="false"] {
+  gap: 0;
+  margin-bottom: 0;
+}
+
+.t3-composer-embed-item {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 10px;
+  box-sizing: border-box;
+}
+
+.t3-composer-embed-item[data-visible="false"] {
+  display: none;
+  height: 0;
+}
+
+.t3-composer-embed-frame {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  border: 0;
+  background: transparent;
+  max-height: min(45dvh, 360px);
+  overflow: hidden;
+  transition: height 140ms ease;
+}
+
+.t3-composer-pinned-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card, var(--background));
+  color: var(--foreground);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.t3-composer-pinned-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.t3-composer-pinned-card[data-collapsed="false"] .t3-composer-pinned-header {
+  border-bottom: 1px solid var(--border);
+}
+
+.t3-composer-pinned-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.t3-composer-pinned-chevron {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.t3-composer-pinned-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t3-composer-pinned-unpin {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.t3-composer-pinned-unpin:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.t3-composer-pinned-frame {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  border: 0;
+  background: transparent;
+  max-height: min(45dvh, 360px);
+}
