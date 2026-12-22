@@ -30,12 +30,12 @@ export function shouldPreserveVoiceSession(session, ownerKey) {
   return isVoiceSessionActive(session) || isRetryableVoiceError(session);
 }
 
-export function matchesVoiceDestination(sessionKey, key) {
+export function matchesVoiceDestination(sessionKey, key, { checkOnDevice = true } = {}) {
   return (
     sessionKey.grantId === key.grantId &&
     sessionKey.cloudProvider === key.cloudProvider &&
     sessionKey.cloudModel === key.cloudModel &&
-    Boolean(sessionKey.onDevice) === Boolean(key.onDevice)
+    (!checkOnDevice || Boolean(sessionKey.onDevice) === Boolean(key.onDevice))
   );
 }
 
@@ -75,7 +75,7 @@ export function selectVoiceSession(sessions, key, ready) {
   }
   for (const session of sessions.keys()) {
     if (
-      matchesVoiceDestination(session.key, key) &&
+      matchesVoiceDestination(session.key, key, { checkOnDevice: false }) &&
       shouldPreserveVoiceSession(session)
     ) {
       return session;

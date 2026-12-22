@@ -31,7 +31,7 @@ COMMIT_DRAFT_RE = re.compile(
 # useEnvironmentSpeechInput:
 # Ze=(u===null?!!s.offerFirstRunSetup&&e.offerSetup!==!1:l||c!==null&&(d!==void 0||A?.prepared===c&&A.value?.supported!==!1))&&!pe&&typeof navigator<`u`&&!!navigator.mediaDevices?.getUserMedia&&typeof AudioWorkletNode<`u`
 AVAILABLE_RE = re.compile(
-    rf"({IDENT})=\(([^;]+?offerFirstRunSetup[^;]+?)\)&&(!{IDENT}&&typeof navigator<`u`&&!!navigator\.mediaDevices\?\.getUserMedia&&typeof AudioWorkletNode<`u`)"
+    rf"({IDENT})=\(({IDENT}===null\?!!{IDENT}\.offerFirstRunSetup[^;,]+?)\)&&(!{IDENT}&&typeof navigator<`u`&&!!navigator\.mediaDevices\?\.getUserMedia&&typeof AudioWorkletNode<`u`)"
 )
 
 # useEnvironmentSpeechInput:

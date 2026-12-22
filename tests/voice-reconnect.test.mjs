@@ -227,3 +227,42 @@ test("matchVoiceSession isolates different grants, providers, models, and onDevi
     false
   );
 });
+
+test("selectVoiceSession returns preserved on-device session while ready is false", () => {
+  const sessions = new Map();
+  const listeners = new Set();
+  const onDeviceKey = {
+    prepared: null,
+    grantId: "g1",
+    cloudProvider: undefined,
+    cloudModel: undefined,
+    onDevice: true,
+  };
+
+  const release1 = acquireVoiceSession(sessions, listeners, onDeviceKey, (k) =>
+    makeFakeSession(k, { phase: "recording" })
+  );
+  const s1 = selectVoiceSession(sessions, onDeviceKey, true);
+  assert.ok(s1);
+
+  // When ready flips false, useSpeechSession passes onDevice: ready && prepared === null (false).
+  release1();
+  assert.equal(s1.disposed, false);
+  assert.equal(
+    selectVoiceSession(sessions, { ...onDeviceKey, onDevice: false }, false),
+    s1,
+    "offline selection must not reject a preserved on-device session when onDevice is ambiguous"
+  );
+
+  // When ready is true again, onDevice isolation still applies.
+  assert.equal(selectVoiceSession(sessions, { ...onDeviceKey, onDevice: false }, true), null);
+  assert.equal(selectVoiceSession(sessions, onDeviceKey, true), s1);
+
+  const release2 = acquireVoiceSession(sessions, listeners, onDeviceKey, (k) => makeFakeSession(k));
+  assert.equal(sessions.get(s1), 1);
+
+  s1.setState({ phase: "idle", error: null, errorAction: null });
+  release2();
+  assert.equal(s1.disposed, true);
+  assert.equal(sessions.size, 0);
+});

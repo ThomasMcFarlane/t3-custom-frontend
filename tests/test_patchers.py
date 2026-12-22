@@ -256,6 +256,22 @@ class PatcherTests(unittest.TestCase):
             patched_speech,
         )
 
+        # Comma-chained let bindings before Ze=(...) must not be swallowed
+        comma_chained_speech = (
+            "let H=oe(V),U=ae(H),W=U.target?.ownerKey===e.ownerKey;"
+            "let x=(a||b),Ze=(u===null?!!s.offerFirstRunSetup&&e.offerSetup!==!1:l||c!==null)"
+            "&&!pe&&typeof navigator<`u`&&!!navigator.mediaDevices?.getUserMedia&&typeof AudioWorkletNode<`u`,"
+            "Qe=s.environmentId;"
+        )
+        patched_comma_speech = ns["patch_speech_available"](comma_chained_speech)
+        self.assertIn(
+            "let x=(a||b),Ze=(shouldPreserveVoiceSession(H,e.ownerKey)||"
+            "(u===null?!!s.offerFirstRunSetup&&e.offerSetup!==!1:l||c!==null))"
+            "&&!pe&&typeof navigator<`u`&&!!navigator.mediaDevices?.getUserMedia&&typeof AudioWorkletNode<`u`,"
+            "Qe=s.environmentId;",
+            patched_comma_speech,
+        )
+
         sample_collapsible = (
             "let i=e.prepared?Rae({...r,prepared:e.prepared,cloudProvider:e.cloudProvider,cloudModel:e.cloudModel,onText:fn}):zae(r);"
             "function Wae(e,t){return e.key.prepared===t.prepared&&e.key.grantId===t.grantId&&e.key.cloudProvider===t.cloudProvider&&e.key.cloudModel===t.cloudModel}"
