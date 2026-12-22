@@ -3,6 +3,7 @@
 import importlib.util
 import py_compile
 import runpy
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -71,6 +72,44 @@ class PatcherTests(unittest.TestCase):
         ns["patch_provider_order"](fake_patch, fake_add_module)
         self.assertEqual(modules, [("provider-order.js", "trial-provider-order.js")])
         self.assertEqual([b[0] for b in bundles], ["_chat.settings.providers", "ProviderModelPicker"])
+
+    def test_apply_splits_copies_momento_assets_and_links_stylesheets(self):
+        chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_assets")
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            assets = dist / "assets"
+            assets.mkdir()
+            (assets / "main-1.js").write_text("main")
+            (assets / "_chat-1.js").write_text("routes")
+            (assets / "ChatView-1.js").write_text("chat")
+            (dist / "index.html").write_text("<html>\n  <head>\n  </head>\n</html>\n")
+
+            original_patches = (
+                chat_splits.patch_main,
+                chat_splits.patch_routes,
+                chat_splits.patch_chat,
+            )
+            try:
+                chat_splits.patch_main = lambda code: code
+                chat_splits.patch_routes = lambda code: code
+                chat_splits.patch_chat = lambda code: code
+                chat_splits.apply_splits(dist, lambda path, text: path.write_text(text))
+            finally:
+                chat_splits.patch_main, chat_splits.patch_routes, chat_splits.patch_chat = original_patches
+
+            for name in (
+                "chat-splits.mjs",
+                "chat-splits.css",
+                "momento-live.mjs",
+                "momento-bar.mjs",
+                "momento-bar.css",
+                "momento-bridge.mjs",
+            ):
+                self.assertTrue((assets / name).is_file(), f"Missing copied asset {name}")
+
+            index_html = (dist / "index.html").read_text()
+            self.assertIn('/assets/chat-splits.css', index_html)
+            self.assertIn('/assets/momento-bar.css', index_html)
 
 
 if __name__ == "__main__":
