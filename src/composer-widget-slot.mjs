@@ -1,44 +1,109 @@
-import { isHostIframeWindow } from "./momento-bridge.mjs";
-import { findIframeElement } from "./t3-composer-bridge.mjs";
+import {
+  findIframeElement,
+  isTrustedComposerFrame,
+} from "./t3-composer-bridge.mjs";
 
 export const WIDGET_PROTOCOL = "t3.widget.v1";
-export const CONFIG_ENDPOINT = "/t3-custom-config.json";
+export const PINNED_WIDGET_STORAGE_PREFIX = "t3code:composer-widgets:v1:";
 export const MIN_WIDGET_HEIGHT = 28;
 export const DEFAULT_EMBED_HEIGHT = 40;
 export const DEFAULT_PINNED_HEIGHT = 160;
+export const MAX_PERSISTED_ENTRY_BYTES = 128 * 1024;
+export const MAX_PROCESSED_DIRECTIVES = 500;
 
 const EMPTY_LIST = Object.freeze([]);
 const SAFE_ICON_URL_PATTERN = /^(?:https?:\/\/|data:image\/(?:png|svg\+xml|webp|x-icon|vnd\.microsoft\.icon);base64,)/i;
+const utf8Encoder = new TextEncoder();
 
-export function normaliseComposerEmbeds(raw) {
-  let list = raw;
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (!trimmed) return EMPTY_LIST;
-    try {
-      list = JSON.parse(trimmed);
-    } catch {
-      return EMPTY_LIST;
-    }
+export function parseAllowedWidgetUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return { url: parsed.href, origin: parsed.origin };
+  } catch {
+    return null;
   }
-  if (!Array.isArray(list)) return EMPTY_LIST;
-  const seen = new Set();
-  const embeds = [];
-  for (const item of list) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const id = typeof item.id === "string" ? item.id.trim() : "";
-    const rawUrl = typeof item.url === "string" ? item.url.trim() : "";
-    if (!id || !rawUrl || seen.has(id)) continue;
-    try {
-      const parsed = new URL(rawUrl);
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
-      seen.add(id);
-      embeds.push(Object.freeze({ id, url: parsed.href, origin: parsed.origin }));
-    } catch {
-      continue;
-    }
+}
+
+export function resolveWidgetId(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (typeof raw.id === "string" && raw.id.trim()) return raw.id.trim();
+  if (typeof raw.widgetId === "string" && raw.widgetId.trim()) return raw.widgetId.trim();
+  return null;
+}
+
+export function normalisePinnedWidget(rawWidget, { now = () => Date.now() } = {}) {
+  if (!rawWidget || typeof rawWidget !== "object" || Array.isArray(rawWidget)) return null;
+
+  const widgetId = resolveWidgetId(rawWidget) ?? "pinned-widget";
+  const hasUrlInput = rawWidget.url !== undefined && rawWidget.url !== null && String(rawWidget.url).trim() !== "";
+  const hasHtmlInput = typeof rawWidget.html === "string" && rawWidget.html.trim().length > 0;
+
+  let kind;
+  let url = null;
+  let origin = null;
+  let html = null;
+
+  if (hasUrlInput) {
+    const parsed = parseAllowedWidgetUrl(String(rawWidget.url));
+    if (!parsed) return null;
+    kind = "url";
+    url = parsed.url;
+    origin = parsed.origin;
+  } else if (hasHtmlInput) {
+    kind = "html";
+    html = rawWidget.html;
+  } else {
+    return null;
   }
-  return embeds.length > 0 ? Object.freeze(embeds) : EMPTY_LIST;
+
+  const rawTitle = typeof rawWidget.title === "string" ? rawWidget.title.trim() : "";
+  const title = rawTitle || (kind === "html" ? "Pinned widget" : null);
+
+  const defaultHeight = kind === "url" ? DEFAULT_EMBED_HEIGHT : DEFAULT_PINNED_HEIGHT;
+  const numericHeight = Number(rawWidget.height);
+  const height = Number.isFinite(numericHeight) && numericHeight > 0
+    ? Math.max(MIN_WIDGET_HEIGHT, Math.round(numericHeight))
+    : defaultHeight;
+
+  const collapsed = typeof rawWidget.collapsed === "boolean"
+    ? rawWidget.collapsed
+    : typeof rawWidget.expanded === "boolean"
+      ? !rawWidget.expanded
+      : false;
+
+  const rawUpdatedAt = Number(rawWidget.updatedAt);
+  const updatedAt = Number.isFinite(rawUpdatedAt) && rawUpdatedAt > 0
+    ? Math.round(rawUpdatedAt)
+    : now();
+
+  if (kind === "url") {
+    return Object.freeze({
+      widgetId,
+      id: widgetId,
+      kind,
+      title,
+      url,
+      origin,
+      height,
+      collapsed,
+      updatedAt,
+    });
+  }
+
+  return Object.freeze({
+    widgetId,
+    id: widgetId,
+    kind,
+    title,
+    html,
+    height,
+    collapsed,
+    updatedAt,
+  });
 }
 
 export function deriveProjectKey(projectKey, workspacePath) {
@@ -109,7 +174,7 @@ export function parseWidgetStateMessage(data, prev = null) {
   if (data.protocol !== WIDGET_PROTOCOL || data.type !== "t3:widget_state") return null;
 
   const base = prev ?? {
-    visible: false,
+    visible: true,
     height: DEFAULT_EMBED_HEIGHT,
     expanded: false,
     title: null,
@@ -159,78 +224,6 @@ export function parseWidgetStateMessage(data, prev = null) {
   }
 
   return { visible, height, expanded, title, badge, iconUrl };
-}
-
-export function createEmbedConfigStore({
-  fetchImpl = globalThis.fetch,
-  endpoint = CONFIG_ENDPOINT,
-  initialConfig = globalThis.__t3CustomConfig ?? null,
-} = {}) {
-  let embeds = normaliseComposerEmbeds(initialConfig?.composerEmbeds);
-  let loaded = Boolean(initialConfig && "composerEmbeds" in initialConfig);
-  let inFlight = null;
-  const listeners = new Set();
-
-  function notify() {
-    for (const listener of listeners) listener();
-  }
-
-  function setEmbeds(nextRaw) {
-    const next = normaliseComposerEmbeds(nextRaw);
-    if (
-      next.length === embeds.length &&
-      next.every((item, idx) => item.id === embeds[idx].id && item.url === embeds[idx].url)
-    ) {
-      return embeds;
-    }
-    embeds = next;
-    notify();
-    return embeds;
-  }
-
-  async function load() {
-    if (loaded) return embeds;
-    if (inFlight) return inFlight;
-    if (typeof fetchImpl !== "function") {
-      loaded = true;
-      return embeds;
-    }
-    inFlight = (async () => {
-      try {
-        const response = await fetchImpl(endpoint, {
-          method: "GET",
-          headers: { Accept: "application/json" },
-        });
-        if (response?.ok) {
-          const data = await response.json();
-          setEmbeds(data?.composerEmbeds);
-        }
-      } catch {
-        // Leave embeds empty when config endpoint is unavailable.
-      } finally {
-        loaded = true;
-        inFlight = null;
-      }
-      return embeds;
-    })();
-    return inFlight;
-  }
-
-  function subscribe(listener) {
-    listeners.add(listener);
-    if (!loaded && !inFlight) {
-      void load();
-    }
-    return () => {
-      listeners.delete(listener);
-    };
-  }
-
-  function getSnapshot() {
-    return embeds;
-  }
-
-  return { subscribe, getSnapshot, load, setEmbeds };
 }
 
 export function detectDocumentTheme(
@@ -316,25 +309,66 @@ function resolveOwningChatKey(source, documentImpl) {
   const directPane = frame?.closest?.("[data-t3-split-chat]") ?? null;
   const directKey = directPane?.dataset?.t3SplitChat
     ?? (typeof directPane?.getAttribute === "function" ? directPane.getAttribute("data-t3-split-chat") : null);
-  if (typeof directKey === "string" && directKey.trim()) return directKey.trim();
+  return typeof directKey === "string" && directKey.trim() ? directKey.trim() : null;
+}
 
-  const activePane = documentImpl?.querySelector?.("[data-t3-split-chat][data-split-active]") ?? null;
-  const activePaneKey = activePane?.dataset?.t3SplitChat
-    ?? (typeof activePane?.getAttribute === "function" ? activePane.getAttribute("data-t3-split-chat") : null);
-  if (typeof activePaneKey === "string" && activePaneKey.trim()) return activePaneKey.trim();
+function getDefaultStorage(windowImpl) {
+  try {
+    const candidate = windowImpl?.localStorage ?? globalThis.localStorage ?? null;
+    if (
+      candidate &&
+      typeof candidate.getItem === "function" &&
+      typeof candidate.setItem === "function" &&
+      typeof candidate.removeItem === "function"
+    ) {
+      return candidate;
+    }
+  } catch {
+    // Storage unavailable in restricted runtimes.
+  }
+  return null;
+}
 
-  const workspace = documentImpl?.querySelector?.("[data-t3-split-active]") ?? null;
-  const activeKey = workspace?.dataset?.t3SplitActive
-    ?? (typeof workspace?.getAttribute === "function" ? workspace.getAttribute("data-t3-split-active") : null);
-  return typeof activeKey === "string" && activeKey.trim() ? activeKey.trim() : null;
+function byteLength(text) {
+  return utf8Encoder.encode(text).byteLength;
+}
+
+function serialiseWidgetForStorage(widget) {
+  if (widget.kind === "url") {
+    return {
+      widgetId: widget.widgetId,
+      kind: "url",
+      title: widget.title,
+      url: widget.url,
+      height: widget.height,
+      collapsed: widget.collapsed,
+      updatedAt: widget.updatedAt,
+    };
+  }
+  return {
+    widgetId: widget.widgetId,
+    kind: "html",
+    title: widget.title,
+    html: widget.html,
+    height: widget.height,
+    collapsed: widget.collapsed,
+    updatedAt: widget.updatedAt,
+  };
 }
 
 export function createPinnedWidgetStore({
   windowImpl = globalThis.window ?? null,
   documentImpl = globalThis.document ?? null,
-  isTrustedFrame = (source, event) => isHostIframeWindow(source, documentImpl, event, windowImpl),
+  storage = getDefaultStorage(windowImpl),
+  storagePrefix = PINNED_WIDGET_STORAGE_PREFIX,
+  maxEntryBytes = MAX_PERSISTED_ENTRY_BYTES,
+  maxProcessedDirectives = MAX_PROCESSED_DIRECTIVES,
+  isTrustedFrame = (source, event) => isTrustedComposerFrame(source, documentImpl, event, windowImpl),
+  now = () => Date.now(),
 } = {}) {
   const widgetsByChat = new Map();
+  const processedDirectivesByChat = new Map();
+  const hydratedChats = new Set();
   const listeners = new Set();
   let listening = false;
 
@@ -342,78 +376,221 @@ export function createPinnedWidgetStore({
     for (const listener of listeners) listener();
   }
 
+  function storageKeyFor(chatKey) {
+    return `${storagePrefix}${chatKey}`;
+  }
+
+  function hydrateChat(chatKey) {
+    if (!chatKey || hydratedChats.has(chatKey)) return;
+    hydratedChats.add(chatKey);
+    if (!storage) return;
+
+    let raw = null;
+    try {
+      raw = storage.getItem(storageKeyFor(chatKey));
+    } catch {
+      return;
+    }
+    if (typeof raw !== "string" || !raw.trim()) return;
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== "object") return;
+
+    const rawWidgets = Array.isArray(parsed.widgets) ? parsed.widgets : [];
+    const seenIds = new Set();
+    const restored = [];
+    for (const entry of rawWidgets) {
+      const normalised = normalisePinnedWidget(entry, { now });
+      if (!normalised || seenIds.has(normalised.widgetId)) continue;
+      seenIds.add(normalised.widgetId);
+      restored.push(normalised);
+    }
+    if (restored.length > 0) {
+      widgetsByChat.set(chatKey, Object.freeze(restored));
+    }
+
+    if (Array.isArray(parsed.processedDirectives)) {
+      const ids = parsed.processedDirectives.filter((item) => typeof item === "string" && item.length > 0);
+      if (ids.length > 0) {
+        processedDirectivesByChat.set(chatKey, new Set(ids.slice(-maxProcessedDirectives)));
+      }
+    }
+  }
+
+  function persistChat(chatKey) {
+    if (!chatKey || !storage) return;
+    const widgets = widgetsByChat.get(chatKey) ?? EMPTY_LIST;
+    const processedSet = processedDirectivesByChat.get(chatKey);
+    const processed = processedSet ? [...processedSet].slice(-maxProcessedDirectives) : [];
+
+    if (widgets.length === 0 && processed.length === 0) {
+      try {
+        storage.removeItem(storageKeyFor(chatKey));
+      } catch {
+        // Ignore storage removal errors.
+      }
+      return;
+    }
+
+    const fitWidgets = [];
+    for (const widget of widgets) {
+      const candidate = serialiseWidgetForStorage(widget);
+      const nextPayload = JSON.stringify({
+        v: 1,
+        widgets: [...fitWidgets, candidate],
+        processedDirectives: processed,
+      });
+      if (byteLength(nextPayload) <= maxEntryBytes) {
+        fitWidgets.push(candidate);
+      }
+    }
+
+    let payload = JSON.stringify({
+      v: 1,
+      widgets: fitWidgets,
+      processedDirectives: processed,
+    });
+    if (byteLength(payload) > maxEntryBytes) {
+      payload = JSON.stringify({
+        v: 1,
+        widgets: fitWidgets,
+        processedDirectives: processed.slice(-50),
+      });
+    }
+    if (byteLength(payload) > maxEntryBytes) return;
+
+    try {
+      storage.setItem(storageKeyFor(chatKey), payload);
+    } catch {
+      // Ignore quota or restricted storage errors.
+    }
+  }
+
   function getForChat(chatKey) {
     if (!chatKey) return EMPTY_LIST;
+    hydrateChat(chatKey);
     return widgetsByChat.get(chatKey) ?? EMPTY_LIST;
   }
 
-  function pin(chatKey, rawWidget) {
-    if (!chatKey || !rawWidget || typeof rawWidget !== "object") return false;
-    if (typeof rawWidget.html !== "string" || rawWidget.html.trim().length === 0) return false;
+  function applyPinMutation(chatKey, rawWidget) {
+    const nextItem = normalisePinnedWidget(rawWidget, { now });
+    if (!nextItem) return false;
 
-    const id = typeof rawWidget.id === "string" && rawWidget.id.trim()
-      ? rawWidget.id.trim()
-      : "pinned-widget";
-    const title = typeof rawWidget.title === "string" && rawWidget.title.trim()
-      ? rawWidget.title.trim()
-      : "Pinned widget";
-    const numericHeight = Number(rawWidget.height);
-    const height = Number.isFinite(numericHeight) && numericHeight > 0
-      ? Math.max(MIN_WIDGET_HEIGHT, Math.round(numericHeight))
-      : DEFAULT_PINNED_HEIGHT;
-    const collapsed = typeof rawWidget.collapsed === "boolean"
-      ? rawWidget.collapsed
-      : typeof rawWidget.expanded === "boolean"
-        ? !rawWidget.expanded
-        : false;
-
-    const nextItem = Object.freeze({ id, title, html: rawWidget.html, height, collapsed });
     const current = widgetsByChat.get(chatKey) ?? EMPTY_LIST;
-    const existingIndex = current.findIndex((item) => item.id === id);
+    const existingIndex = current.findIndex((item) => item.widgetId === nextItem.widgetId);
     const nextList = existingIndex >= 0
       ? current.map((item, idx) => (idx === existingIndex ? nextItem : item))
       : [...current, nextItem];
     widgetsByChat.set(chatKey, Object.freeze(nextList));
-    notify();
     return true;
   }
 
-  function unpin(chatKey, id = null) {
-    if (!chatKey) return false;
+  function applyUnpinMutation(chatKey, targetId = null) {
     const current = widgetsByChat.get(chatKey);
     if (!current || current.length === 0) return false;
 
-    if (!id) {
+    if (!targetId) {
       widgetsByChat.delete(chatKey);
-      notify();
       return true;
     }
 
-    const nextList = current.filter((item) => item.id !== id);
+    const nextList = current.filter((item) => item.widgetId !== targetId);
     if (nextList.length === current.length) return false;
     if (nextList.length === 0) {
       widgetsByChat.delete(chatKey);
     } else {
       widgetsByChat.set(chatKey, Object.freeze(nextList));
     }
+    return true;
+  }
+
+  function pin(chatKey, rawWidget) {
+    if (!chatKey || !rawWidget || typeof rawWidget !== "object") return false;
+    hydrateChat(chatKey);
+    if (!applyPinMutation(chatKey, rawWidget)) return false;
+    persistChat(chatKey);
+    notify();
+    return true;
+  }
+
+  function unpin(chatKey, id = null) {
+    if (!chatKey) return false;
+    hydrateChat(chatKey);
+    const targetId = typeof id === "string" && id.trim() ? id.trim() : null;
+    if (!applyUnpinMutation(chatKey, targetId)) return false;
+    persistChat(chatKey);
     notify();
     return true;
   }
 
   function toggleCollapsed(chatKey, id) {
     if (!chatKey || !id) return false;
+    hydrateChat(chatKey);
     const current = widgetsByChat.get(chatKey);
     if (!current || current.length === 0) return false;
     let changed = false;
     const nextList = current.map((item) => {
-      if (item.id !== id) return item;
+      if (item.widgetId !== id) return item;
       changed = true;
-      return Object.freeze({ ...item, collapsed: !item.collapsed });
+      return Object.freeze({ ...item, collapsed: !item.collapsed, updatedAt: now() });
     });
     if (!changed) return false;
     widgetsByChat.set(chatKey, Object.freeze(nextList));
+    persistChat(chatKey);
     notify();
     return true;
+  }
+
+  function applyDirectives(chatKey, directives) {
+    if (!chatKey || !Array.isArray(directives) || directives.length === 0) return false;
+    hydrateChat(chatKey);
+
+    let processedSet = processedDirectivesByChat.get(chatKey);
+    if (!processedSet) {
+      processedSet = new Set();
+      processedDirectivesByChat.set(chatKey, processedSet);
+    }
+
+    let widgetsChanged = false;
+    let processedChanged = false;
+
+    for (const directive of directives) {
+      if (!directive || typeof directive !== "object") continue;
+      const key = typeof directive.key === "string" ? directive.key.trim() : "";
+      if (!key || processedSet.has(key)) continue;
+
+      processedSet.add(key);
+      processedChanged = true;
+
+      if (directive.action === "pin") {
+        if (applyPinMutation(chatKey, directive.payload)) {
+          widgetsChanged = true;
+        }
+      } else if (directive.action === "unpin") {
+        const targetId = resolveWidgetId(directive.payload);
+        if (applyUnpinMutation(chatKey, targetId)) {
+          widgetsChanged = true;
+        }
+      }
+    }
+
+    if (processedSet.size > maxProcessedDirectives) {
+      const trimmed = [...processedSet].slice(-maxProcessedDirectives);
+      processedDirectivesByChat.set(chatKey, new Set(trimmed));
+    }
+
+    if (processedChanged || widgetsChanged) {
+      persistChat(chatKey);
+    }
+    if (widgetsChanged) {
+      notify();
+    }
+    return widgetsChanged;
   }
 
   function onMessage(event) {
@@ -434,7 +611,7 @@ export function createPinnedWidgetStore({
       return;
     }
 
-    const targetId = typeof data.id === "string" && data.id.trim() ? data.id.trim() : null;
+    const targetId = resolveWidgetId(data);
     unpin(chatKey, targetId);
   }
 
@@ -459,13 +636,17 @@ export function createPinnedWidgetStore({
     };
   }
 
-  return { subscribe, getForChat, pin, unpin, toggleCollapsed, onMessage, start, stop };
-}
-
-let sharedConfigStore = null;
-export function getEmbedConfigStore() {
-  if (!sharedConfigStore) sharedConfigStore = createEmbedConfigStore();
-  return sharedConfigStore;
+  return {
+    subscribe,
+    getForChat,
+    pin,
+    unpin,
+    toggleCollapsed,
+    applyDirectives,
+    onMessage,
+    start,
+    stop,
+  };
 }
 
 let sharedThemeStore = null;
@@ -483,21 +664,32 @@ export function getPinnedWidgetStore() {
 function EmbedWidgetFrame({
   React,
   jsx,
-  embed,
+  widget,
   context,
   onVisibilityChange,
+  onUnpin,
 }) {
   const { useCallback, useEffect, useRef, useState } = React;
   const iframeRef = useRef(null);
   const [state, setState] = useState(() => ({
-    visible: false,
-    height: DEFAULT_EMBED_HEIGHT,
-    expanded: false,
-    title: null,
+    visible: true,
+    height: widget.height ?? DEFAULT_EMBED_HEIGHT,
+    expanded: !widget.collapsed,
+    title: widget.title ?? null,
     badge: null,
     iconUrl: null,
   }));
-  const [initialSrc] = useState(() => buildEmbedUrl(embed.url, context));
+  const [frameSrc, setFrameSrc] = useState(() => ({
+    baseUrl: widget.url,
+    src: buildEmbedUrl(widget.url, context),
+  }));
+
+  useEffect(() => {
+    setFrameSrc((prev) => {
+      if (prev.baseUrl === widget.url) return prev;
+      return { baseUrl: widget.url, src: buildEmbedUrl(widget.url, context) };
+    });
+  }, [widget.url]);
 
   const contextPayload = buildWidgetContextMessage({
     ...context,
@@ -510,11 +702,11 @@ function EmbedWidgetFrame({
     const target = iframeRef.current?.contentWindow;
     if (!target || target.closed || typeof target.postMessage !== "function") return;
     try {
-      target.postMessage(latestPayloadRef.current, embed.origin);
+      target.postMessage(latestPayloadRef.current, widget.origin);
     } catch {
       // Ignore postMessage errors during iframe teardown.
     }
-  }, [embed.origin]);
+  }, [widget.origin]);
 
   useEffect(() => {
     postContext();
@@ -532,15 +724,15 @@ function EmbedWidgetFrame({
   ]);
 
   useEffect(() => {
-    onVisibilityChange(embed.id, state.visible);
-    return () => onVisibilityChange(embed.id, false);
-  }, [embed.id, state.visible, onVisibilityChange]);
+    onVisibilityChange(widget.widgetId, state.visible);
+    return () => onVisibilityChange(widget.widgetId, false);
+  }, [widget.widgetId, state.visible, onVisibilityChange]);
 
   useEffect(() => {
     const onMessage = (event) => {
       const target = iframeRef.current?.contentWindow;
       if (!target || event.source !== target) return;
-      if (event.origin !== embed.origin) return;
+      if (event.origin !== widget.origin) return;
       const data = event.data;
       if (!data || typeof data !== "object" || data.protocol !== WIDGET_PROTOCOL) return;
 
@@ -555,31 +747,43 @@ function EmbedWidgetFrame({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [embed.origin, postContext]);
+  }, [widget.origin, postContext]);
+
+  const accessibleTitle = state.title ?? widget.title ?? widget.widgetId;
 
   return jsx("div", {
     className: "t3-composer-embed-item",
-    "data-t3-composer-embed-id": embed.id,
+    "data-t3-composer-embed-id": widget.widgetId,
     "data-visible": state.visible ? "true" : "false",
     style: state.visible ? undefined : { display: "none" },
-    children: jsx("iframe", {
-      ref: iframeRef,
-      className: "t3-composer-embed-frame",
-      src: initialSrc,
-      title: state.title ?? embed.id,
-      referrerPolicy: "no-referrer",
-      "data-t3-composer-embed": embed.id,
-      "data-t3-composer-embed-origin": embed.origin,
-      onLoad: postContext,
-      style: { height: `${Math.max(MIN_WIDGET_HEIGHT, state.height)}px` },
-    }),
+    children: [
+      jsx("iframe", {
+        ref: iframeRef,
+        className: "t3-composer-embed-frame",
+        src: frameSrc.src,
+        title: accessibleTitle,
+        referrerPolicy: "no-referrer",
+        "data-t3-composer-embed": widget.widgetId,
+        "data-t3-composer-embed-origin": widget.origin,
+        onLoad: postContext,
+        style: { height: `${Math.max(MIN_WIDGET_HEIGHT, state.height)}px` },
+      }, "frame"),
+      jsx("button", {
+        type: "button",
+        className: "t3-composer-embed-unpin",
+        title: "Unpin widget",
+        "aria-label": `Unpin ${accessibleTitle}`,
+        onClick: onUnpin,
+        children: "×",
+      }, "unpin"),
+    ],
   });
 }
 
-function PinnedWidgetCard({ React, jsx, widget, onToggle, onUnpin }) {
+function PinnedWidgetCard({ jsx, widget, onToggle, onUnpin }) {
   return jsx("div", {
     className: "t3-composer-pinned-card",
-    "data-t3-pinned-widget": widget.id,
+    "data-t3-pinned-widget": widget.widgetId,
     "data-collapsed": widget.collapsed ? "true" : "false",
     children: [
       jsx("div", {
@@ -635,15 +839,10 @@ export function ComposerWidgetSlot({
   projectKey = null,
   projectName = null,
   threadTitle = null,
-  configStore = getEmbedConfigStore(),
   themeStore = getThemeStore(),
   pinnedStore = getPinnedWidgetStore(),
 }) {
   const { useCallback, useState, useSyncExternalStore } = React;
-
-  const subscribeConfig = useCallback((listener) => configStore.subscribe(listener), [configStore]);
-  const getConfigSnapshot = useCallback(() => configStore.getSnapshot(), [configStore]);
-  const embeds = useSyncExternalStore(subscribeConfig, getConfigSnapshot, getConfigSnapshot);
 
   const subscribeTheme = useCallback((listener) => themeStore.subscribe(listener), [themeStore]);
   const getThemeSnapshot = useCallback(() => themeStore.getSnapshot(), [themeStore]);
@@ -653,16 +852,16 @@ export function ComposerWidgetSlot({
   const getPinnedSnapshot = useCallback(() => pinnedStore.getForChat(chatKey), [pinnedStore, chatKey]);
   const pinnedWidgets = useSyncExternalStore(subscribePinned, getPinnedSnapshot, getPinnedSnapshot);
 
-  const [visibleEmbeds, setVisibleEmbeds] = useState(() => ({}));
-  const handleVisibilityChange = useCallback((id, visible) => {
-    setVisibleEmbeds((prev) => {
-      const current = Boolean(prev[id]);
-      if (current === Boolean(visible)) return prev;
-      return { ...prev, [id]: Boolean(visible) };
+  const [embedVisibility, setEmbedVisibility] = useState(() => ({}));
+  const handleVisibilityChange = useCallback((widgetId, visible) => {
+    setEmbedVisibility((prev) => {
+      const next = Boolean(visible);
+      if (prev[widgetId] === next) return prev;
+      return { ...prev, [widgetId]: next };
     });
   }, []);
 
-  if (embeds.length === 0 && pinnedWidgets.length === 0) {
+  if (pinnedWidgets.length === 0) {
     return null;
   }
 
@@ -678,30 +877,30 @@ export function ComposerWidgetSlot({
     theme,
   };
 
-  const hasVisibleEmbed = embeds.some((embed) => visibleEmbeds[embed.id]);
-  const hasVisible = hasVisibleEmbed || pinnedWidgets.length > 0;
+  const hasVisible = pinnedWidgets.some((widget) => {
+    if (widget.kind === "html") return true;
+    return embedVisibility[widget.widgetId] !== false;
+  });
 
   return jsx("div", {
     className: "t3-composer-widget-slot",
     "data-t3-composer-widget-slot": "true",
     "data-has-visible": hasVisible ? "true" : "false",
-    children: [
-      ...embeds.map((embed) =>
-        jsx(EmbedWidgetFrame, {
-          React,
-          jsx,
-          embed,
-          context,
-          onVisibilityChange: handleVisibilityChange,
-        }, `embed:${embed.id}`)),
-      ...pinnedWidgets.map((widget) =>
-        jsx(PinnedWidgetCard, {
-          React,
-          jsx,
-          widget,
-          onToggle: () => pinnedStore.toggleCollapsed(chatKey, widget.id),
-          onUnpin: () => pinnedStore.unpin(chatKey, widget.id),
-        }, `pinned:${widget.id}`)),
-    ],
+    children: pinnedWidgets.map((widget) =>
+      widget.kind === "url"
+        ? jsx(EmbedWidgetFrame, {
+            React,
+            jsx,
+            widget,
+            context,
+            onVisibilityChange: handleVisibilityChange,
+            onUnpin: () => pinnedStore.unpin(chatKey, widget.widgetId),
+          }, `embed:${widget.widgetId}`)
+        : jsx(PinnedWidgetCard, {
+            jsx,
+            widget,
+            onToggle: () => pinnedStore.toggleCollapsed(chatKey, widget.widgetId),
+            onUnpin: () => pinnedStore.unpin(chatKey, widget.widgetId),
+          }, `pinned:${widget.widgetId}`)),
   });
 }

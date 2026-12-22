@@ -72,13 +72,15 @@ asset manifest (`assets.json`). A missing anchor stops the build.
 ### Pinned-above-composer widget slot (`t3.widget.v1`)
 
 - Renders a generic `<ComposerWidgetSlot />` directly above each chat pane's
-  composer (independent per split pane).
-- Supports optional runtime-configured embed URLs via `T3_COMPOSER_EMBEDS`
-  (served at `GET /t3-custom-config.json`), hidden with zero visible chrome
-  until an embed reports `visible: true` over `t3.widget.v1`.
-- Lets trusted `html_render` iframes pin collapsible sandboxed HTML widgets
-  above their owning pane's composer (`t3:pin_widget` / `t3:unpin_widget`) and
-  draft or submit messages into their owning pane (`t3:draft_message` /
+  composer (independent per split pane), 100% dynamically driven by agents at
+  runtime.
+- Agents can pin inline sandboxed HTML widgets or `http(s)` embed URLs above
+  their owning pane's composer via either trusted `html_render` `postMessage`
+  (`t3:pin_widget` / `t3:unpin_widget`) or assistant chat directives
+  (`[[pin-widget:...]]` / `[[unpin-widget:...]]`, stripped from rendered
+  markdown).
+- Active pinned widgets persist per thread in `localStorage` across reloads and
+  can draft or submit messages into their owning pane (`t3:draft_message` /
   `t3:send_message`). See [docs/composer-widget-slot.md](docs/composer-widget-slot.md)
   for the full protocol and security rules.
 

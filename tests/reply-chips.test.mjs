@@ -5,6 +5,8 @@ import {
   AssistantReplyBlocks,
   EXCERPT_HIGHLIGHT_NAME,
   REPLY_CHIP_CLASS,
+  collectTimelineWidgetDirectives,
+  extractWidgetDirectives,
   findQuoteRangeInElement,
   parseReplyBlocks,
   parseReplyMarkerLine,
@@ -12,6 +14,7 @@ import {
   resolveReplyTarget,
   scrollToAndHighlightReply,
 } from "../src/reply-chips.mjs";
+import { createPinnedWidgetStore } from "../src/composer-widget-slot.mjs";
 
 function makeTimeline() {
   return [
@@ -733,4 +736,118 @@ test("AssistantReplyBlocks renders per-excerpt chips for multi-part replies to o
     globalThis.requestAnimationFrame = originalRaf;
     globalThis.cancelAnimationFrame = originalCaf;
   }
+});
+
+test("extractWidgetDirectives strips pin/unpin directives outside code blocks and validates URL schemes", () => {
+  const md = [
+    "Pinned the status panel above the composer.",
+    '[[pin-widget:id="status-feed" url="https://widgets.example.com/embed/feed" title="Tasks" height=48]]',
+    "Inline example stays untouched: `[[pin-widget:id=\"code\" url=\"https://widgets.example.com/code\"]]`",
+    "```markdown",
+    '[[pin-widget:id="fenced" url="https://widgets.example.com/fenced"]]',
+    "```",
+    '[[pin-widget:id="xss" url="javascript:alert(1)"]]',
+    '[[unpin-widget:id="old-widget"]]',
+  ].join("\n");
+
+  const result = extractWidgetDirectives(md, { messageId: "msg-1" });
+  assert.equal(result.stripped, true);
+  assert.equal(result.directives.length, 2);
+  assert.deepEqual(result.directives[0], {
+    key: "msg-1:0:pin:status-feed",
+    action: "pin",
+    payload: {
+      widgetId: "status-feed",
+      url: "https://widgets.example.com/embed/feed",
+      title: "Tasks",
+      height: 48,
+    },
+  });
+  assert.deepEqual(result.directives[1], {
+    key: "msg-1:1:unpin:old-widget",
+    action: "unpin",
+    payload: { widgetId: "old-widget" },
+  });
+
+  // Raw directives outside code blocks are stripped; code examples remain intact.
+  assert.doesNotMatch(result.text, /status-feed/);
+  assert.doesNotMatch(result.text, /old-widget/);
+  assert.doesNotMatch(result.text, /javascript:alert/);
+  assert.match(result.text, /`\[\[pin-widget:id="code"/);
+  assert.match(result.text, /\[\[pin-widget:id="fenced"/);
+});
+
+test("extractWidgetDirectives suppresses incomplete trailing directive while streaming", () => {
+  const partial = 'Working on it.\n[[pin-widget:id="feed" url="https://widgets.example.com/';
+  const streaming = extractWidgetDirectives(partial, { isStreaming: true, messageId: "msg-s" });
+  assert.equal(streaming.text, "Working on it.");
+  assert.deepEqual(streaming.directives, []);
+
+  const settled = extractWidgetDirectives(partial, { isStreaming: false, messageId: "msg-s" });
+  assert.equal(settled.text, partial);
+  assert.deepEqual(settled.directives, []);
+});
+
+test("AssistantReplyBlocks strips directives from markdown and applies chronological directives to pinnedStore", async () => {
+  const store = createPinnedWidgetStore({ storage: null, windowImpl: null, documentImpl: null });
+  const timeline = [
+    {
+      kind: "message",
+      message: {
+        id: "a-1",
+        role: "assistant",
+        text: 'First update.\n[[pin-widget:id="feed" url="https://widgets.example.com/feed" title="Feed"]]',
+      },
+    },
+    {
+      kind: "message",
+      message: {
+        id: "a-2",
+        role: "assistant",
+        text: 'Second update.\n[[pin-widget:id="feed" url="https://widgets.example.com/feed?v=2" title="Feed v2"]]',
+      },
+    },
+  ];
+
+  const collected = collectTimelineWidgetDirectives(timeline);
+  assert.equal(collected.length, 2);
+
+  let renderedMarkdown = null;
+  AssistantReplyBlocks({
+    jsx: (type, props) => ({ type, props }),
+    text: timeline[1].message.text,
+    messageId: "a-2",
+    isStreaming: false,
+    timelineEntries: timeline,
+    chatKey: "env-1:thread-9",
+    pinnedStore: store,
+    renderMarkdown: (md) => {
+      renderedMarkdown = md;
+      return { type: "ChatMarkdown", props: { text: md } };
+    },
+  });
+
+  assert.equal(renderedMarkdown, "Second update.");
+  await new Promise((resolve) => queueMicrotask(resolve));
+
+  const pinned = store.getForChat("env-1:thread-9");
+  assert.equal(pinned.length, 1);
+  assert.equal(pinned[0].widgetId, "feed");
+  assert.equal(pinned[0].url, "https://widgets.example.com/feed?v=2");
+  assert.equal(pinned[0].title, "Feed v2");
+
+  // User unpins; re-rendering does not re-pin.
+  store.unpin("env-1:thread-9", "feed");
+  AssistantReplyBlocks({
+    jsx: (type, props) => ({ type, props }),
+    text: timeline[1].message.text,
+    messageId: "a-2",
+    isStreaming: false,
+    timelineEntries: timeline,
+    chatKey: "env-1:thread-9",
+    pinnedStore: store,
+    renderMarkdown: (md) => ({ type: "ChatMarkdown", props: { text: md } }),
+  });
+  await new Promise((resolve) => queueMicrotask(resolve));
+  assert.equal(store.getForChat("env-1:thread-9").length, 0);
 });

@@ -2,56 +2,90 @@
 
 Each chat pane renders a generic `<ComposerWidgetSlot />` directly above its
 composer inside `[data-chat-composer-stack="true"]`. Each split pane owns its
-own slot independently.
+own slot independently, and pinned widgets persist per thread in `localStorage`.
 
-The slot supports two widget sources:
+Widgets are 100% dynamically driven by agents at runtime through two generic
+mechanisms:
 
-1. **Configured embeddable URL widgets (`T3_COMPOSER_EMBEDS`)**
-2. **Inline `html_render` pinned widgets (`t3:pin_widget` / `t3:unpin_widget`)**
+1. **Trusted `html_render` `postMessage` (`t3:pin_widget` / `t3:unpin_widget`)**
+2. **Assistant chat directives (`[[pin-widget:...]]` / `[[unpin-widget:...]]`)**
 
-Both sources can also draft or submit messages into their owning chat pane via
-the generic composer bridge (`t3:draft_message` / `t3:send_message`).
+Both inline sandboxed HTML widgets and `http:` / `https:` URL embeds are
+supported. Both can also draft or submit messages into their owning chat pane
+via the generic composer bridge (`t3:draft_message` / `t3:send_message`).
 
-## Runtime Configuration (`T3_COMPOSER_EMBEDS`)
+## Mechanism A: `html_render` `postMessage` (`t3.widget.v1`)
 
-Configure optional embeddable URL widgets on the asset server via the
-`T3_COMPOSER_EMBEDS` environment variable (JSON array of `{ "id": string, "url": string }`,
-validated to `http:` and `https:` URLs only, defaulting to `[]`):
+Trusted host iframes (`sandbox="allow-scripts"` with opaque `"null"` origin, or
+same-origin frames marked `data-t3-openui-frame="true"`) can pin, update, or
+unpin widgets in their owning `[data-t3-split-chat]` pane:
 
-```bash
-T3_COMPOSER_EMBEDS='[{"id":"status-bar","url":"https://widgets.example.com/composer-bar"}]'
+```js
+// Pin or update an inline HTML widget
+window.parent.postMessage({
+  protocol: "t3.widget.v1",
+  type: "t3:pin_widget",
+  id: "checklist-v1", // or widgetId
+  title: "Release Checklist",
+  html: "<!doctype html><html><body>...</body></html>",
+  height: 160,
+  collapsed: false,
+}, "*");
+
+// Pin or update an http(s) URL embed widget
+window.parent.postMessage({
+  protocol: "t3.widget.v1",
+  type: "t3:pin_widget",
+  id: "status-bar",
+  title: "Status",
+  url: "https://widgets.example.com/embed/status",
+  height: 44,
+}, "*");
+
+// Unpin by id/widgetId (omit to unpin all widgets in the owning pane)
+window.parent.postMessage({
+  protocol: "t3.widget.v1",
+  type: "t3:unpin_widget",
+  id: "checklist-v1",
+}, "*");
 ```
 
-The asset server exposes the validated configuration at `GET /t3-custom-config.json`
-through the standard ML-DSA-44 signed response pipeline:
+Calling `t3:pin_widget` with an existing `id` or `widgetId` updates that widget
+in place. Frames outside a `[data-t3-split-chat]` pane are ignored.
 
-```json
-{
-  "composerEmbeds": [
-    { "id": "status-bar", "url": "https://widgets.example.com/composer-bar" }
-  ]
-}
+## Mechanism B: Assistant Chat Directives
+
+Agents can emit directives directly in assistant messages outside fenced and
+inline code blocks:
+
+```text
+[[pin-widget:id="status-bar" url="https://widgets.example.com/embed/status" title="Status"]]
+[[unpin-widget:id="status-bar"]]
 ```
 
-## Embed Widget Protocol (`t3.widget.v1`)
+- Raw directive syntax is stripped from rendered assistant markdown (including
+  incomplete trailing directives while streaming).
+- Directives are processed in chronological message order per thread and tracked
+  by message/directive ID so re-renders never re-pin a widget that the user
+  dismissed or a later message unpinned.
+- `url` values are strictly validated to `http:` or `https:` schemes.
+
+## URL Embed Protocol (`t3.widget.v1`)
 
 ### Initial Query Parameters
 
-For each configured embed, the slot mounts an `<iframe>` with initial query
+For each pinned URL embed, the slot mounts an `<iframe>` with initial query
 parameters:
 
 ```text
 ?chat_key=<enc>&thread_id=<enc>&workspace=<enc>&project=<enc>&title=<enc>&theme=<dark|light>
 ```
 
-Embed iframes start hidden (`display: none`, zero height, zero visible chrome)
-until they opt in with `visible: true`.
-
 ### Handshake & Context Updates
 
-When the iframe loads, or when it posts `t3:widget_ready` (origin-verified
-against `new URL(embed.url).origin` and `event.source === iframe.contentWindow`),
-and whenever chat metadata, theme, or `expanded` state changes, the host sends:
+When the iframe loads, when it posts `t3:widget_ready` (origin-verified against
+`new URL(widget.url).origin` and `event.source === iframe.contentWindow`), and
+whenever chat metadata, theme, or `expanded` state changes, the host sends:
 
 ```js
 {
@@ -86,38 +120,19 @@ window.parent.postMessage({
 }, "*");
 ```
 
-## Inline `html_render` Pinned Widgets
+## Persistence & Controls
 
-Trusted host iframes (`sandbox="allow-scripts"` with opaque `"null"` origin, or
-same-origin frames marked `data-t3-openui-frame="true"`) can pin an HTML snippet
-above their owning chat pane's composer:
-
-```js
-// Pin or update a widget in the owning pane
-window.parent.postMessage({
-  protocol: "t3.widget.v1",
-  type: "t3:pin_widget",
-  id: "checklist-v1",
-  title: "Release Checklist",
-  html: "<!doctype html><html><body>...</body></html>",
-  height: 160,
-  collapsed: false,
-}, "*");
-
-// Unpin by id (omit id to unpin all widgets in the owning pane)
-window.parent.postMessage({
-  protocol: "t3.widget.v1",
-  type: "t3:unpin_widget",
-  id: "checklist-v1",
-}, "*");
-```
-
-Pinned widgets render inside a minimal collapsible wrapper bar (title, chevron,
-unpin button) with a sandboxed `<iframe sandbox="allow-scripts" referrerPolicy="no-referrer">`.
+- Active widgets are saved per `chatKey` in `localStorage` under
+  `t3code:composer-widgets:v1:<chatKey>` with safe `try/catch` handling and a
+  per-entry byte size guard.
+- Inline HTML widgets render in a collapsible wrapper card with a subtle unpin
+  button (`×`) and `<iframe sandbox="allow-scripts" referrerPolicy="no-referrer">`.
+- URL embeds can hide via `t3:widget_state` (`visible: false`) or be dismissed
+  by the user via the unpin button (`×`).
 
 ## Composer Bridge (`t3:draft_message` / `t3:send_message`)
 
-Both trusted `html_render` iframes and configured embed iframes can populate or
+Both trusted `html_render` iframes and pinned URL embed iframes can populate or
 submit the owning pane's composer:
 
 ```js

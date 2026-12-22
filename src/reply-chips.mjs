@@ -1,11 +1,16 @@
-// Agent-to-user message reply chips: line-level marker parser, timeline
-// resolver, scroll-to-highlight controller, and React block renderer.
+// Agent-to-user message reply chips and assistant widget pin directives:
+// line-level marker parser, timeline resolver, scroll-to-highlight controller,
+// and React block renderer.
+
+import { getPinnedWidgetStore, parseAllowedWidgetUrl } from "./composer-widget-slot.mjs";
 
 const FENCE_OPEN_RE = /^\s*(?:(`{3,})[^`]*$|(~{3,}))/;
 const REPLY_ID_ONLY_RE = /^\s*\[\[reply:\s*id=([^\s"\]]+)\s*\]\]\s*$/;
 const REPLY_QUOTE_ONLY_RE = /^\s*\[\[reply:\s*"((?:\\.|[^"\\])+)"\s*\]\]\s*$/;
 const REPLY_ID_AND_QUOTE_RE = /^\s*\[\[reply:\s*id=([^\s"\]]+)\s+"((?:\\.|[^"\\])+)"\s*\]\]\s*$/;
 const INCOMPLETE_REPLY_RE = /^\s*\[\[reply:/;
+const WIDGET_DIRECTIVE_START_RE = /^\[\[(pin-widget|unpin-widget):/;
+const WIDGET_ATTR_RE = /\s*([A-Za-z_][\w-]*)\s*=\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s"'\]=]+))/y;
 
 const HIGHLIGHT_ATTR = "data-trial-reply-highlight";
 export const EXCERPT_HIGHLIGHT_NAME = "t3-reply-excerpt";
@@ -22,7 +27,257 @@ let activeExcerptHighlight = null;
 let activeScrollPoll = null;
 
 function unescapeQuote(raw) {
-  return raw.replace(/\\(["\\])/g, "$1");
+  return raw.replace(/\\(["'\\])/g, "$1");
+}
+
+function parseWidgetDirectiveAttributes(body) {
+  const attrs = {};
+  let pos = 0;
+  while (pos < body.length) {
+    while (pos < body.length && /\s/.test(body[pos])) pos += 1;
+    if (pos >= body.length) break;
+    WIDGET_ATTR_RE.lastIndex = pos;
+    const match = WIDGET_ATTR_RE.exec(body);
+    if (!match) return null;
+    const key = match[1].toLowerCase();
+    const rawValue = match[2] !== undefined
+      ? unescapeQuote(match[2])
+      : match[3] !== undefined
+        ? unescapeQuote(match[3])
+        : match[4];
+    attrs[key] = rawValue;
+    pos = WIDGET_ATTR_RE.lastIndex;
+  }
+  return attrs;
+}
+
+function findDirectiveClosingIndex(line, bodyStart) {
+  let quote = null;
+  let escaped = false;
+  for (let i = bodyStart; i < line.length - 1; i += 1) {
+    const ch = line[i];
+    if (quote !== null) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "]" && line[i + 1] === "]") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function buildWidgetDirective(kind, attrs) {
+  if (!attrs || typeof attrs !== "object") return null;
+  const widgetId = typeof attrs.id === "string" && attrs.id.trim()
+    ? attrs.id.trim()
+    : typeof attrs.widgetid === "string" && attrs.widgetid.trim()
+      ? attrs.widgetid.trim()
+      : null;
+
+  if (kind === "unpin-widget") {
+    return {
+      action: "unpin",
+      payload: widgetId ? { widgetId } : {},
+    };
+  }
+
+  const rawUrl = typeof attrs.url === "string" ? attrs.url.trim() : "";
+  const rawHtml = typeof attrs.html === "string" ? attrs.html : "";
+  const payload = {};
+  if (widgetId) payload.widgetId = widgetId;
+  if (typeof attrs.title === "string" && attrs.title.trim()) {
+    payload.title = attrs.title.trim();
+  }
+  if (attrs.height !== undefined) {
+    const height = Number(attrs.height);
+    if (Number.isFinite(height) && height > 0) payload.height = height;
+  }
+  if (attrs.collapsed === "true") payload.collapsed = true;
+  else if (attrs.collapsed === "false") payload.collapsed = false;
+  if (attrs.expanded === "true") payload.expanded = true;
+  else if (attrs.expanded === "false") payload.expanded = false;
+
+  if (rawUrl) {
+    const parsed = parseAllowedWidgetUrl(rawUrl);
+    if (!parsed) return null;
+    payload.url = parsed.url;
+    return { action: "pin", payload };
+  }
+
+  if (rawHtml.trim()) {
+    payload.html = rawHtml;
+    return { action: "pin", payload };
+  }
+
+  return null;
+}
+
+function stripWidgetDirectivesFromLine(line, { isStreaming = false, isLastLine = false } = {}) {
+  if (line.indexOf("[[pin-widget:") < 0 && line.indexOf("[[unpin-widget:") < 0) {
+    return { line, directives: [], stripped: false, removedWholeLine: false };
+  }
+
+  const directives = [];
+  let out = "";
+  let pos = 0;
+  let inCodeSpan = 0;
+  let stripped = false;
+
+  while (pos < line.length) {
+    const ch = line[pos];
+    if (ch === "`") {
+      let ticks = 1;
+      while (pos + ticks < line.length && line[pos + ticks] === "`") ticks += 1;
+      if (inCodeSpan === 0) {
+        inCodeSpan = ticks;
+      } else if (inCodeSpan === ticks) {
+        inCodeSpan = 0;
+      }
+      out += line.slice(pos, pos + ticks);
+      pos += ticks;
+      continue;
+    }
+
+    if (inCodeSpan === 0 && ch === "[" && line[pos + 1] === "[") {
+      const headMatch = WIDGET_DIRECTIVE_START_RE.exec(line.slice(pos));
+      if (headMatch) {
+        const kind = headMatch[1];
+        const bodyStart = pos + headMatch[0].length;
+        const closeIndex = findDirectiveClosingIndex(line, bodyStart);
+        if (closeIndex >= 0) {
+          const body = line.slice(bodyStart, closeIndex);
+          const attrs = parseWidgetDirectiveAttributes(body);
+          if (attrs !== null) {
+            const directive = buildWidgetDirective(kind, attrs);
+            if (directive) directives.push(directive);
+            stripped = true;
+            pos = closeIndex + 2;
+            continue;
+          }
+        } else if (isStreaming && isLastLine) {
+          stripped = true;
+          pos = line.length;
+          break;
+        }
+      }
+    }
+
+    out += ch;
+    pos += 1;
+  }
+
+  if (!stripped) {
+    return { line, directives: [], stripped: false, removedWholeLine: false };
+  }
+
+  const removedWholeLine = out.trim().length === 0;
+  return {
+    line: removedWholeLine ? "" : out.replace(/[ \t]{2,}/g, " ").trimEnd(),
+    directives,
+    stripped: true,
+    removedWholeLine,
+  };
+}
+
+/**
+ * Extract `[[pin-widget:...]]` and `[[unpin-widget:...]]` directives outside
+ * fenced and inline code blocks and return both the cleaned markdown and the
+ * ordered list of validated directives.
+ */
+export function extractWidgetDirectives(text, { isStreaming = false, messageId = null } = {}) {
+  if (typeof text !== "string" || text.length === 0) {
+    return { text: typeof text === "string" ? text : "", directives: [], stripped: false };
+  }
+  if (text.indexOf("[[pin-widget:") < 0 && text.indexOf("[[unpin-widget:") < 0) {
+    return { text, directives: [], stripped: false };
+  }
+
+  const lines = text.split(/\r?\n/);
+  const outputLines = [];
+  const directives = [];
+  let activeFence = null;
+  let stripped = false;
+  let directiveIndex = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const isLastLine = i === lines.length - 1;
+
+    if (activeFence !== null) {
+      outputLines.push(line);
+      if (isClosingFence(line, activeFence)) {
+        activeFence = null;
+      }
+      continue;
+    }
+
+    const fenceMatch = FENCE_OPEN_RE.exec(line);
+    if (fenceMatch) {
+      activeFence = fenceMatch[1] ?? fenceMatch[2];
+      outputLines.push(line);
+      continue;
+    }
+
+    const result = stripWidgetDirectivesFromLine(line, { isStreaming, isLastLine });
+    if (result.stripped) {
+      stripped = true;
+      for (const directive of result.directives) {
+        const targetId = directive.payload.widgetId ?? "*";
+        const key = `${messageId ?? "msg"}:${directiveIndex}:${directive.action}:${targetId}`;
+        directiveIndex += 1;
+        directives.push({ ...directive, key });
+      }
+      if (!result.removedWholeLine) {
+        outputLines.push(result.line);
+      }
+      continue;
+    }
+
+    outputLines.push(line);
+  }
+
+  if (!stripped) {
+    return { text, directives: [], stripped: false };
+  }
+
+  return {
+    text: trimBlockMarkdown(outputLines),
+    directives,
+    stripped: true,
+  };
+}
+
+/**
+ * Collect chronological widget pin/unpin directives across all completed
+ * assistant messages in a timeline.
+ */
+export function collectTimelineWidgetDirectives(timelineEntries) {
+  const entries = Array.isArray(timelineEntries) ? timelineEntries : [];
+  const all = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const msg = extractEntryMessage(entries[i]);
+    if (!msg || msg.role !== "assistant" || msg.streaming) continue;
+    if (typeof msg.text !== "string" || msg.text.length === 0) continue;
+    const extracted = extractWidgetDirectives(msg.text, {
+      isStreaming: false,
+      messageId: typeof msg.id === "string" && msg.id ? msg.id : `idx-${i}`,
+    });
+    for (const directive of extracted.directives) {
+      all.push(directive);
+    }
+  }
+  return all;
 }
 
 export function normalizeWhitespace(text) {
@@ -625,9 +880,27 @@ export function AssistantReplyBlocks({
   isStreaming = false,
   timelineEntries = [],
   listRef = null,
+  chatKey = null,
+  pinnedStore = getPinnedWidgetStore(),
   renderMarkdown,
 }) {
-  const blocks = parseReplyBlocks(text, { isStreaming });
+  const cleaned = extractWidgetDirectives(text, { isStreaming, messageId });
+  const visibleText = cleaned.text;
+
+  if (typeof chatKey === "string" && chatKey.trim() && pinnedStore?.applyDirectives) {
+    const timelineDirectives = collectTimelineWidgetDirectives(timelineEntries);
+    const directivesToApply = timelineDirectives.length > 0
+      ? timelineDirectives
+      : (!isStreaming ? cleaned.directives : []);
+    if (directivesToApply.length > 0) {
+      const targetChatKey = chatKey.trim();
+      queueMicrotask(() => {
+        pinnedStore.applyDirectives(targetChatKey, directivesToApply);
+      });
+    }
+  }
+
+  const blocks = parseReplyBlocks(visibleText, { isStreaming });
   if (blocks.length === 1 && blocks[0].reply === null) {
     return renderMarkdown(blocks[0].markdown, { blockIndex: 0 });
   }

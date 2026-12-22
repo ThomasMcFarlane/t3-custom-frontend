@@ -12,7 +12,6 @@ import {
   challengeHeader,
   isBackendPath,
   keyType,
-  parseComposerEmbeds,
   proof,
   proofHeader,
   watchPath,
@@ -56,27 +55,6 @@ test("proof serialises tuple in canonical JSON format", () => {
   ]);
 });
 
-test("parseComposerEmbeds validates http/https URLs and deduplicates by id", () => {
-  assert.deepEqual(parseComposerEmbeds(undefined), []);
-  assert.deepEqual(parseComposerEmbeds(""), []);
-  assert.deepEqual(parseComposerEmbeds("not-json"), []);
-  assert.deepEqual(parseComposerEmbeds('{"id":"x"}'), []);
-  assert.deepEqual(
-    parseComposerEmbeds(JSON.stringify([
-      { id: "bar-1", url: "https://widgets.example.com/bar" },
-      { id: "bar-1", url: "https://duplicate.example.com/bar" },
-      { id: "bad-proto", url: "javascript:alert(1)" },
-      { id: "bad-data", url: "data:text/html,hi" },
-      { id: " ", url: "https://widgets.example.com/empty-id" },
-      { id: "local-dev", url: "http://127.0.0.1:4100/widget?a=1" },
-    ])),
-    [
-      { id: "bar-1", url: "https://widgets.example.com/bar" },
-      { id: "local-dev", url: "http://127.0.0.1:4100/widget?a=1" },
-    ],
-  );
-});
-
 test("server.mjs serves signed assets and passes health.mjs verification", async () => {
   const workDir = mkdtempSync(join(tmpdir(), "t3-frontend-test-"));
   let serverProc;
@@ -101,10 +79,6 @@ test("server.mjs serves signed assets and passes health.mjs verification", async
     const frontendPort = await freePort();
     const metricsPort = await freePort();
     const frontendHost = `127.0.0.1:${frontendPort}`;
-    const configuredEmbeds = [
-      { id: "status-bar", url: "https://widgets.example.com/bar" },
-      { id: "rejected", url: "javascript:alert(1)" },
-    ];
 
     serverProc = spawn(process.execPath, [join(rootDir, "src/server.mjs")], {
       env: {
@@ -114,7 +88,6 @@ test("server.mjs serves signed assets and passes health.mjs verification", async
         FRONTEND_PORT: String(frontendPort),
         METRICS_PORT: String(metricsPort),
         SIGNING_KEY_FILE: keyFile,
-        T3_COMPOSER_EMBEDS: JSON.stringify(configuredEmbeds),
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -162,25 +135,19 @@ test("server.mjs serves signed assets and passes health.mjs verification", async
     });
     assert.equal(healthCode, 0);
 
-    // /t3-custom-config.json serves validated embeds with a valid ML-DSA-44 signature.
+    // /t3-custom-config.json is no longer served (returns signed 404).
     const configChallenge = "abcdef0123456789abcdef0123456789";
     const configRes = await fetch(`http://127.0.0.1:${frontendPort}/t3-custom-config.json`, {
       headers: { [challengeHeader]: configChallenge },
     });
-    assert.equal(configRes.status, 200);
-    assert.equal(configRes.headers.get("content-type"), "application/json");
-    const configRaw = await configRes.text();
-    const configParsed = JSON.parse(configRaw);
-    assert.deepEqual(configParsed, {
-      composerEmbeds: [{ id: "status-bar", url: "https://widgets.example.com/bar" }],
-    });
+    assert.equal(configRes.status, 404);
     const configInstance = configRes.headers.get(challengeHeader);
     const configSig = Buffer.from(configRes.headers.get(proofHeader), "base64url");
-    const configDigest = createHash("sha256").update(configRaw).digest("hex");
+    const emptyDigest = createHash("sha256").update("").digest("hex");
     assert.equal(
       verify(
         null,
-        proof(configChallenge, configInstance, "/t3-custom-config.json", 200, "application/json", configDigest),
+        proof(configChallenge, configInstance, "/t3-custom-config.json", 404, "", emptyDigest),
         publicKey,
         configSig,
       ),
