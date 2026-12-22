@@ -1364,6 +1364,68 @@ function buildVisibilityForNode(parentKey, childNodes, { parentExpanded, subagen
   };
 }
 
+// Pure, host-agnostic helper for sidebar vertical section-order placement precedence.
+// Given the effective rendered vertical section order (pinned sections first, then unpinned
+// sections in user order) and the set of sections a thread qualifies for, returns the
+// highest-placed qualifying section ID.
+//
+// Invariants:
+// - Returns null when the thread qualifies for no section.
+// - Explicit terminal/parked states ("settled" and "snoozed") are exclusive unless the
+//   caller deliberately includes them alongside other candidates; by default, settled and
+//   snoozed threads only qualify for "settled" / "snoozed" so they never leak back into
+//   active groups.
+// - Generic across all built-in and custom (`custom:<id>`) section IDs; never hardcoded to
+//   any group name.
+export function resolveThreadSectionByOrder(qualifyingSections, effectiveOrder) {
+  if (!qualifyingSections || !Array.isArray(effectiveOrder) || effectiveOrder.length === 0) {
+    return null;
+  }
+  const qualifying = qualifyingSections instanceof Set
+    ? qualifyingSections
+    : new Set(qualifyingSections);
+  if (qualifying.size === 0) return null;
+  for (const sectionId of effectiveOrder) {
+    if (qualifying.has(sectionId)) return sectionId;
+  }
+  for (const sectionId of qualifying) {
+    return sectionId;
+  }
+  return null;
+}
+
+// Pure helper that computes the set of sidebar sections a thread qualifies for.
+// Keeps settled/snoozed exclusive so settled or snoozed threads never reappear in active
+// groups, while allowing active/working/orchestrator/custom/pending threads to be placed
+// strictly according to the user's rendered vertical section order.
+export function getQualifyingSidebarSections({
+  isSettled = false,
+  isSnoozed = false,
+  isPending = false,
+  customGroupId = null,
+  isOrchestrator = false,
+  isWorking = false,
+  isActive = false,
+} = {}) {
+  const sections = new Set();
+  if (isSettled) {
+    sections.add("settled");
+    return sections;
+  }
+  if (isSnoozed) {
+    sections.add("snoozed");
+    return sections;
+  }
+  if (isPending) sections.add("pending");
+  if (typeof customGroupId === "string" && customGroupId) {
+    sections.add(customSectionId(customGroupId));
+  }
+  if (isOrchestrator) sections.add("orchestrators");
+  if (isWorking) sections.add("working");
+  if (isActive) sections.add("everything");
+  return sections;
+}
+
 function capturePartitionSnapshot(result, getKey) {
   const customGroupKeys = [];
   for (const [groupId, entries] of result.customGroupThreads.entries()) {
@@ -1381,12 +1443,14 @@ function capturePartitionSnapshot(result, getKey) {
       serializeChildTreeForSnapshot(grp.children),
     ]);
   }
+  const pendingPlacedKeys = result.pendingKeys instanceof Set ? [...result.pendingKeys] : [];
   const activeKeys = result.active.map((t) => getKey(t));
   const workingKeys = result.working.map((t) => getKey(t));
   const snoozedKeys = result.snoozed.map((t) => getKey(t));
   const settledKeys = result.settled.map((t) => getKey(t));
   const signature = JSON.stringify([
     result.inboxKey,
+    pendingPlacedKeys,
     customGroupKeys.map(([gid, arr]) => [gid, arr.map((e) => e.key)]),
     orchestratorGroupKeys.map((g) => g.key),
     orchestratorChildrenByKey,
@@ -1398,6 +1462,7 @@ function capturePartitionSnapshot(result, getKey) {
   return {
     version: hoverUserActionVersion,
     inboxKey: result.inboxKey,
+    pendingPlacedKeys,
     customGroupKeys,
     orchestratorGroupKeys,
     orchestratorChildrenByKey,
@@ -1507,9 +1572,12 @@ function reconstructFrozenPartition(snapshot, freshResult, liveByKey, pendingSet
   const working = mapLiveKeys(snapshot.workingKeys);
   const snoozed = mapLiveKeys(snapshot.snoozedKeys);
   const settled = mapLiveKeys(snapshot.settledKeys);
+  const pendingPlacedSet = new Set(
+    Array.isArray(snapshot.pendingPlacedKeys) ? snapshot.pendingPlacedKeys : pendingSet,
+  );
   const claimedKeys = new Set([
     ...(inboxKey ? [inboxKey] : []),
-    ...pendingSet,
+    ...pendingPlacedSet,
     ...customAssignedKeys,
     ...orchestratorKeySet,
     ...nestedChildKeys,
@@ -1518,6 +1586,7 @@ function reconstructFrozenPartition(snapshot, freshResult, liveByKey, pendingSet
   return {
     inboxThread,
     inboxKey,
+    pendingKeys: pendingPlacedSet,
     pinned: [],
     customGroupThreads,
     orchestratorGroups,
@@ -1531,24 +1600,22 @@ function reconstructFrozenPartition(snapshot, freshResult, liveByKey, pendingSet
   };
 }
 
-// Partition sidebar threads enforcing strict priority invariants:
-//   Inbox (permanent top) > Pending (needs user input) > Custom Group >
-//   Orchestrators > Working > Active/Everything > Snoozed > Settled.
+// Partition sidebar threads using the user's rendered vertical section order
+// (pinned sections first, then unpinned sections in saved order) as the placement
+// precedence hierarchy:
 // 0. Permanent top Inbox thread (exact case-insensitive title "Inbox") is extracted and
 //    deduplicated from ALL lower sections so it never appears twice.
-// 1. Pending (needs input) is excluded from all other groups.
-// 2. Custom group assignments take priority over Orchestrators, Working, Active, Snoozed,
-//    and Settled so dropping ANY non-pending thread into a custom group keeps it there
-//    even while working (showing its native working indicator).
-// 3. The legacy default "Pinned" section is removed: any upstream-pinned threads stay in
-//    their normal group/section (Active/Everything, Orchestrators, or custom group).
-// 4. Orchestrators take strict priority over Working and Active: an orchestrator thread
-//    stays in Orchestrators (or its Custom Group) even when working or during snapshot
-//    reconnects, and NEVER jumps into Working.
-// 5. Orchestrator threads in ANY section (Custom Groups, Pending, or Orchestrators shelf)
-//    group non-pending, non-custom-assigned threads of the same project (plus active
-//    unsettled direct subagents) underneath in date descending order.
-// 6. Within every group/section, per-group pinned threads appear first (in their persisted
+// 1. Settled and Snoozed threads stay exclusively in Settled / Snoozed so they never
+//    reappear in active groups.
+// 2. For every other thread, determine all sections it qualifies for (pending, its
+//    assigned custom group `custom:<id>`, orchestrators, working, everything) and place
+//    it in the highest-placed qualifying section in the rendered vertical section order.
+// 3. The legacy default "Pinned" section is removed: any upstream-pinned threads fold
+//    into the active pool.
+// 4. Orchestrator threads in ANY section (Custom Groups, Pending, Orchestrators shelf,
+//    or Working) group non-claimed threads of the same project (plus active unsettled
+//    direct subagents) underneath in date descending order.
+// 5. Within every group/section, per-group pinned threads appear first (in their persisted
 //    pinned order), followed by unpinned threads in manual persisted order (or default order).
 export function partitionSidebarThreads({
   pinned = [],
@@ -1561,6 +1628,8 @@ export function partitionSidebarThreads({
   isSnoozed = () => false,
   pendingKeys = new Set(),
   customGroups = { groups: [], assignments: {} },
+  sectionOrder = null,
+  pinnedGroups = null,
   orchestratorExpanded = {},
   subagentsExpanded = {},
   pinnedThreads = {},
@@ -1568,9 +1637,10 @@ export function partitionSidebarThreads({
   routeKey = null,
   getKey = (thread) => `${thread.environmentId}:${thread.id}`,
 } = {}) {
-  const pendingSet = pendingKeys instanceof Set ? pendingKeys : new Set(pendingKeys);
+  const rawPendingSet = pendingKeys instanceof Set ? pendingKeys : new Set(pendingKeys);
   const settledList = Array.isArray(settled) ? settled : [];
   const snoozedList = Array.isArray(snoozed) ? snoozed : [];
+  const workingList = Array.isArray(working) ? working : [];
   const allList = Array.isArray(allThreads) ? allThreads : [];
   const allListByKey = new Map();
   for (const thread of allList) {
@@ -1601,13 +1671,18 @@ export function partitionSidebarThreads({
     ? customGroups.assignments
     : {};
   const validGroupIds = new Set(groups.map((g) => g.id));
+  const effectiveOrder = getEffectiveSectionOrder(
+    Array.isArray(sectionOrder) ? sectionOrder : sectionIds,
+    Array.isArray(pinnedGroups) ? pinnedGroups : [],
+    groups,
+  );
 
   // Tier 0: Extract permanent top Inbox thread and deduplicate from all lower sections.
   let inboxThread = null;
   let inboxKey = null;
   const inboxCandidates = [];
   const seenInbox = new Set();
-  for (const list of [pinned, active, working, snoozedList, settledList, allList]) {
+  for (const list of [pinned, active, workingList, snoozedList, settledList, allList]) {
     if (!Array.isArray(list)) continue;
     for (const thread of list) {
       if (!thread || !isInboxThread(thread)) continue;
@@ -1640,28 +1715,132 @@ export function partitionSidebarThreads({
     }
   }
 
-  // Tier 2: Custom group overrides across Active (incl. upstream-pinned), Working, Snoozed, and Settled
-  // (excluding Inbox and Pending).
-  const customGroupThreads = new Map(groups.map((g) => [g.id, []]));
-  const customAssignedKeys = new Set();
-  for (const [section, list] of [
+  // Index membership across upstream pools so every thread's qualifying sections can be evaluated once.
+  const activeByKey = new Map();
+  for (const thread of activePool) {
+    const key = getKey(thread);
+    if (!activeByKey.has(key)) activeByKey.set(key, thread);
+  }
+  const workingByKey = new Map();
+  for (const thread of workingList) {
+    if (!thread) continue;
+    const key = getKey(thread);
+    if (!workingByKey.has(key)) workingByKey.set(key, thread);
+  }
+  const snoozedByKey = new Map();
+  for (const thread of snoozedList) {
+    if (!thread) continue;
+    const key = getKey(thread);
+    if (!snoozedByKey.has(key)) snoozedByKey.set(key, thread);
+  }
+  const settledByKey = new Map();
+  for (const thread of settledList) {
+    if (!thread) continue;
+    const key = getKey(thread);
+    if (!settledByKey.has(key)) settledByKey.set(key, thread);
+  }
+
+  const candidateByKey = new Map();
+  const candidatePoolSectionByKey = new Map();
+  for (const [poolSection, list] of [
     ["active", activePool],
-    ["working", working],
+    ["working", workingList],
     ["snoozed", snoozedList],
     ["settled", settledList],
   ]) {
-    if (!Array.isArray(list)) continue;
     for (const thread of list) {
       if (!thread) continue;
       const key = getKey(thread);
-      if (key === inboxKey || pendingSet.has(key) || customAssignedKeys.has(key)) continue;
-      const targetGroupId = assignments[key];
-      if (targetGroupId && validGroupIds.has(targetGroupId)) {
-        customGroupThreads.get(targetGroupId).push({ key, thread, section });
-        customAssignedKeys.add(key);
-      }
+      if (key === inboxKey || candidateByKey.has(key)) continue;
+      candidateByKey.set(key, thread);
+      candidatePoolSectionByKey.set(key, poolSection);
     }
   }
+  // Include pending threads that only exist in allThreads (e.g. subagents or threads outside active lists)
+  // so they can still be placed by section-order precedence if they have an assignment or pending state.
+  for (const key of rawPendingSet) {
+    if (key === inboxKey || candidateByKey.has(key)) continue;
+    const fallback = allListByKey.get(key);
+    if (fallback) {
+      candidateByKey.set(key, fallback);
+      candidatePoolSectionByKey.set(key, "active");
+    }
+  }
+
+  // Resolve each thread's winning section using rendered vertical section order.
+  const customGroupThreads = new Map(groups.map((g) => [g.id, []]));
+  const customAssignedKeys = new Set();
+  const placedPendingKeys = new Set();
+  const shelfOrchestratorCandidates = [];
+  const placedWorkingList = [];
+  const placedActivePool = [];
+  const placedSnoozedList = [];
+  const placedSettledList = [];
+
+  // Pending keys with no known thread object at all (e.g. fallback rows from another project)
+  // always belong to the Pending section (excluding Inbox).
+  for (const key of rawPendingSet) {
+    if (key !== inboxKey && !candidateByKey.has(key)) {
+      placedPendingKeys.add(key);
+    }
+  }
+
+  for (const [key, thread] of candidateByKey.entries()) {
+    const isSettledCandidate = settledByKey.has(key) || isSettledThread(thread);
+    const isSnoozedCandidate = !isSettledCandidate && (snoozedByKey.has(key) || Boolean(isSnoozed(thread)));
+    const isPendingCandidate = rawPendingSet.has(key);
+    const assignedGroupId = assignments[key];
+    const validCustomGroupId = assignedGroupId && validGroupIds.has(assignedGroupId) ? assignedGroupId : null;
+    const isWorkingCandidate = workingByKey.has(key);
+    const isActiveCandidate = activeByKey.has(key);
+    const isOrchCandidate = !isSettledCandidate
+      && !isSnoozedCandidate
+      && !isArchivedThread(thread)
+      && resolveIsOrchestrator(thread, key);
+
+    const qualifying = getQualifyingSidebarSections({
+      isSettled: isSettledCandidate,
+      isSnoozed: isSnoozedCandidate,
+      isPending: isPendingCandidate,
+      customGroupId: validCustomGroupId,
+      isOrchestrator: isOrchCandidate,
+      isWorking: isWorkingCandidate,
+      isActive: isActiveCandidate,
+    });
+    const winner = resolveThreadSectionByOrder(qualifying, effectiveOrder);
+    const poolSection = candidatePoolSectionByKey.get(key) ?? "active";
+
+    if (winner === "settled") {
+      if (settledByKey.has(key)) placedSettledList.push(settledByKey.get(key));
+      continue;
+    }
+    if (winner === "snoozed") {
+      if (snoozedByKey.has(key)) placedSnoozedList.push(snoozedByKey.get(key));
+      continue;
+    }
+    if (winner === "pending") {
+      placedPendingKeys.add(key);
+      continue;
+    }
+    const winnerCustomId = parseCustomGroupId(winner);
+    if (winnerCustomId && customGroupThreads.has(winnerCustomId)) {
+      customGroupThreads.get(winnerCustomId).push({ key, thread, section: poolSection });
+      customAssignedKeys.add(key);
+      continue;
+    }
+    if (winner === "orchestrators") {
+      shelfOrchestratorCandidates.push({ key, thread, section: poolSection });
+      continue;
+    }
+    if (winner === "working") {
+      placedWorkingList.push({ key, thread, section: "working" });
+      continue;
+    }
+    if (winner === "everything") {
+      placedActivePool.push({ key, thread, section: "active" });
+    }
+  }
+
   for (const [groupId, entries] of customGroupThreads.entries()) {
     const defaultSorted = sortThreadsOrchestratorFirst(entries);
     customGroupThreads.set(
@@ -1671,22 +1850,14 @@ export function partitionSidebarThreads({
   }
 
   const remainingSnoozed = applyPinnedAndManualThreadOrder(
-    snoozedList.filter((thread) => {
-      if (!thread) return false;
-      const key = getKey(thread);
-      return key !== inboxKey && !pendingSet.has(key) && !customAssignedKeys.has(key);
-    }),
+    placedSnoozedList,
     "snoozed",
     pinnedThreads,
     threadOrder,
     getKey,
   );
   const remainingSettled = applyPinnedAndManualThreadOrder(
-    settledList.filter((thread) => {
-      if (!thread) return false;
-      const key = getKey(thread);
-      return key !== inboxKey && !pendingSet.has(key) && !customAssignedKeys.has(key);
-    }),
+    placedSettledList,
     "settled",
     pinnedThreads,
     threadOrder,
@@ -1697,22 +1868,12 @@ export function partitionSidebarThreads({
   // Legacy default Pinned section is removed; always empty.
   const pinnedOut = [];
 
-  // Collect remaining ungrouped active/working threads.
-  const ungrouped = [];
-  const seenPool = new Set();
-  for (const [section, list] of [["active", activePool], ["working", working]]) {
-    if (!Array.isArray(list)) continue;
-    for (const thread of list) {
-      if (!thread) continue;
-      const key = getKey(thread);
-      if (key === inboxKey || pendingSet.has(key) || customAssignedKeys.has(key) || seenPool.has(key)) continue;
-      seenPool.add(key);
-      ungrouped.push({ key, thread, section });
-    }
-  }
+  // Remaining ungrouped active/working threads (for orchestrator child nesting and fallback sections).
+  const ungrouped = [...shelfOrchestratorCandidates, ...placedActivePool, ...placedWorkingList];
 
-  // Tier 4: Orchestrator-grouped thread hierarchy across ALL sections.
-  // Shelf orchestrators come from ungrouped; elevated orchestrators live in Custom Groups or Pending.
+  // Orchestrator-grouped thread hierarchy across ALL sections.
+  // Shelf orchestrators live in the Orchestrators shelf; elevated orchestrators live in
+  // Custom Groups, Pending, or Working (when Working is placed above Orchestrators).
   const orchestratorEntries = [];
   const orchestratorKeySet = new Set();
   const allOrchEntries = [];
@@ -1734,7 +1895,7 @@ export function partitionSidebarThreads({
     }
   }
 
-  for (const entry of ungrouped) {
+  for (const entry of shelfOrchestratorCandidates) {
     registerOrchestrator(entry, true);
   }
   for (const [groupId, entries] of customGroupThreads.entries()) {
@@ -1742,16 +1903,15 @@ export function partitionSidebarThreads({
       registerOrchestrator({ ...entry, section: customSectionId(groupId) }, false);
     }
   }
-  // Pending orchestrators (from activePool, working, or allThreads).
-  if (pendingSet.size > 0) {
-    for (const list of [activePool, working, allList]) {
-      if (!Array.isArray(list)) continue;
-      for (const thread of list) {
-        if (!thread) continue;
-        const key = getKey(thread);
-        if (!pendingSet.has(key)) continue;
-        registerOrchestrator({ key, thread, section: "pending" }, false);
-      }
+  for (const entry of placedWorkingList) {
+    registerOrchestrator({ ...entry, section: "working" }, false);
+  }
+  // Pending orchestrators (only those actually placed in the Pending section).
+  if (placedPendingKeys.size > 0) {
+    for (const key of placedPendingKeys) {
+      const thread = candidateByKey.get(key) ?? allListByKey.get(key);
+      if (!thread) continue;
+      registerOrchestrator({ key, thread, section: "pending" }, false);
     }
   }
 
@@ -1885,7 +2045,7 @@ export function partitionSidebarThreads({
     seenAllKeys.add(key);
     if (
       key === inboxKey ||
-      pendingSet.has(key) ||
+      placedPendingKeys.has(key) ||
       customAssignedKeys.has(key) ||
       settledKeys.has(key) ||
       allOrchKeySet.has(key) ||
@@ -1993,7 +2153,7 @@ export function partitionSidebarThreads({
 
   const claimedKeys = new Set([
     ...(inboxKey ? [inboxKey] : []),
-    ...pendingSet,
+    ...placedPendingKeys,
     ...customAssignedKeys,
     ...orchestratorKeySet,
     ...nestedChildKeys,
@@ -2001,7 +2161,9 @@ export function partitionSidebarThreads({
 
   const remainingActive = applyPinnedAndManualThreadOrder(
     sortThreadsOrchestratorFirst(
-      activePool.filter((thread) => !claimedKeys.has(getKey(thread))),
+      placedActivePool
+        .filter((entry) => !claimedKeys.has(entry.key))
+        .map((entry) => entry.thread),
     ),
     "everything",
     pinnedThreads,
@@ -2010,11 +2172,9 @@ export function partitionSidebarThreads({
   );
   const remainingWorking = applyPinnedAndManualThreadOrder(
     sortThreadsOrchestratorFirst(
-      working.filter((thread) => {
-        if (!thread) return false;
-        const key = getKey(thread);
-        return !claimedKeys.has(key) && !resolveIsOrchestrator(thread, key);
-      }),
+      placedWorkingList
+        .filter((entry) => !claimedKeys.has(entry.key))
+        .map((entry) => entry.thread),
     ),
     "working",
     pinnedThreads,
@@ -2025,6 +2185,7 @@ export function partitionSidebarThreads({
   const freshResult = {
     inboxThread,
     inboxKey,
+    pendingKeys: placedPendingKeys,
     pinned: pinnedOut,
     customGroupThreads,
     orchestratorGroups,
@@ -2044,7 +2205,7 @@ export function partitionSidebarThreads({
       hoverDeferredDirty = true;
     }
     const liveByKey = new Map();
-    for (const list of [allList, settledList, snoozedList, working, activePool]) {
+    for (const list of [allList, settledList, snoozedList, workingList, activePool]) {
       if (!Array.isArray(list)) continue;
       for (const thread of list) {
         if (!thread) continue;
@@ -2055,7 +2216,7 @@ export function partitionSidebarThreads({
       frozenPartitionSnapshot,
       freshResult,
       liveByKey,
-      pendingSet,
+      placedPendingKeys,
       orchestratorExpanded,
       subagentsExpanded,
       routeKey,
@@ -2069,7 +2230,7 @@ export function partitionSidebarThreads({
 
   // Refresh thread -> section index for right-click context menu lookup.
   lastThreadSectionByKey.clear();
-  for (const key of pendingSet) {
+  for (const key of outputResult.pendingKeys ?? placedPendingKeys) {
     if (key !== outputResult.inboxKey) lastThreadSectionByKey.set(key, "pending");
   }
   for (const [groupId, entries] of outputResult.customGroupThreads.entries()) {
