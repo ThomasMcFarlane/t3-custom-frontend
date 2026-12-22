@@ -1,5 +1,131 @@
+export const WIDGET_PROTOCOL = "t3.widget.v1";
 export const MAX_COMPOSER_TEXT_LENGTH = 65536;
 export const ALLOWED_COMPOSER_MODES = Object.freeze(["replace", "append"]);
+
+const T3_THREAD_HREF_PATTERN = /^t3-thread:\/\/v2\/([^/?#]+)\/([^/?#]+)$/;
+const UNSAFE_SEGMENT_PATTERN = /[/\\\u0000-\u001f\u007f]/;
+
+export function normaliseRequestId(value) {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function validateThreadSegment(raw, { forbidColon = false } = {}) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "." || trimmed === "..") return null;
+  if (UNSAFE_SEGMENT_PATTERN.test(trimmed)) return null;
+  if (forbidColon && trimmed.includes(":")) return null;
+  return trimmed;
+}
+
+export function parseT3ThreadHref(href) {
+  if (typeof href !== "string") {
+    return { ok: false, error: "invalid t3-thread://v2/ href" };
+  }
+  const trimmed = href.trim();
+  const match = T3_THREAD_HREF_PATTERN.exec(trimmed);
+  if (!match) {
+    return { ok: false, error: "invalid t3-thread://v2/ href" };
+  }
+  let rawEnv;
+  let rawThread;
+  try {
+    rawEnv = decodeURIComponent(match[1]);
+    rawThread = decodeURIComponent(match[2]);
+  } catch {
+    return { ok: false, error: "invalid t3-thread://v2/ href encoding" };
+  }
+  const environmentId = validateThreadSegment(rawEnv, { forbidColon: true });
+  const threadId = validateThreadSegment(rawThread);
+  if (!environmentId || !threadId) {
+    return { ok: false, error: "invalid t3-thread://v2/ href segments" };
+  }
+  return { ok: true, environmentId, threadId };
+}
+
+export function parseOpenThreadTarget(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return { ok: false, error: "open_thread payload must be an object" };
+  }
+  const hasEnv = typeof data.environmentId === "string" && data.environmentId.trim().length > 0;
+  const hasThread = typeof data.threadId === "string" && data.threadId.trim().length > 0;
+  if (hasEnv && hasThread) {
+    const environmentId = validateThreadSegment(data.environmentId, { forbidColon: true });
+    const threadId = validateThreadSegment(data.threadId);
+    if (!environmentId || !threadId) {
+      return { ok: false, error: "invalid environmentId or threadId" };
+    }
+    return { ok: true, environmentId, threadId };
+  }
+  if (typeof data.href === "string" && data.href.trim().length > 0) {
+    return parseT3ThreadHref(data.href);
+  }
+  return {
+    ok: false,
+    error: "open_thread requires a valid t3-thread://v2/<environmentId>/<threadId> href or environmentId and threadId",
+  };
+}
+
+let registeredOpenThreadHandler = null;
+
+export function setHostOpenThreadHandler(handler) {
+  const next = typeof handler === "function" ? handler : null;
+  registeredOpenThreadHandler = next;
+  return () => {
+    if (registeredOpenThreadHandler === next) {
+      registeredOpenThreadHandler = null;
+    }
+  };
+}
+
+export function getHostOpenThreadHandler() {
+  return registeredOpenThreadHandler;
+}
+
+export function buildOpenThreadResultMessage({ requestId = null, ok, error = null } = {}) {
+  const payload = {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:open_thread_result",
+    requestId: normaliseRequestId(requestId),
+    ok: Boolean(ok),
+  };
+  if (!payload.ok) {
+    payload.error = typeof error === "string" && error.trim() ? error.trim() : "open_thread failed";
+  }
+  return payload;
+}
+
+export function executeOpenThreadRequest(data, openThread = getHostOpenThreadHandler()) {
+  const requestId = normaliseRequestId(data?.requestId);
+  const parsed = parseOpenThreadTarget(data);
+  if (!parsed.ok) {
+    return buildOpenThreadResultMessage({ requestId, ok: false, error: parsed.error });
+  }
+  if (typeof openThread !== "function") {
+    return buildOpenThreadResultMessage({
+      requestId,
+      ok: false,
+      error: "open_thread handler is not available",
+    });
+  }
+  try {
+    const result = openThread({
+      environmentId: parsed.environmentId,
+      threadId: parsed.threadId,
+    });
+    if (result && typeof result === "object" && result.ok === false) {
+      return buildOpenThreadResultMessage({
+        requestId,
+        ok: false,
+        error: result.error ?? "open_thread failed",
+      });
+    }
+    return buildOpenThreadResultMessage({ requestId, ok: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error ?? "open_thread failed");
+    return buildOpenThreadResultMessage({ requestId, ok: false, error: message });
+  }
+}
 
 const COMPOSER_SELECTORS = Object.freeze([
   "textarea:not([disabled]):not([readonly])",

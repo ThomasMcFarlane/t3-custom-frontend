@@ -1,5 +1,5 @@
 import { installMomentoBridge } from "./momento-bridge.mjs";
-import { installComposerBridge } from "./t3-composer-bridge.mjs";
+import { installComposerBridge, setHostOpenThreadHandler } from "./t3-composer-bridge.mjs";
 
 const storageKey = "t3code:hosted-chat-splits:v1";
 const maxSavedTreeDepth = 256;
@@ -621,15 +621,39 @@ export function createSplitWorkspace({
     const activeThreadKeyRef = useRef(null);
     const activeContextKey = routeKey ? (layout.active ?? routeKey) : null;
     activeThreadKeyRef.current = activeContextKey;
-    useEffect(() => installComposerBridge(), []);
-    useEffect(
-      () =>
-        installMomentoBridge(undefined, {
-          getThreadId: () => parseThreadKey(activeThreadKeyRef.current)?.threadId ?? null,
-          handleTopLevelComposer: false,
-        }),
-      [],
-    );
+
+    const openThreadRef = useRef(null);
+    openThreadRef.current = ({ environmentId, threadId }) => {
+      const key = threadKey({ environmentId, threadId });
+      setLayout((current) => {
+        const next = applyRoute(current, key);
+        return next.tree ? { ...next, tree: selectChat(next.tree, key) } : next;
+      });
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId, threadId },
+      });
+      return { ok: true };
+    };
+
+    useEffect(() => {
+      const openThread = (target) => openThreadRef.current?.(target) ?? {
+        ok: false,
+        error: "open_thread handler is not available",
+      };
+      const disposeOpenThread = setHostOpenThreadHandler(openThread);
+      const disposeComposer = installComposerBridge();
+      const disposeMomento = installMomentoBridge(undefined, {
+        getThreadId: () => parseThreadKey(activeThreadKeyRef.current)?.threadId ?? null,
+        handleTopLevelComposer: false,
+        openThread,
+      });
+      return () => {
+        disposeOpenThread();
+        disposeComposer();
+        disposeMomento();
+      };
+    }, []);
 
     if (!layout.tree) return fallback;
 

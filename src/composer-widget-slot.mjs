@@ -1,9 +1,11 @@
 import {
+  WIDGET_PROTOCOL,
+  executeOpenThreadRequest,
   findIframeElement,
   isTrustedComposerFrame,
 } from "./t3-composer-bridge.mjs";
 
-export const WIDGET_PROTOCOL = "t3.widget.v1";
+export { WIDGET_PROTOCOL };
 export const PINNED_WIDGET_STORAGE_PREFIX = "t3code:composer-widgets:v1:";
 export const MIN_WIDGET_HEIGHT = 28;
 export const DEFAULT_EMBED_HEIGHT = 40;
@@ -661,6 +663,45 @@ export function getPinnedWidgetStore() {
   return sharedPinnedStore;
 }
 
+export function handleEmbedWidgetMessage(event, {
+  iframeWindow,
+  widgetOrigin,
+  onReady = null,
+  onState = null,
+  openThread = undefined,
+} = {}) {
+  if (!iframeWindow || event?.source !== iframeWindow) return false;
+  if (event.origin !== widgetOrigin) return false;
+  const data = event.data;
+  if (!data || typeof data !== "object" || data.protocol !== WIDGET_PROTOCOL) return false;
+
+  if (data.type === "t3:widget_ready") {
+    onReady?.();
+    return true;
+  }
+
+  if (data.type === "t3:widget_state") {
+    onState?.(data);
+    return true;
+  }
+
+  if (data.type === "t3:open_thread") {
+    const response = openThread === undefined
+      ? executeOpenThreadRequest(data)
+      : executeOpenThreadRequest(data, openThread);
+    if (!iframeWindow.closed && typeof iframeWindow.postMessage === "function") {
+      try {
+        iframeWindow.postMessage(response, widgetOrigin);
+      } catch {
+        // Ignore postMessage errors during iframe teardown.
+      }
+    }
+    return true;
+  }
+
+  return false;
+}
+
 function EmbedWidgetFrame({
   React,
   jsx,
@@ -668,6 +709,7 @@ function EmbedWidgetFrame({
   context,
   onVisibilityChange,
   onUnpin,
+  openThread,
 }) {
   const { useCallback, useEffect, useRef, useState } = React;
   const iframeRef = useRef(null);
@@ -728,22 +770,18 @@ function EmbedWidgetFrame({
     return () => onVisibilityChange(widget.widgetId, false);
   }, [widget.widgetId, state.visible, onVisibilityChange]);
 
+  const openThreadRef = useRef(openThread);
+  openThreadRef.current = openThread;
+
   useEffect(() => {
     const onMessage = (event) => {
-      const target = iframeRef.current?.contentWindow;
-      if (!target || event.source !== target) return;
-      if (event.origin !== widget.origin) return;
-      const data = event.data;
-      if (!data || typeof data !== "object" || data.protocol !== WIDGET_PROTOCOL) return;
-
-      if (data.type === "t3:widget_ready") {
-        postContext();
-        return;
-      }
-
-      if (data.type === "t3:widget_state") {
-        setState((prev) => parseWidgetStateMessage(data, prev) ?? prev);
-      }
+      handleEmbedWidgetMessage(event, {
+        iframeWindow: iframeRef.current?.contentWindow ?? null,
+        widgetOrigin: widget.origin,
+        onReady: postContext,
+        onState: (data) => setState((prev) => parseWidgetStateMessage(data, prev) ?? prev),
+        openThread: openThreadRef.current,
+      });
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -841,6 +879,7 @@ export function ComposerWidgetSlot({
   threadTitle = null,
   themeStore = getThemeStore(),
   pinnedStore = getPinnedWidgetStore(),
+  openThread = undefined,
 }) {
   const { useCallback, useState, useSyncExternalStore } = React;
 
@@ -895,6 +934,7 @@ export function ComposerWidgetSlot({
             context,
             onVisibilityChange: handleVisibilityChange,
             onUnpin: () => pinnedStore.unpin(chatKey, widget.widgetId),
+            openThread,
           }, `embed:${widget.widgetId}`)
         : jsx(PinnedWidgetCard, {
             jsx,

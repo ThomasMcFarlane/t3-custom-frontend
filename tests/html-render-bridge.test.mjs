@@ -864,3 +864,131 @@ test("createWidgetStateStore exchanges Tailscale token lazily and retries once o
   assert.equal(getCount, 2);
   assert.equal(calls.at(-1).headers.Authorization, "Bearer motw_auto_2");
 });
+
+test("momento bridge routes t3:open_thread from trusted html_render frames with optional protocol and posts ack", () => {
+  const pane = makeFakePane({ chatKey: "hq0:thread-1", active: true });
+  const { frame: sandboxFrame, contentWindow: sandboxWin, posted: sandboxPosted } = makeIframe({
+    sandbox: "allow-scripts",
+    pane,
+  });
+  const { frame: openUiFrame, contentWindow: openUiWin, posted: openUiPosted } = makeIframe({
+    sandbox: "",
+    attrs: { "data-t3-openui-frame": "true" },
+    pane,
+  });
+  const { frame: untrustedFrame, contentWindow: untrustedWin, posted: untrustedPosted } = makeIframe({
+    sandbox: "allow-scripts allow-same-origin",
+    pane,
+  });
+  const doc = makeFakeDocument({
+    panes: [pane],
+    frames: [sandboxFrame, openUiFrame, untrustedFrame],
+  });
+  const win = makeFakeWindow("/hq0/thread-1", "https://t3.example.com");
+
+  const opened = [];
+  const bridge = createMomentoBridge({
+    store: {
+      getWidgetState: async () => ({ found: false, item: null }),
+      setWidgetState: async () => ({}),
+      deleteWidgetState: async () => ({}),
+    },
+    windowImpl: win,
+    documentImpl: doc,
+    openThread: (target) => {
+      opened.push(target);
+      return { ok: true };
+    },
+  });
+
+  // Untrusted frame is ignored.
+  bridge.onMessage({
+    origin: "https://t3.example.com",
+    source: untrustedWin,
+    data: {
+      protocol: "t3.widget.v1",
+      type: "t3:open_thread",
+      href: "t3-thread://v2/hq0/thread-2",
+      requestId: "u-1",
+    },
+  });
+  assert.equal(opened.length, 0);
+  assert.equal(untrustedPosted.length, 0);
+
+  // Untrusted cross-origin is ignored.
+  bridge.onMessage({
+    origin: "https://evil.example.com",
+    source: openUiWin,
+    data: {
+      protocol: "t3.widget.v1",
+      type: "t3:open_thread",
+      href: "t3-thread://v2/hq0/thread-2",
+      requestId: "u-2",
+    },
+  });
+  assert.equal(opened.length, 0);
+  assert.equal(openUiPosted.length, 0);
+
+  // Sandboxed html_render frame without protocol field succeeds via href.
+  bridge.onMessage({
+    origin: "null",
+    source: sandboxWin,
+    data: {
+      type: "t3:open_thread",
+      href: "t3-thread://v2/hq0/mcp%3Alaunch%3Aabc123",
+      requestId: "hr-1",
+    },
+  });
+  assert.deepEqual(opened, [{ environmentId: "hq0", threadId: "mcp:launch:abc123" }]);
+  assert.deepEqual(sandboxPosted.at(-1), {
+    targetOrigin: "*",
+    message: {
+      protocol: "t3.widget.v1",
+      type: "t3:open_thread_result",
+      requestId: "hr-1",
+      ok: true,
+    },
+  });
+
+  // Same-origin marked openui frame with t3.widget.v1 protocol and explicit IDs succeeds.
+  bridge.onMessage({
+    origin: "https://t3.example.com",
+    source: openUiWin,
+    data: {
+      protocol: "t3.widget.v1",
+      type: "t3:open_thread",
+      environmentId: "eu2",
+      threadId: "mcp:launch:xyz789",
+      requestId: "hr-2",
+    },
+  });
+  assert.deepEqual(opened.at(-1), { environmentId: "eu2", threadId: "mcp:launch:xyz789" });
+  assert.deepEqual(openUiPosted.at(-1), {
+    targetOrigin: "https://t3.example.com",
+    message: {
+      protocol: "t3.widget.v1",
+      type: "t3:open_thread_result",
+      requestId: "hr-2",
+      ok: true,
+    },
+  });
+
+  // Unsafe href from trusted html_render frame returns ok: false ack and does not navigate.
+  bridge.onMessage({
+    origin: "null",
+    source: sandboxWin,
+    data: {
+      protocol: "t3.widget.v1",
+      type: "t3:open_thread",
+      href: "https://evil.example.com/phish",
+      requestId: "hr-3",
+    },
+  });
+  assert.equal(opened.length, 2);
+  assert.equal(sandboxPosted.at(-1).targetOrigin, "*");
+  assert.equal(sandboxPosted.at(-1).message.protocol, "t3.widget.v1");
+  assert.equal(sandboxPosted.at(-1).message.type, "t3:open_thread_result");
+  assert.equal(sandboxPosted.at(-1).message.requestId, "hr-3");
+  assert.equal(sandboxPosted.at(-1).message.ok, false);
+  assert.equal(typeof sandboxPosted.at(-1).message.error, "string");
+});
