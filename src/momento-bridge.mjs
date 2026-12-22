@@ -701,15 +701,10 @@ export function createMomentoBridge({
   function stop() {
     if (!started) return;
     started = false;
+    flushPendingWidgetStates();
     windowImpl?.removeEventListener?.("message", onMessage);
     windowImpl?.removeEventListener?.("pagehide", flushPendingWidgetStates);
     windowImpl?.removeEventListener?.("beforeunload", flushPendingWidgetStates);
-    for (const entry of pendingWidgetSaves.values()) {
-      if (entry.timer !== null) {
-        clearScheduledTimeout?.(entry.timer);
-      }
-    }
-    pendingWidgetSaves.clear();
     unsubStore?.();
     unsubEvents?.();
     unsubStore = null;

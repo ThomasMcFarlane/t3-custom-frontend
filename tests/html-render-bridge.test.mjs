@@ -166,12 +166,20 @@ function makeFakeContentEditable({ initialText = "", form = null } = {}) {
   return el;
 }
 
-function makeFakePane({ chatKey, active = false, composer = null, submitButton = null, frames = [] } = {}) {
+function makeFakePane({
+  chatKey,
+  active = false,
+  hidden = false,
+  composer = null,
+  submitButton = null,
+  frames = [],
+} = {}) {
   return {
     dataset: { t3SplitChat: chatKey },
     getAttribute(name) {
       if (name === "data-t3-split-chat") return chatKey;
       if (name === "data-split-active") return active ? "true" : null;
+      if (name === "data-split-hidden") return hidden ? "true" : null;
       return null;
     },
     querySelectorAll(selector) {
@@ -562,7 +570,32 @@ test("momento bridge debounces widget_state_set, flushes on pagehide, hydrates o
   await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(posted.at(-1).message.result, { deleted: true });
 
+  // Pending debounced save flushes on stop() instead of being dropped.
+  bridge.onMessage({
+    origin: "null",
+    source: contentWindow,
+    data: {
+      protocol: BRIDGE_PROTOCOL,
+      type: "action",
+      requestId: "save-on-stop",
+      action: "widget_state_set",
+      payload: { state: { ticks: [1, 2, 3, 4] } },
+    },
+  });
+  const putsBeforeStop = requests.filter((r) => r.method === "PUT").length;
+  const pendingTimerBeforeStop = scheduled.at(-1);
+  assert.equal(pendingTimerBeforeStop.cleared, false);
+
   bridge.stop();
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(pendingTimerBeforeStop.cleared, true);
+  const putsAfterStop = requests.filter((r) => r.method === "PUT");
+  assert.equal(putsAfterStop.length, putsBeforeStop + 1);
+  assert.equal(putsAfterStop.at(-1).keepalive, true);
+  assert.deepEqual(putsAfterStop.at(-1).body.state, { ticks: [1, 2, 3, 4] });
+  assert.equal(posted.at(-1).message.requestId, "save-on-stop");
+  assert.equal(posted.at(-1).message.ok, true);
   assert.equal(win.listenerCount("pagehide"), 0);
   assert.equal(win.listenerCount("beforeunload"), 0);
 });
@@ -622,6 +655,79 @@ test("composer bridge supports textarea, contenteditable, replace/append, submit
   const composerEmpty = createComposerBridge({ documentImpl: emptyDoc, windowImpl: makeFakeWindow() });
   assert.deepEqual(composerEmpty.draft({ source: cwA, text: "Hi" }), { ok: false, error: "composer_not_found" });
   assert.deepEqual(composerEmpty.send({ source: cwA, text: "Hi" }), { ok: false, error: "composer_not_found" });
+});
+
+test("composer bridge isolates split panes and never falls through from hidden or disabled owning panes", () => {
+  let activeClicks = 0;
+  const activeSubmit = {
+    disabled: false,
+    getAttribute: () => null,
+    click() {
+      activeClicks += 1;
+    },
+  };
+  const activeTextarea = makeFakeTextarea();
+  const fallbackTextarea = makeFakeTextarea();
+  const hiddenPaneTextarea = makeFakeTextarea();
+
+  const hiddenOwningPane = makeFakePane({
+    chatKey: "env:hidden",
+    active: false,
+    hidden: true,
+    composer: hiddenPaneTextarea,
+  });
+  const disabledOwningPane = makeFakePane({
+    chatKey: "env:disabled",
+    active: false,
+    composer: null,
+  });
+  const activePane = makeFakePane({
+    chatKey: "env:active",
+    active: true,
+    composer: activeTextarea,
+    submitButton: activeSubmit,
+  });
+
+  const { frame: hiddenFrame, contentWindow: hiddenCw } = makeIframe({ pane: hiddenOwningPane });
+  const { frame: disabledFrame, contentWindow: disabledCw } = makeIframe({ pane: disabledOwningPane });
+  const { frame: activeFrame, contentWindow: activeCw } = makeIframe({ pane: activePane });
+
+  const doc = makeFakeDocument({
+    panes: [hiddenOwningPane, disabledOwningPane, activePane],
+    frames: [hiddenFrame, disabledFrame, activeFrame],
+    activeKey: "env:active",
+    fallbackComposer: fallbackTextarea,
+  });
+  const composer = createComposerBridge({ documentImpl: doc, windowImpl: makeFakeWindow() });
+
+  // Hidden owning pane must not fall through to activePane or document fallback.
+  assert.deepEqual(composer.draft({ source: hiddenCw, text: "Leak attempt 1" }), {
+    ok: false,
+    error: "composer_not_found",
+  });
+  assert.deepEqual(composer.send({ source: hiddenCw, text: "Leak attempt 2", requestId: "leak-1" }), {
+    ok: false,
+    error: "composer_not_found",
+  });
+
+  // Visible owning pane with no eligible composer must not fall through either.
+  assert.deepEqual(composer.draft({ source: disabledCw, text: "Leak attempt 3" }), {
+    ok: false,
+    error: "composer_not_found",
+  });
+  assert.deepEqual(composer.send({ source: disabledCw, text: "Leak attempt 4", requestId: "leak-2" }), {
+    ok: false,
+    error: "composer_not_found",
+  });
+
+  assert.equal(hiddenPaneTextarea.value, "");
+  assert.equal(activeTextarea.value, "");
+  assert.equal(fallbackTextarea.value, "");
+  assert.equal(activeClicks, 0);
+
+  // Active pane's own iframe still injects into activePane's composer.
+  assert.deepEqual(composer.draft({ source: activeCw, text: "Scoped draft" }), { ok: true, action: "draft" });
+  assert.equal(activeTextarea.value, "Scoped draft");
 });
 
 test("momento bridge routes top-level and protocol composer messages and rejects untrusted origins/sources", () => {

@@ -100,18 +100,23 @@ function queryComposerInRoot(root) {
 }
 
 export function findComposer(source, documentImpl = globalThis.document ?? null) {
+  const frame = findIframeElement(source, documentImpl);
+  const directPane = frame?.closest?.("[data-t3-split-chat]") ?? null;
+  if (directPane) {
+    if (isHiddenOrInert(directPane)) return null;
+    const inDirectPane = queryComposerInRoot(directPane);
+    return inDirectPane ? { composer: inDirectPane, pane: directPane } : null;
+  }
+
   const owningPane = findOwningPane(source, documentImpl);
   if (owningPane) {
+    if (isHiddenOrInert(owningPane)) return null;
     const inPane = queryComposerInRoot(owningPane);
-    if (inPane) return { composer: inPane, pane: owningPane };
+    return inPane ? { composer: inPane, pane: owningPane } : null;
   }
-  const activePane = documentImpl?.querySelector?.("[data-t3-split-chat][data-split-active]") ?? null;
-  if (activePane && activePane !== owningPane) {
-    const inActive = queryComposerInRoot(activePane);
-    if (inActive) return { composer: inActive, pane: activePane };
-  }
+
   const inDoc = queryComposerInRoot(documentImpl);
-  if (inDoc) return { composer: inDoc, pane: owningPane ?? activePane ?? documentImpl };
+  if (inDoc) return { composer: inDoc, pane: documentImpl };
   return null;
 }
 
