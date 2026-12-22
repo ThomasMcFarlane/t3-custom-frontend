@@ -526,7 +526,11 @@ function normaliseKnownProjectKeys(knownProjects) {
  * metadata and Momento's known project list. Returns `null` for Inbox / projectless
  * threads or when no tracked Momento project matches.
  */
-export function resolveActiveMomentoProject(context, knownProjects = []) {
+export function resolveActiveMomentoProject(
+  context,
+  knownProjects = [],
+  { knownProjectsLoaded = false } = {},
+) {
   if (!context || typeof context !== "object") return null;
 
   const knownKeys = normaliseKnownProjectKeys(knownProjects);
@@ -569,7 +573,7 @@ export function resolveActiveMomentoProject(context, knownProjects = []) {
     if (knownKeys.length > 0) {
       const matched = byExactLower.get(candidate.toLowerCase());
       if (matched) return matched;
-    } else {
+    } else if (!knownProjectsLoaded) {
       return candidate;
     }
   }
@@ -592,7 +596,7 @@ export function resolveActiveMomentoProject(context, knownProjects = []) {
   pushName(pathBasename(context.cwd));
 
   if (typeof context.breadcrumbText === "string" && context.breadcrumbText.trim()) {
-    for (const part of context.breadcrumbText.split(/[›>\/|·•\n]+/)) {
+    for (const part of context.breadcrumbText.split(/(?:\s+\/\s+|[›>|·•\n])+/)) {
       const trimmed = part.trim();
       if (!trimmed) continue;
       const directInBreadcrumb = parseProjectKey(trimmed);
@@ -1668,8 +1672,7 @@ export function createMomentoStore({
         }
         autoToken = "";
         autoTokenExpiresAt = null;
-        clearTimers();
-        clearTokenRefreshTimer();
+        clearAllTimers();
         abortStream();
         abortSnapshot();
         reconnectAttempt = 0;
@@ -1717,7 +1720,9 @@ export function createMomentoStore({
   }
 
   function applyEffectiveProject({ reconnectIfChanged = true } = {}) {
-    const detected = resolveActiveMomentoProject(activeContext, knownProjects);
+    const detected = resolveActiveMomentoProject(activeContext, knownProjects, {
+      knownProjectsLoaded,
+    });
     const effective = projectMode === "manual" ? manualProject : detected;
     const projectChanged = effective !== state.project;
     const detectedChanged = detected !== state.detectedProject;
@@ -1748,7 +1753,7 @@ export function createMomentoStore({
     }
   }
 
-  function updateKnownProjects(keys) {
+  function updateKnownProjects(keys, { reconnectIfChanged = true } = {}) {
     const normalised = normaliseKnownProjectKeys(keys);
     knownProjects = normalised;
     knownProjectsLoaded = true;
@@ -1758,10 +1763,10 @@ export function createMomentoStore({
     if (!sameList) {
       update({ knownProjects: normalised });
     }
-    applyEffectiveProject();
+    applyEffectiveProject({ reconnectIfChanged });
   }
 
-  async function fetchKnownProjects(retriedAuth = false) {
+  async function fetchKnownProjects({ retriedAuth = false, reconnectIfChanged = true } = {}) {
     const tok = currentToken();
     if (!state.baseUrl || !tok || typeof fetchImpl !== "function") return knownProjects;
     abortProjectsFetch();
@@ -1792,14 +1797,14 @@ export function createMomentoStore({
         iconUrl: typeof entry?.icon_url === "string" ? entry.icon_url : null,
         iconEtag: typeof entry?.icon_etag === "string" ? entry.icon_etag : null,
       }));
-      updateKnownProjects(items.map((item) => item.key));
+      updateKnownProjects(items.map((item) => item.key), { reconnectIfChanged });
       return knownProjects;
     } catch (error) {
       if (controller.signal.aborted) return knownProjects;
       if (error?.status === 401 && authMode === "auto" && !retriedAuth) {
         const refreshed = await refreshAutoToken();
         if (refreshed && !controller.signal.aborted) {
-          return fetchKnownProjects(true);
+          return fetchKnownProjects({ retriedAuth: true, reconnectIfChanged });
         }
       }
       return knownProjects;
@@ -1994,7 +1999,7 @@ export function createMomentoStore({
         return null;
       }
       if (error?.status === 401 || error?.status === 403) {
-        clearTimers();
+        clearAllTimers();
         abortStream();
         reconnectAttempt = 0;
         update({
@@ -2076,7 +2081,7 @@ export function createMomentoStore({
           return;
         }
         if (response.status === 401 || response.status === 403) {
-          clearTimers();
+          clearAllTimers();
           abortStream();
           abortSnapshot();
           reconnectAttempt = 0;
@@ -2146,7 +2151,7 @@ export function createMomentoStore({
         return;
       }
       if (error?.status === 401 || error?.status === 403) {
-        clearTimers();
+        clearAllTimers();
         abortStream();
         abortSnapshot();
         reconnectAttempt = 0;
@@ -2164,7 +2169,13 @@ export function createMomentoStore({
   }
 
   function handleVisibilityChange() {
-    if (!active || state.connectionState === "auth_error") return;
+    if (
+      !active ||
+      state.connectionState === "auth_error" ||
+      state.connectionState === "disconnected"
+    ) {
+      return;
+    }
     if (documentImpl?.visibilityState === "hidden") {
       clearTimers();
       abortStream();
@@ -2198,7 +2209,8 @@ export function createMomentoStore({
     update({ connectionState: "connecting", lastError: null });
     const ok = await refreshAutoToken();
     if (!ok || !active || authMode !== "auto") return;
-    void fetchKnownProjects();
+    await fetchKnownProjects({ reconnectIfChanged: false });
+    if (!active || authMode !== "auto" || !currentToken()) return;
     void openStream();
   }
 
@@ -2215,8 +2227,15 @@ export function createMomentoStore({
     }
     if (autoToken) {
       scheduleTokenRefresh(autoTokenExpiresAt);
-      if (!knownProjectsLoaded) void fetchKnownProjects();
-      void openStream();
+      if (!knownProjectsLoaded) {
+        void fetchKnownProjects({ reconnectIfChanged: false }).then(() => {
+          if (active && authMode === "auto" && currentToken()) {
+            void openStream();
+          }
+        });
+      } else {
+        void openStream();
+      }
       return;
     }
     void startAutoConnect();
@@ -2280,7 +2299,9 @@ export function createMomentoStore({
       manualProject = project ? parseProjectKey(project)?.key ?? null : null;
     }
 
-    const detected = resolveActiveMomentoProject(activeContext, knownProjects);
+    const detected = resolveActiveMomentoProject(activeContext, knownProjects, {
+      knownProjectsLoaded,
+    });
     const effectiveProject = projectMode === "manual" ? manualProject : detected;
     const configured = Boolean(cleanUrl && currentToken());
 

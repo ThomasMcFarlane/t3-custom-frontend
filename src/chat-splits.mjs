@@ -331,6 +331,15 @@ function PaneControls({ React, jsx, chatKey }) {
 }
 
 const breadcrumbTextByKey = new Map();
+let breadcrumbEventScheduled = false;
+
+function scheduleMicrotask(fn) {
+  if (typeof globalThis.queueMicrotask === "function") {
+    globalThis.queueMicrotask(fn);
+  } else {
+    Promise.resolve().then(fn);
+  }
+}
 
 function collectElementText(node, parts, depth = 0) {
   if (node == null || typeof node === "boolean" || depth > 8) return;
@@ -357,9 +366,14 @@ function recordBreadcrumbText(chatKey, element) {
   const text = parts.join(" / ");
   if (!text || breadcrumbTextByKey.get(chatKey) === text) return;
   breadcrumbTextByKey.set(chatKey, text);
-  if (typeof globalThis.window?.dispatchEvent === "function" && typeof Event === "function") {
-    globalThis.window.dispatchEvent(new Event("t3-breadcrumb-metadata"));
-  }
+  if (breadcrumbEventScheduled) return;
+  breadcrumbEventScheduled = true;
+  scheduleMicrotask(() => {
+    breadcrumbEventScheduled = false;
+    if (typeof globalThis.window?.dispatchEvent === "function" && typeof Event === "function") {
+      globalThis.window.dispatchEvent(new Event("t3-breadcrumb-metadata"));
+    }
+  });
 }
 
 function buildActiveThreadContext(chatKey) {

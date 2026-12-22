@@ -1965,3 +1965,241 @@ test("fetchTailscaleWidgetToken rejects empty token responses and passes credent
     /empty widget token/,
   );
 });
+
+test("resolveActiveMomentoProject preserves owner/repo in breadcrumbText and falls back to Inbox when knownProjectsLoaded is true with empty list", () => {
+  const known = ["ThomasMcFarlane/t3-custom-frontend", "DynacomSolutions/momento"];
+
+  // Breadcrumb with ` / ` separator preserves `<owner>/<repo>` tokens.
+  assert.equal(
+    resolveActiveMomentoProject(
+      { breadcrumbText: "ThomasMcFarlane/t3-custom-frontend / Fix review findings" },
+      known,
+    ),
+    "ThomasMcFarlane/t3-custom-frontend",
+  );
+  assert.equal(
+    resolveActiveMomentoProject(
+      { breadcrumbText: "Workspace › DynacomSolutions/momento › Issue mo-123" },
+      known,
+    ),
+    "DynacomSolutions/momento",
+  );
+
+  // Before knownProjectsLoaded is true, direct <owner>/<repo> candidate can be returned optimistically.
+  assert.equal(
+    resolveActiveMomentoProject(
+      { workspaceRoot: "/home/Storage/Projects/repositories/OtherOrg/untracked-repo" },
+      [],
+      { knownProjectsLoaded: false },
+    ),
+    "OtherOrg/untracked-repo",
+  );
+
+  // Once knownProjectsLoaded is true and Momento reports 0 projects, fall back to null (Inbox).
+  assert.equal(
+    resolveActiveMomentoProject(
+      { workspaceRoot: "/home/Storage/Projects/repositories/OtherOrg/untracked-repo" },
+      [],
+      { knownProjectsLoaded: true },
+    ),
+    null,
+  );
+});
+
+test("startAutoConnect awaits knownProjects before opening initial stream (no flicker and untracked empty-list fallback)", async () => {
+  // 1. Pre-set orchestrator context resolves directly to project on first SSE stream (no Inbox flicker).
+  const orderedCalls = [];
+  const streamUrls = [];
+  let resolveProjects;
+  const projectsGate = new Promise((resolve) => {
+    resolveProjects = resolve;
+  });
+
+  const store = createMomentoStore({
+    fetchImpl: async (url) => {
+      orderedCalls.push(url);
+      if (url.endsWith(TAILSCALE_WIDGET_TOKEN_ENDPOINT)) {
+        return makeJsonResponse(
+          { token: "motw_boot_1", expires_at: "2026-12-22T12:00:00Z" },
+          201,
+        );
+      }
+      if (url.endsWith("/api/v1/projects")) {
+        await projectsGate;
+        return makeJsonResponse({ items: [{ key: "DynacomSolutions/momento" }] });
+      }
+      if (url.includes("/api/v1/events/stream")) {
+        streamUrls.push(url);
+        return new Promise(() => {});
+      }
+      return makeJsonResponse({ projects: [] });
+    },
+    localStorageImpl: memoryStorage(),
+    sessionStorageImpl: memoryStorage(),
+  });
+
+  store.setActiveContext({ threadTitle: "Momento Orchestrator" });
+  store.start();
+  await new Promise((resolve) => setTimeout(resolve, 15));
+
+  // Stream must NOT have opened yet while /api/v1/projects is still in flight.
+  assert.equal(streamUrls.length, 0);
+
+  resolveProjects();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(streamUrls.length, 1);
+  assert.ok(
+    streamUrls[0].includes("project=DynacomSolutions%2Fmomento"),
+    `Expected direct project stream without Inbox flicker, got ${streamUrls[0]}`,
+  );
+  store.stop();
+
+  // 2. Untracked repo with empty GET /api/v1/projects falls back to Inbox stream (no project query param).
+  const untrackedStreams = [];
+  const untrackedStore = createMomentoStore({
+    fetchImpl: async (url) => {
+      if (url.endsWith(TAILSCALE_WIDGET_TOKEN_ENDPOINT)) {
+        return makeJsonResponse(
+          { token: "motw_boot_2", expires_at: "2026-12-22T12:00:00Z" },
+          201,
+        );
+      }
+      if (url.endsWith("/api/v1/projects")) {
+        return makeJsonResponse({ items: [] });
+      }
+      if (url.includes("/api/v1/events/stream")) {
+        untrackedStreams.push(url);
+        return new Promise(() => {});
+      }
+      return makeJsonResponse({ projects: [] });
+    },
+    localStorageImpl: memoryStorage(),
+    sessionStorageImpl: memoryStorage(),
+  });
+
+  untrackedStore.setActiveContext({
+    workspaceRoot: "/home/Storage/Projects/repositories/OtherOrg/untracked-repo",
+  });
+  untrackedStore.start();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(untrackedStreams.length, 1);
+  assert.equal(untrackedStreams[0], `${DEFAULT_MOMENTO_BASE_URL}/api/v1/events/stream`);
+  assert.equal(untrackedStore.getSnapshot().project, null);
+  untrackedStore.stop();
+});
+
+test("createMomentoStore clears tokenRefreshTimer on HTTP 403 and post-retry 401 auth_error transitions", async () => {
+  for (const failureStatus of [403, 401]) {
+    const scheduled = [];
+    let timerSeq = 1;
+    const scheduleTimeout = (fn, delay) => {
+      const id = timerSeq++;
+      scheduled.push({ id, fn, delay, cleared: false });
+      return id;
+    };
+    const clearScheduledTimeout = (id) => {
+      const entry = scheduled.find((t) => t.id === id);
+      if (entry) entry.cleared = true;
+    };
+
+    const nowMs = Date.parse("2026-12-22T11:00:00Z");
+    const store = createMomentoStore({
+      fetchImpl: async (url) => {
+        if (url.endsWith(TAILSCALE_WIDGET_TOKEN_ENDPOINT)) {
+          return makeJsonResponse(
+            { token: "motw_auth_err", expires_at: "2026-12-22T11:30:00Z" },
+            201,
+          );
+        }
+        if (url.endsWith("/api/v1/projects")) {
+          return makeJsonResponse({ items: [] });
+        }
+        if (url.includes("/api/v1/events/stream")) {
+          return makeStreamResponse([], failureStatus);
+        }
+        return makeJsonResponse({ projects: [] });
+      },
+      localStorageImpl: memoryStorage(),
+      sessionStorageImpl: memoryStorage(),
+      scheduleTimeout,
+      clearScheduledTimeout,
+      now: () => nowMs,
+    });
+
+    store.start();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    assert.equal(store.getSnapshot().connectionState, "auth_error");
+    assert.ok(scheduled.length > 0, `Expected token refresh timer scheduled before ${failureStatus}`);
+    assert.equal(
+      scheduled.every((t) => t.cleared),
+      true,
+      `Expected all timers (including tokenRefreshTimer) cleared on HTTP ${failureStatus} auth_error`,
+    );
+    store.stop();
+  }
+});
+
+test("handleVisibilityChange does not reconnect after explicit disconnect()", async () => {
+  let visibilityState = "visible";
+  const visibilityListeners = new Set();
+  const documentImpl = {
+    get visibilityState() {
+      return visibilityState;
+    },
+    addEventListener(type, fn) {
+      if (type === "visibilitychange") visibilityListeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === "visibilitychange") visibilityListeners.delete(fn);
+    },
+  };
+
+  let tokenCalls = 0;
+  let streamCalls = 0;
+  const store = createMomentoStore({
+    documentImpl,
+    fetchImpl: async (url) => {
+      if (url.endsWith(TAILSCALE_WIDGET_TOKEN_ENDPOINT)) {
+        tokenCalls += 1;
+        return makeJsonResponse(
+          { token: `motw_vis_${tokenCalls}`, expires_at: "2026-12-22T12:00:00Z" },
+          201,
+        );
+      }
+      if (url.endsWith("/api/v1/projects")) {
+        return makeJsonResponse({ items: [] });
+      }
+      if (url.includes("/api/v1/events/stream")) {
+        streamCalls += 1;
+        return new Promise(() => {});
+      }
+      return makeJsonResponse({ projects: [] });
+    },
+    localStorageImpl: memoryStorage(),
+    sessionStorageImpl: memoryStorage(),
+  });
+
+  store.start();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(tokenCalls, 1);
+  assert.equal(streamCalls, 1);
+
+  store.disconnect();
+  assert.equal(store.getSnapshot().connectionState, "disconnected");
+
+  // Simulate hiding and returning to the browser tab after explicit disconnect().
+  visibilityState = "hidden";
+  for (const fn of visibilityListeners) fn();
+  visibilityState = "visible";
+  for (const fn of visibilityListeners) fn();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(store.getSnapshot().connectionState, "disconnected");
+  assert.equal(tokenCalls, 1, "Tab switch must not re-run startAutoConnect after disconnect()");
+  assert.equal(streamCalls, 1, "Tab switch must not re-open stream after disconnect()");
+
+  store.stop();
+});

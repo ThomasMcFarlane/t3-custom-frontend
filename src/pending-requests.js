@@ -86,10 +86,25 @@ function publishThreadMetadata(key, next) {
   return true;
 }
 
-function notifyThreadMetadataChanged() {
-  if (typeof globalThis.window?.dispatchEvent === "function" && typeof Event === "function") {
-    globalThis.window.dispatchEvent(new Event("t3-thread-metadata"));
+let threadMetadataEventScheduled = false;
+
+function scheduleMicrotask(fn) {
+  if (typeof globalThis.queueMicrotask === "function") {
+    globalThis.queueMicrotask(fn);
+  } else {
+    Promise.resolve().then(fn);
   }
+}
+
+function notifyThreadMetadataChanged() {
+  if (threadMetadataEventScheduled) return;
+  threadMetadataEventScheduled = true;
+  scheduleMicrotask(() => {
+    threadMetadataEventScheduled = false;
+    if (typeof globalThis.window?.dispatchEvent === "function" && typeof Event === "function") {
+      globalThis.window.dispatchEvent(new Event("t3-thread-metadata"));
+    }
+  });
 }
 
 function runtimeKind(summary) {

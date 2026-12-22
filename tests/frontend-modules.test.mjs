@@ -7,9 +7,11 @@ import {
   placeChat,
   removeChat,
   selectChat,
+  splitBreadcrumb,
   transposeSplit,
 } from "../src/chat-splits.mjs";
 import {
+  createTrialPendingAtom,
   pendingThreadGroups,
   prioritizeTrialQuestion,
   trialQuestionKey,
@@ -539,4 +541,99 @@ test("partitionSidebarThreads resolves multi-hop lineage with custom getKey", ()
     result.active.map((t) => t.id),
     ["solo-1"],
   );
+});
+
+test("splitBreadcrumb and createTrialPendingAtom defer metadata dispatchEvent to microtasks and coalesce", async () => {
+  const prevWindow = globalThis.window;
+  const dispatched = [];
+  globalThis.window = {
+    dispatchEvent(event) {
+      dispatched.push(event.type);
+      return true;
+    },
+  };
+
+  try {
+    const fakeReact = {
+      isValidElement: (el) => Boolean(el && typeof el === "object" && "props" in el),
+      Children: {
+        toArray: (children) => (Array.isArray(children) ? children : children == null ? [] : [children]),
+      },
+      cloneElement: (el, _props, ...children) => ({ ...el, props: { ...el.props, children } }),
+    };
+    const fakeJsx = (type, props, key) => ({ type, props, key });
+
+    splitBreadcrumb(
+      fakeReact,
+      fakeJsx,
+      { props: { children: ["ThomasMcFarlane/t3-custom-frontend", "Thread A"] } },
+      "env1:thread-a",
+    );
+    splitBreadcrumb(
+      fakeReact,
+      fakeJsx,
+      { props: { children: ["DynacomSolutions/momento", "Thread B"] } },
+      "env1:thread-b",
+    );
+
+    // Must not dispatch synchronously during render.
+    assert.deepEqual(dispatched, []);
+    await Promise.resolve();
+    assert.deepEqual(dispatched, ["t3-breadcrumb-metadata"]);
+
+    dispatched.length = 0;
+
+    // createTrialPendingAtom atom getter must also defer t3-thread-metadata out of render.
+    const fakeAtom = (initialOrRead) =>
+      typeof initialOrRead === "function"
+        ? { read: initialOrRead }
+        : { value: initialOrRead };
+    const fakeRegistry = { set() {} };
+    const shellsAtom = { id: "shells" };
+    const connectedIdsAtom = { id: "connected" };
+    const detailAtom = () => ({ id: "detail" });
+    const knownIdsAtom = { id: "known" };
+    const pendingAtom = createTrialPendingAtom(
+      fakeAtom,
+      fakeRegistry,
+      shellsAtom,
+      connectedIdsAtom,
+      detailAtom,
+      knownIdsAtom,
+    );
+
+    const get = (target) => {
+      if (target === connectedIdsAtom) return ["env1"];
+      if (target === knownIdsAtom) return ["env1"];
+      if (target === shellsAtom) {
+        return [
+          {
+            environmentId: "env1",
+            id: "thread-meta-1",
+            title: "Momento Orchestrator",
+            workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/momento",
+          },
+          {
+            environmentId: "env1",
+            id: "thread-meta-2",
+            title: "Frontend task",
+            worktreePath: "/home/Storage/Projects/repositories/.worktrees/ThomasMcFarlane/task/t3-custom-frontend",
+          },
+        ];
+      }
+      if (target && "value" in target) return target.value;
+      return null;
+    };
+
+    pendingAtom.read(get);
+    assert.deepEqual(dispatched, []);
+    await Promise.resolve();
+    assert.deepEqual(dispatched, ["t3-thread-metadata"]);
+  } finally {
+    if (prevWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = prevWindow;
+    }
+  }
 });
