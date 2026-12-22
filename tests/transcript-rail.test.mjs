@@ -1,0 +1,385 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  SRC_STEP,
+  buildRailModel,
+  computeIconPositions,
+  computeViewportBand,
+  createMarkerCache,
+  generateMonogramSvg,
+  isSafeIconUrl,
+  resolveSeenTransitions,
+} from "../src/transcript-rail-core.mjs";
+import {
+  createComposerMessageListener,
+  parseTimelineMarkerMessage,
+  subscribeTimelineMarkerEvents,
+  WIDGET_PROTOCOL,
+} from "../src/t3-composer-bridge.mjs";
+import {
+  detectInboxThread,
+  mapT3RowsToRailEntries,
+} from "../src/t3-transcript-rail.mjs";
+
+function createMemoryStorage() {
+  const store = new Map();
+  return {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+    dump: () => new Map(store),
+  };
+}
+
+test("buildRailModel collapses turns, deduplicates project sources to latest, and applies seenIds", () => {
+  const entries = [
+    {
+      id: "r0",
+      rowIndex: 0,
+      role: "anchor",
+      source: {
+        sourceId: "ergon",
+        label: "Ergon",
+        state: "new",
+        summary: "Earlier update",
+        timestamp: "18:00",
+      },
+    },
+    { id: "r1", rowIndex: 1, role: "user", text: "Check status" },
+    { id: "r2", rowIndex: 2, role: "assistant", text: "All checks green." },
+    {
+      id: "r3",
+      rowIndex: 3,
+      role: "anchor",
+      source: {
+        sourceId: "ergon",
+        label: "Ergon",
+        state: "new",
+        summary: "Latest eval at 96.4%",
+        timestamp: "18:16",
+      },
+    },
+    {
+      id: "r4",
+      rowIndex: 4,
+      role: "anchor",
+      source: {
+        sourceId: "cluster",
+        label: "Cluster",
+        state: "needs",
+        summary: "Approve read-only lease",
+        timestamp: "18:18",
+      },
+    },
+  ];
+
+  const model = buildRailModel(entries, new Set(["ergon", "cluster"]));
+  // r1 + r2 collapse into a single turn, so 4 turns total (r0, r1+r2, r3, r4).
+  assert.equal(model.turns.length, 4);
+  assert.equal(model.intervals, 3);
+  assert.equal(model.turns[1].title, "Check status");
+  assert.equal(model.turns[1].reply, "All checks green.");
+
+  // Earlier ergon turn loses its badge; only the latest ergon turn keeps it.
+  assert.equal(model.turns[0].source, null);
+  assert.equal(model.turns[2].source.sourceId, "ergon");
+  // seenIds transitions `new -> seen`, but never downgrades `needs`.
+  assert.equal(model.turns[2].source.state, "seen");
+  assert.equal(model.turns[3].source.sourceId, "cluster");
+  assert.equal(model.turns[3].source.state, "needs");
+  assert.equal(model.srcTurns.length, 2);
+  assert.equal(model.naturalHeight, Math.max(3 * 8, 2 * SRC_STEP));
+});
+
+test("computeIconPositions enforces Ergon v6 bottom-up and top-down collision avoidance", () => {
+  assert.deepEqual(computeIconPositions([], 10, 200), []);
+
+  // Well-spaced icons keep proportional positions.
+  assert.deepEqual(computeIconPositions([0, 5, 10], 10, 200, 20), [0, 100, 200]);
+
+  // Tightly clustered icons near bottom push upward by minStep=20.
+  assert.deepEqual(computeIconPositions([8, 9, 10], 10, 100, 20), [60, 80, 100]);
+
+  // When pushing upward goes negative, clamp first to 0 and push downward.
+  assert.deepEqual(computeIconPositions([0, 1, 2, 3], 10, 30, 20), [0, 20, 40, 60]);
+});
+
+test("computeViewportBand computes in-view band and activeIndex accurately", () => {
+  const turns = [
+    { rowIndex: 0 },
+    { rowIndex: 3 },
+    { rowIndex: 7 },
+    { rowIndex: 12 },
+    { rowIndex: 15 },
+  ];
+  const band = computeViewportBand({ firstRow: 4, endRow: 13, firstCurrentRow: 5 }, turns);
+  assert.equal(band.bandStart, 1);
+  assert.equal(band.bandEnd, 3);
+  assert.equal(band.activeIndex, 2);
+
+  assert.deepEqual(computeViewportBand({ firstRow: 0, endRow: 1 }, []), {
+    bandStart: 0,
+    bandEnd: -1,
+    activeIndex: -1,
+  });
+});
+
+test("resolveSeenTransitions never marks new items seen until userMoved is true", () => {
+  const srcTurns = [
+    { rowIndex: 2, source: { sourceId: "alpha", state: "new" } },
+    { rowIndex: 5, source: { sourceId: "beta", state: "needs" } },
+    { rowIndex: 8, source: { sourceId: "gamma", state: "new" } },
+    { rowIndex: 10, source: { sourceId: "delta", state: "seen" } },
+  ];
+
+  // Auto-scroll / initial load (userMoved = false): zero transitions.
+  assert.deepEqual(
+    resolveSeenTransitions({ firstRow: 0, endRow: 12 }, srcTurns, false),
+    [],
+  );
+
+  // User-initiated scroll with row-index bounds.
+  assert.deepEqual(
+    resolveSeenTransitions({ firstRow: 0, endRow: 7 }, srcTurns, true),
+    ["alpha"],
+  );
+
+  // User-initiated scroll with viewport geometry respects 120px bottom margin.
+  const rowTops = new Map([
+    [2, 100], // inside [0, 600 - 120] -> seen
+    [8, 520], // below 600 - 120 = 480 -> not yet seen
+  ]);
+  assert.deepEqual(
+    resolveSeenTransitions(
+      { firstRow: 0, endRow: 12, viewportTop: 0, viewportBottom: 600, rowTops },
+      srcTurns,
+      true,
+    ),
+    ["alpha"],
+  );
+});
+
+test("createMarkerCache enforces bounded LRU eviction, persistence, and safe iconUrl filtering", () => {
+  const storage = createMemoryStorage();
+  const cache = createMarkerCache({ storage, storageKey: "test:markers", maxEntries: 2 });
+
+  assert.equal(
+    cache.set("env:t1:r1", {
+      sourceId: "p1",
+      label: "Proj 1",
+      state: "new",
+      iconUrl: "javascript:alert(1)",
+    }),
+    true,
+  );
+  assert.equal(cache.get("env:t1:r1").iconUrl, null);
+
+  cache.set("env:t1:r2", {
+    sourceId: "p2",
+    label: "Proj 2",
+    state: "seen",
+    iconUrl: "https://example.com/icon.png",
+  });
+  // Access r1 to make r2 the least recently used.
+  assert.equal(cache.get("env:t1:r1").sourceId, "p1");
+  // Insert r3 -> evicts r2.
+  cache.set("env:t1:r3", { sourceId: "p3", label: "Proj 3", state: "needs" });
+
+  assert.equal(cache.size(), 2);
+  assert.equal(cache.has("env:t1:r2"), false);
+  assert.equal(cache.has("env:t1:r1"), true);
+  assert.equal(cache.has("env:t1:r3"), true);
+
+  // Hydrate into a fresh cache instance.
+  const hydrated = createMarkerCache({ storage, storageKey: "test:markers", maxEntries: 2 });
+  assert.equal(hydrated.size(), 2);
+  assert.equal(hydrated.get("env:t1:r3").state, "needs");
+});
+
+test("parseTimelineMarkerMessage and composer bridge route trusted timeline_marker events", () => {
+  assert.equal(parseTimelineMarkerMessage({ protocol: "wrong", type: "timeline_marker", sourceId: "x" }), null);
+  const parsed = parseTimelineMarkerMessage({
+    protocol: WIDGET_PROTOCOL,
+    type: "timeline_marker",
+    sourceId: "ergon",
+    label: "Ergon Eval",
+    state: "new",
+    summary: "Accuracy 96.4%",
+    timestamp: "18:16 UTC",
+    projectKey: "ergondev/ergon",
+    iconUrl: "https://example.com/ergon.png",
+  });
+  assert.equal(parsed.sourceId, "ergon");
+  assert.equal(parsed.iconUrl, "https://example.com/ergon.png");
+
+  const fakeFrameWindow = { postMessage() {} };
+  const fakeHostEl = {
+    dataset: { htmlRenderAttachmentId: "att-42", htmlRenderRowId: "row-9" },
+    getAttribute: (name) =>
+      name === "data-html-render-attachment-id" ? "att-42" : name === "data-html-render-row-id" ? "row-9" : null,
+  };
+  const fakeTimelineEl = {
+    dataset: { threadFindKey: "hq0:inbox-1" },
+    getAttribute: () => "hq0:inbox-1",
+  };
+  const fakeIframe = {
+    contentWindow: fakeFrameWindow,
+    sandbox: "allow-scripts",
+    closest(selector) {
+      if (selector.includes("data-html-render-attachment-id")) return fakeHostEl;
+      if (selector.includes("data-thread-find-key")) return fakeTimelineEl;
+      return null;
+    },
+  };
+  const fakeDoc = { querySelectorAll: () => [fakeIframe] };
+  const fakeWin = {
+    location: { origin: "https://t3.local" },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const received = [];
+  const unsub = subscribeTimelineMarkerEvents((payload) => received.push(payload));
+  const listener = createComposerMessageListener({ windowImpl: fakeWin, documentImpl: fakeDoc });
+
+  listener.onMessage({
+    source: fakeFrameWindow,
+    origin: "null",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "timeline_marker",
+      sourceId: "ergon",
+      label: "Ergon",
+      state: "new",
+      summary: "Eval complete",
+      timestamp: "18:16",
+    },
+  });
+  unsub();
+
+  assert.equal(received.length, 1);
+  assert.equal(received[0].attachmentId, "att-42");
+  assert.equal(received[0].rowId, "row-9");
+  assert.equal(received[0].threadKey, "hq0:inbox-1");
+  assert.equal(received[0].marker.sourceId, "ergon");
+});
+
+test("mapT3RowsToRailEntries enforces 4-tier attribution on Inbox and ticks-only on normal threads", () => {
+  const storage = createMemoryStorage();
+  const cache = createMarkerCache({ storage, storageKey: "test:attr" });
+  cache.set("hq0:inbox-1:row-html-1", {
+    sourceId: "ergondev/ergon",
+    label: "Ergon",
+    state: "new",
+    summary: "Widget marker wins",
+    timestamp: "18:16",
+    projectKey: "ergondev/ergon",
+    iconUrl: "https://example.com/fallback.png",
+  });
+
+  const projects = [
+    {
+      id: "proj-ergon",
+      environmentId: "hq0",
+      title: "Ergon",
+      workspaceRoot: "/repo/ergon",
+      faviconPath: "favicon.png",
+      repositoryIdentity: { nameWithOwner: "ergondev/ergon", slug: "ergon" },
+    },
+    {
+      id: "proj-fe",
+      environmentId: "hq0",
+      title: "t3-custom-frontend",
+      workspaceRoot: "/repo/fe",
+      faviconPath: "favicon.ico",
+      repositoryIdentity: { nameWithOwner: "ThomasMcFarlane/t3-custom-frontend", slug: "t3-custom-frontend" },
+    },
+  ];
+  const threadShells = [
+    { id: "inbox-1", environmentId: "hq0", title: "Inbox", projectId: "proj-ergon" },
+    { id: "t-fe", environmentId: "hq0", title: "Rail work", projectId: "proj-fe" },
+    { id: "t-normal", environmentId: "hq0", title: "Normal thread", projectId: "proj-fe" },
+  ];
+  const attentionEntries = [
+    { sourceId: "feed-1", chatKey: "hq0:t-fe", threadId: "t-fe", state: "needs_input", count: 1 },
+  ];
+  const faviconCache = {
+    peek: ({ faviconPath }) =>
+      faviconPath === "favicon.png" ? "data:image/png;base64,AAAA" : null,
+  };
+
+  const rows = [
+    { id: "row-u1", kind: "message", message: { role: "user", text: "Any updates?" } },
+    {
+      id: "row-html-1",
+      kind: "html-render",
+      createdAt: "2026-12-22T18:16:00Z",
+      htmlRender: { attachmentId: "att-1", title: "Dashboard" },
+    },
+    {
+      id: "row-sent-1",
+      kind: "sent-message",
+      createdAt: "2026-12-22T18:18:00Z",
+      text: "PR ready in t3-thread://v2/hq0/t-fe.",
+    },
+    {
+      id: "row-asst-2",
+      kind: "message",
+      createdAt: "2026-12-22T18:20:00Z",
+      message: { role: "assistant", text: "Build green on ThomasMcFarlane/t3-custom-frontend" },
+    },
+  ];
+
+  assert.equal(detectInboxThread("hq0:inbox-1", threadShells), true);
+  assert.equal(detectInboxThread("hq0:t-normal", threadShells), false);
+
+  // Normal thread: ticks only, zero project sources.
+  const normalEntries = mapT3RowsToRailEntries({
+    rows,
+    threadKey: "hq0:t-normal",
+    includeIcons: false,
+    markerCache: cache,
+    projects,
+    threadShells,
+    attentionEntries,
+    faviconCache,
+  });
+  assert.equal(normalEntries.every((e) => e.source === null), true);
+
+  // Inbox thread: full 4-tier attribution + favicon priority + widget-attention needs override.
+  const inboxEntries = mapT3RowsToRailEntries({
+    rows,
+    threadKey: "hq0:inbox-1",
+    includeIcons: true,
+    markerCache: cache,
+    projects,
+    threadShells,
+    attentionEntries,
+    faviconCache,
+  });
+  const model = buildRailModel(inboxEntries);
+  assert.equal(model.srcTurns.length, 2);
+
+  // Tier 1 cached marker + T3 faviconCache priority over iconUrl.
+  assert.equal(model.srcTurns[0].source.sourceId, "ergondev/ergon");
+  assert.equal(model.srcTurns[0].source.summary, "Widget marker wins");
+  assert.equal(model.srcTurns[0].source.iconUrl, "data:image/png;base64,AAAA");
+
+  // Tier 3 thread-link/repo-slug inference + deduplication to latest row + Tier 4 widget-attention -> needs.
+  assert.equal(model.srcTurns[1].source.sourceId, "ThomasMcFarlane/t3-custom-frontend");
+  assert.equal(model.srcTurns[1].source.state, "needs");
+  assert.equal(model.srcTurns[1].rowIndex, 3);
+});
+
+test("isSafeIconUrl and generateMonogramSvg produce safe deterministic output", () => {
+  assert.equal(isSafeIconUrl("https://example.com/a.png"), true);
+  assert.equal(isSafeIconUrl("data:image/png;base64,abc"), true);
+  assert.equal(isSafeIconUrl("javascript:alert(1)"), false);
+  assert.equal(isSafeIconUrl("data:text/html;base64,abc"), false);
+
+  const svg1 = generateMonogramSvg("Incident Alerts", 16);
+  const svg2 = generateMonogramSvg("Incident Alerts", 16);
+  assert.equal(svg1, svg2);
+  assert.match(svg1, /^<svg[^>]+width="16"[^>]+>.*>IA<\/text><\/svg>$/);
+});

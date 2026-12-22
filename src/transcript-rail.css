@@ -1,0 +1,268 @@
+/* Layer 2: Portable Ergon v6 left scroll-rail and project-icon timeline styles.
+   Maps semantic --tl-* tokens onto T3's theme CSS variables with light-dark fallbacks. */
+
+.tl-rail {
+  --tl-muted: var(--muted-foreground, light-dark(#71717a, #a3a3a3));
+  --tl-foreground: var(--foreground, light-dark(#18181b, #f5f5f5));
+  --tl-popover: var(--popover, light-dark(#ffffff, #111111));
+  --tl-panel-bg: var(--background, light-dark(#ffffff, #0a0a0a));
+  --tl-amber: var(--warning, #d97706);
+  --tl-blue: var(--info, #2563eb);
+  --tl-height: min(var(--tl-natural-height, 64px), max(64px, calc(100% - 236px)));
+  --tl-ease: cubic-bezier(0.4, 0, 0.2, 1);
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+  user-select: none;
+}
+
+.tl-rail[hidden] {
+  display: none;
+}
+
+.tl-marks {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  width: 40px;
+  height: var(--tl-height);
+  transform: translateY(-50%);
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.tl-tick {
+  position: absolute;
+  top: var(--tl-position);
+  left: 0;
+  width: 100%;
+  height: calc(100% / var(--tl-intervals, 1));
+  min-height: 6px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+
+.tl-tick:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--tl-foreground) 70%, transparent) !important;
+  outline-offset: 0 !important;
+  box-shadow: none !important;
+}
+
+.tl-strip {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 24px;
+  height: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--tl-muted) 25%, transparent);
+  transform: translateY(-50%) scaleX(var(--tl-scale, 0.333));
+  transform-origin: left;
+  transition: transform 150ms var(--tl-ease);
+  pointer-events: none;
+}
+
+.tl-strip::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--tl-foreground) 55%, transparent);
+  opacity: 0;
+  transition: opacity 150ms var(--tl-ease);
+}
+
+.tl-tick[data-in-view="true"] > .tl-strip::after {
+  opacity: 1;
+}
+
+.tl-tick[data-preview-distance="0"] > .tl-strip {
+  --tl-scale: 1;
+  background: color-mix(in srgb, var(--tl-muted) 60%, transparent);
+}
+
+.tl-tick[data-preview-distance="1"] > .tl-strip {
+  --tl-scale: 0.667;
+}
+
+.tl-tick[data-preview-distance="2"] > .tl-strip {
+  --tl-scale: 0.417;
+}
+
+.tl-tick.has-src[data-preview-distance="0"] > .tl-strip {
+  --tl-scale: 0.667;
+}
+
+/* Project icons: 16x16px at left: 20px, pinned to the latest update per project.
+   needs/new stay visible at rest; seen reveals on rail hover/focus and highlights on icon hover. */
+.tl-src {
+  position: absolute;
+  left: 20px;
+  width: 16px;
+  height: 16px;
+  margin-top: -8px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.18s ease, top 0.2s ease, transform 0.15s ease;
+}
+
+.tl-src::before {
+  content: "";
+  position: absolute;
+  inset: -2px -4px;
+}
+
+.tl-src > svg,
+.tl-src > img {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  object-fit: contain;
+}
+
+.tl-src > i {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--tl-panel-bg);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.tl-src[data-state="needs"],
+.tl-src[data-state="new"] {
+  opacity: 1;
+}
+
+.tl-src[data-state="needs"] > i {
+  opacity: 1;
+  background: var(--tl-amber);
+  border-radius: 2px;
+  transform: rotate(45deg);
+}
+
+.tl-src[data-state="new"] > i {
+  opacity: 1;
+  background: var(--tl-blue);
+}
+
+.tl-marks:is(:hover, :focus-within) .tl-src[data-state="seen"] {
+  opacity: 0.7;
+}
+
+.tl-marks .tl-src:hover {
+  opacity: 1;
+  transform: scale(1.12);
+}
+
+/* Frosted hover popover, clamped vertically inside the rail. */
+.tl-pop {
+  position: absolute;
+  top: clamp(
+    min(56px, 50%),
+    calc(50% + var(--tl-preview-offset, 0) * var(--tl-height)),
+    max(50%, calc(100% - 56px))
+  );
+  left: 44px;
+  width: min(320px, calc(100% - 52px));
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--tl-foreground) 10%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--tl-popover) 84%, transparent);
+  backdrop-filter: blur(12px) saturate(1.14);
+  -webkit-backdrop-filter: blur(12px) saturate(1.14);
+  box-shadow: 0 12px 25px rgb(0 0 0 / 25%);
+  color: var(--tl-foreground);
+  font-size: 14px;
+  line-height: 20px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.tl-rail.has-icons .tl-pop,
+.tl-rail:has(.tl-src) .tl-pop {
+  left: 54px;
+  width: min(320px, calc(100% - 62px));
+}
+
+.tl-pop-head {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.tl-pop-meta {
+  margin-top: 2px;
+  color: var(--tl-muted);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tl-pop-meta[hidden] {
+  display: none;
+}
+
+.tl-pop[data-state="needs"] .tl-pop-meta {
+  color: var(--tl-amber);
+}
+
+.tl-pop[data-state="new"] .tl-pop-meta {
+  color: var(--tl-blue);
+}
+
+.tl-pop-text {
+  margin-top: 4px;
+  color: var(--tl-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.tl-pop[data-state="needs"] .tl-pop-text,
+.tl-pop[data-state="new"] .tl-pop-text,
+.tl-pop[data-state="seen"] .tl-pop-text {
+  color: var(--tl-foreground);
+}
+
+.tl-pop[hidden],
+.tl-pop-text[hidden] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tl-strip,
+  .tl-strip::after,
+  .tl-src,
+  .tl-src > i {
+    transition: none;
+  }
+}
+
+:root[data-motion="off"] :is(.tl-strip, .tl-strip::after, .tl-src, .tl-src > i) {
+  transition: none;
+}
+
+/* Reserve 52px on the left only when the rail is visible (>= 520px pane width). */
+[data-t3-rail-visible="true"] > .messages-timeline-scroll {
+  padding-inline-start: max(
+    52px,
+    calc(3rem + var(--chat-lane-inset-start, 0px) - var(--chat-timeline-gutter, 0px))
+  );
+}

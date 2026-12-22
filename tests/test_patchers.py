@@ -117,6 +117,7 @@ class PatcherTests(unittest.TestCase):
             self.assertIn('/assets/chat-splits.css', index_html)
             self.assertIn('/assets/reply-chips.css', index_html)
             self.assertIn('/assets/composer-widget-slot.css', index_html)
+            self.assertIn('/assets/transcript-rail.css', index_html)
             self.assertNotIn('/assets/momento-bar.css', index_html)
 
     def test_patch_pending_imports_sidebar_group_and_orchestrator_helpers(self):
@@ -678,6 +679,55 @@ class PatcherTests(unittest.TestCase):
                 mjs.write_text(content)
                 res = subprocess.run(["node", "--check", str(mjs)], capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_patch_transcript_rail_registers_modules_and_transforms_timeline(self):
+        ns = runpy.run_path(str(SRC / "patch-transcript-rail.py"))
+        modules = []
+        patches = []
+
+        def fake_patch(name, replacements, *, prefix="", matcher=None):
+            patches.append((name, replacements, prefix))
+
+        def fake_add_module(source, target):
+            modules.append((source, target))
+            self.assertTrue((SRC / source).is_file(), f"Missing module {source}")
+
+        ns["patch_transcript_rail"](fake_patch, fake_add_module)
+        self.assertEqual(
+            modules,
+            [
+                ("transcript-rail-core.mjs", "transcript-rail-core.mjs"),
+                ("transcript-rail-view.mjs", "transcript-rail-view.mjs"),
+                ("transcript-rail.css", "transcript-rail.css"),
+                ("t3-transcript-rail.mjs", "t3-transcript-rail.mjs"),
+            ],
+        )
+        self.assertEqual([p[0] for p in patches], ["ReadOnlyThreadTimeline"])
+
+        sample = (
+            'import{yO as sr}from"./ownerWindow-ByoOs3xe.js";'
+            'import{Mb as ea}from"./PierreEntryIcon-D4B9lXOK.js";'
+            'function z2(e){return(0,Z.jsx)(`div`,{className:`html-preview-lane min-w-0 px-1`,'
+            'children:(0,Z.jsx)(Hy,{htmlRender:n.htmlRender})})}'
+            'function L3(){let t=[];'
+            'let Is;t[471]!==ys||t[472]!==mi||t[473]!==Ni||t[474]!==Tr||t[475]!==_n||t[476]!==Fs?'
+            '(Is=(0,Z.jsx)(c1,{ref:Fi,items:Tr,hasPersistentGutter:mi,hitStrip:Ni,stripMap:_n,onWheel:ys,onSelect:Fs}),'
+            't[471]=ys,t[472]=mi,t[473]=Ni,t[474]=Tr,t[475]=_n,t[476]=Fs,t[477]=Is):Is=t[477];return Is;}'
+        )
+        transformed = ns["IMPORTS"] + ns["transform_timeline_bundle"](sample)
+        self.assertIn('import {T3TranscriptRail} from "./t3-transcript-rail.mjs";', transformed)
+        self.assertIn('db as trialRailProjects', transformed)
+        self.assertIn('qa as trialRailFaviconCache', transformed)
+        self.assertIn('"data-html-render-row-id":n.id', transformed)
+        self.assertIn('"data-html-render-attachment-id":n.htmlRender.attachmentId', transformed)
+        self.assertIn('(0,Z.jsx)(T3TranscriptRail,{', transformed)
+        self.assertNotIn('(0,Z.jsx)(c1,{', transformed)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mjs = Path(tmp) / "timeline.mjs"
+            mjs.write_text(transformed)
+            res = subprocess.run(["node", "--check", str(mjs)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
 
 
 if __name__ == "__main__":
