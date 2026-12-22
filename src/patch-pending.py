@@ -15,18 +15,23 @@ def patch_pending(patch, add_module):
         ("o.contextMenu.show(_F({trialSplit:!0,",
          "o.contextMenu.show(appendCustomGroupContextMenu(_F({trialSplit:!0,"),
         ("confirmsDelete:T},i),t,n,{minWidth:176})",
-         "confirmsDelete:T},i),c),t,n,{minWidth:176})"),
+         "confirmsDelete:T},i),c,{isInbox:isInboxThread(u)}),t,n,{minWidth:176})"),
         ("case`ungroup`:jr(CU([u]));return;",
-         "case`trial:unassign-custom-group`:unassignThreadFromCustomGroup(c);return;case`ungroup`:jr(CU([u]));return;"),
+         "case`trial:pin-in-group`:case`trial:unpin-in-group`:notifySidebarUserAction();toggleThreadPinInGroup(getSectionForThread(c),c);return;"
+         "case`trial:unassign-custom-group`:notifySidebarUserAction();unassignThreadFromCustomGroup(c);return;case`ungroup`:jr(CU([u]));return;"),
     ], prefix='import {createTrialPendingAtom,pendingThreadGroups,pendingFallbackRow,selectPendingThread}'
     ' from "./trial-pending-requests.js";\n'
     'import {useSidebarSections,toggleSection,toggleCustomGroupExpanded,sectionDragWrap,'
-    'pinnedSection,orderSidebarSections,shownInView,partitionSidebarThreads,'
-    'customSectionId,customHeaderKey,customGroupThreadRow,customGroupEmptyRow,'
-    'customGroupCreatorRow,isOrchestratorThread,applyOrchestratorDisplayTitle,'
-    'inboxTopRow,isSectionCompact,orchestratorCardLayout,orchestratorParentRow,'
-    'orchestratorChildrenGroup,orchestratorChildRow,'
-    'appendCustomGroupContextMenu,unassignThreadFromCustomGroup,setNativeThreadDropHandler}'
+    'sectionHeaderLabel,inboxTrayIcon,pinnedSection,orderSidebarSections,shownInView,'
+    'partitionSidebarThreads,customSectionId,customHeaderKey,customGroupThreadRow,'
+    'customGroupEmptyRow,customGroupCreatorRow,isOrchestratorThread,isInboxThread,'
+    'formatOrchestratorDisplayTitle,applyOrchestratorDisplayTitle,shouldHideOrchestratorSuffix,'
+    'normaliseSectionId,applyPinnedAndManualThreadOrder,inboxTopRow,isSectionCompact,'
+    'orchestratorCardLayout,nestedChildCardLayout,isNestedChildShelf,orchestratorParentRow,'
+    'orchestratorChildrenGroup,orchestratorChildRow,renderOrchestratorTree,'
+    'appendCustomGroupContextMenu,unassignThreadFromCustomGroup,toggleThreadPinInGroup,'
+    'getSectionForThread,setNativeThreadDropHandler,setSidebarHoverFrozen,notifySidebarUserAction,'
+    'freezeSidebarPendingGroups}'
     ' from "./trial-sidebar-sections.js";\n')
 
     patch("ChatView", [
