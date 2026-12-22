@@ -438,7 +438,9 @@ export function partitionSidebarThreads({
     }
   }
 
-  const ungroupedByKey = new Map(ungrouped.map((entry) => [entry.key, entry]));
+  const ungroupedByKey = new Map(
+    ungrouped.map((entry) => [`${entry.thread.environmentId}:${entry.thread.id}`, entry]),
+  );
   const childrenByOrchKey = new Map(orchestratorEntries.map((entry) => [entry.key, []]));
   const nestedChildKeys = new Set();
 

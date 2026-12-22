@@ -482,3 +482,61 @@ test("orchestrator hierarchy detects suffix, persists expand/collapse, and prese
     assert.equal(getSidebarState().orchestratorExpanded[orchKey], true);
   });
 });
+
+test("partitionSidebarThreads resolves multi-hop lineage with custom getKey", () => {
+  const orch = {
+    environmentId: "e1",
+    id: "orch-1",
+    title: "Deploy Orchestrator",
+    projectId: "p-orch",
+    updatedAt: 5000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const child = {
+    environmentId: "e1",
+    id: "child-1",
+    title: "Build Child",
+    projectId: "p-other-a",
+    updatedAt: 4000,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: { parentThreadId: "orch-1" },
+  };
+  const grandchild = {
+    environmentId: "e1",
+    id: "grandchild-1",
+    title: "Lint Grandchild",
+    projectId: "p-other-b",
+    updatedAt: 6000,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: { parentThreadId: "child-1" },
+  };
+  const unrelated = {
+    environmentId: "e1",
+    id: "solo-1",
+    title: "Unrelated Thread",
+    projectId: "p-solo",
+    updatedAt: 3000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+
+  const result = partitionSidebarThreads({
+    active: [child, grandchild, orch, unrelated],
+    connectedEnvironmentIds: ["e1"],
+    getKey: (thread) => `scoped::${thread.environmentId}::${thread.id}`,
+  });
+
+  assert.equal(result.orchestratorGroups.length, 1);
+  assert.equal(result.orchestratorGroups[0].key, "scoped::e1::orch-1");
+  assert.deepEqual(
+    result.orchestratorGroups[0].children.map((c) => c.key),
+    ["scoped::e1::grandchild-1", "scoped::e1::child-1"],
+  );
+  assert.deepEqual(
+    result.active.map((t) => t.id),
+    ["solo-1"],
+  );
+});

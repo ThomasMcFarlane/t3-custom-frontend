@@ -54,8 +54,8 @@ replace_once(
     {orchestratorGroups:trialOrchestratorGroups,customGroupThreads:trialCustomGroupThreads,pinned:M,active:N,working:P}=trialPartitionSidebar({
       pinned:j.pinnedThreads,active:j.activeThreads,working:j.workingThreads,
     },a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests),trialSections,l),
-    trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.filter(g=>shownInView(g.key,l)||g.visibleChildren.length>0),
-    trialCustomVisible=[...trialCustomGroupThreads.values()].flatMap(entries=>entries.map(({thread})=>thread)),L;''',
+    trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,l))})).filter(g=>shownInView(g.key,l)||g.visibleChildren.length>0),
+    trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,l))).map(({thread})=>thread);}),L;''',
 )
 replace_once('ne=[...M,...te===null?', 'ne=[...trialVisible.flatMap(g=>[g.thread,...g.visibleChildren.map(c=>c.thread)]),...trialCustomVisible,...M,...te===null?')
 replace_once(
