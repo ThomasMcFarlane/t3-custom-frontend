@@ -104,6 +104,7 @@ class PatcherTests(unittest.TestCase):
                 "momento-bar.mjs",
                 "momento-bar.css",
                 "momento-bridge.mjs",
+                "t3-composer-bridge.mjs",
             ):
                 self.assertTrue((assets / name).is_file(), f"Missing copied asset {name}")
 
