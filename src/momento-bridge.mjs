@@ -1,11 +1,63 @@
-import { getMomentoStore, parseProjectKey, validateMutation } from "./momento-live.mjs";
+import {
+  ALLOWED_ICON_MEDIA_TYPES,
+  getMomentoStore,
+  parseProjectKey,
+  validateMutation,
+} from "./momento-live.mjs";
 
 export const BRIDGE_PROTOCOL = "momento.bridge.v1";
+
+const ALLOWED_ICON_DATA_URL_PATTERN = new RegExp(
+  `^data:(${ALLOWED_ICON_MEDIA_TYPES.map((type) => type.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")});base64,`,
+);
+
+/**
+ * Build a read-only map of project icons safe for sandboxed OpenUI iframes.
+ * Excludes host-origin blob object URLs and exposes self-contained data URLs only.
+ */
+function sanitiseProjectIconsForBridge(projectIcons) {
+  const out = {};
+  if (!projectIcons || typeof projectIcons !== "object") return out;
+  for (const [key, entry] of Object.entries(projectIcons)) {
+    if (!entry || typeof entry !== "object") continue;
+    const dataUrl = typeof entry.dataUrl === "string" && ALLOWED_ICON_DATA_URL_PATTERN.test(entry.dataUrl)
+      ? entry.dataUrl
+      : null;
+    if (!dataUrl) continue;
+    out[key] = {
+      project: key,
+      iconUrl: typeof entry.iconUrl === "string" ? entry.iconUrl : null,
+      iconEtag: typeof entry.iconEtag === "string" ? entry.iconEtag : null,
+      mediaType: typeof entry.mediaType === "string" ? entry.mediaType : null,
+      iconDataUrl: dataUrl,
+    };
+  }
+  return out;
+}
 
 /**
  * Strip any host-internal or sensitive fields before posting state to a sandboxed frame.
  */
 export function sanitiseStateForBridge(state) {
+  const projectIcons = sanitiseProjectIconsForBridge(state?.projectIcons);
+  const rawSnapshot = state?.snapshot ?? null;
+  let snapshot = rawSnapshot;
+  if (rawSnapshot && typeof rawSnapshot === "object") {
+    const activeProjectKey = rawSnapshot.project ?? state?.project ?? null;
+    const activeIcon = activeProjectKey ? projectIcons[activeProjectKey] ?? null : null;
+    snapshot = {
+      ...rawSnapshot,
+      ...(activeIcon ? { iconDataUrl: activeIcon.iconDataUrl } : {}),
+      ...(Array.isArray(rawSnapshot.projects)
+        ? {
+            projects: rawSnapshot.projects.map((entry) => {
+              const icon = entry?.key ? projectIcons[entry.key] ?? null : null;
+              return icon ? { ...entry, iconDataUrl: icon.iconDataUrl } : entry;
+            }),
+          }
+        : {}),
+    };
+  }
   return {
     protocol: BRIDGE_PROTOCOL,
     type: "momento:state",
@@ -14,7 +66,8 @@ export function sanitiseStateForBridge(state) {
     project: state?.project ?? null,
     lastEventId: state?.lastEventId ?? null,
     lastError: state?.lastError ?? null,
-    snapshot: state?.snapshot ?? null,
+    snapshot,
+    projectIcons,
   };
 }
 
