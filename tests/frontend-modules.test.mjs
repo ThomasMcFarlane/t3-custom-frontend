@@ -2134,3 +2134,85 @@ test("section header drag and thread drag stay isolated via distinct MIME types 
     assert.equal(reorderThreadInSection("pinned", "e1:x", "e1:y", true, ["e1:x", "e1:y"]), true);
   });
 });
+
+test("assignThreadToCustomGroup prunes stale threadOrder from previous custom group", () => {
+  withMemoryStorage(() => {
+    const groupA = createCustomGroup("Alpha");
+    const groupB = createCustomGroup("Beta");
+    const secA = customSectionId(groupA.id);
+    const secB = customSectionId(groupB.id);
+
+    assignThreadToCustomGroup("e1:t1", groupA.id);
+    assignThreadToCustomGroup("e1:t2", groupA.id);
+    reorderThreadInSection(secA, "e1:t2", "e1:t1", false, ["e1:t1", "e1:t2"]);
+    assert.deepEqual(getThreadOrderForSection(secA), ["e1:t2", "e1:t1"]);
+
+    // Reassigning within the same group keeps its order intact.
+    assignThreadToCustomGroup("e1:t2", groupA.id);
+    assert.deepEqual(getThreadOrderForSection(secA), ["e1:t2", "e1:t1"]);
+
+    // Moving t2 from group A to group B prunes t2 from custom:A's threadOrder.
+    assignThreadToCustomGroup("e1:t2", groupB.id);
+    assert.equal(getSidebarState().customGroups.assignments["e1:t2"], groupB.id);
+    assert.deepEqual(getThreadOrderForSection(secA), ["e1:t1"]);
+    assert.deepEqual(getThreadOrderForSection(secB), []);
+
+    // Moving the last ordered thread out removes the empty custom:A entry completely.
+    assignThreadToCustomGroup("e1:t1", groupB.id);
+    assert.equal(getSidebarState().threadOrder[secA], undefined);
+  });
+});
+
+test("native drop handler unpins a pinned thread dragged from a custom group onto working", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const src = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/build-assets.py"),
+    "utf8",
+  );
+  // Extract the registered drop handler body from build-assets.py and execute it directly.
+  const match = src.match(/\(0,Z\.useEffect\)\(\(\)=>\{[\s\S]*?return \(\)=>setNativeThreadDropHandler\(null\);\s*\}\);/);
+  assert.ok(match, "setNativeThreadDropHandler must be registered inside an unconditional Z.useEffect");
+  assert.match(match[0], /if\(!Zt\)\{setNativeThreadDropHandler\(null\);return;\}/);
+
+  const handlerMatch = match[0].match(/setNativeThreadDropHandler\((\(threadKey,targetSec\)=>\{[\s\S]*?\})\);\s*return \(\)=>/);
+  assert.ok(handlerMatch, "expected drop handler arrow function inside useEffect");
+
+  const calls = [];
+  const thread = {
+    environmentId: "e1",
+    id: "t-pinned-working",
+    pinnedAt: 12345,
+    settledOverride: "settled",
+  };
+  const fn = new Function(
+    "trialThreadByKey",
+    "Nd",
+    "Xa",
+    "Ja",
+    "ia",
+    "ma",
+    "ga",
+    "Ph",
+    "er",
+    `return (${handlerMatch[1]});`,
+  );
+  const dropHandler = fn(
+    new Map([["e1:t-pinned-working", thread]]),
+    (env, id) => ({ env, id }),
+    (ref) => calls.push(["unpin", ref]),
+    (ref) => calls.push(["pin", ref]),
+    (ref) => calls.push(["settle", ref]),
+    (ref) => calls.push(["unsettle", ref]),
+    (ref) => calls.push(["wake", ref]),
+    () => true,
+    99999,
+  );
+
+  dropHandler("e1:t-pinned-working", "working");
+  assert.deepEqual(calls, [
+    ["unpin", { env: "e1", id: "t-pinned-working" }],
+    ["unsettle", { env: "e1", id: "t-pinned-working" }],
+    ["wake", { env: "e1", id: "t-pinned-working" }],
+  ]);
+});

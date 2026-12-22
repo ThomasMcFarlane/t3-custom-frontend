@@ -137,6 +137,33 @@ def main(argv=None):
     replace_once(':null]})})}):null,Is;', ':null],trialSections.order,trialSections.pinnedGroups,trialSections.customGroups.groups,trialSections.compactSections)})})}):null,Is;')
     replace_once('(0,Q.jsx)(DX,{marker:r,"data-testid":i,className:a,children:u})',
                  '(0,Q.jsx)(DX,{marker:r,"data-testid":i,className:a,children:sectionDragWrap(Q.jsx,n,u)})')
+    # Register the native thread drop handler in an unconditional effect at the component
+    # top level so it never mutates module state during render and cleans up on unmount.
+    replace_once(
+        'let Fs=Zt?',
+        '''(0,Z.useEffect)(()=>{
+          if(!Zt){setNativeThreadDropHandler(null);return;}
+          const trialThreadByKey=new Map([...trialAllThreads,...$t].map(e=>[RX(e),e]));
+          setNativeThreadDropHandler((threadKey,targetSec)=>{
+            const thread=trialThreadByKey.get(threadKey);
+            if(!thread)return;
+            const ref=Nd(thread.environmentId,thread.id);
+            if(targetSec==="pinned"){
+              if(thread.settledOverride==="settled")ma(ref);
+              if(Ph(thread,{now:er}))ga(ref);
+              if(thread.pinnedAt==null)Ja(ref);
+            }else if(targetSec==="settled"){
+              if(thread.settledOverride!=="settled")ia(ref);
+            }else if(targetSec==="everything"||targetSec==="orchestrators"||targetSec==="working"){
+              if(thread.pinnedAt!=null)Xa(ref);
+              if(thread.settledOverride==="settled")ma(ref);
+              if(Ph(thread,{now:er}))ga(ref);
+            }
+          });
+          return ()=>setNativeThreadDropHandler(null);
+        });
+        let Fs=Zt?''',
+    )
     replace_once('},`draft-sessions`)];for(let e of mo)', '''},`draft-sessions`)];
         const trialHeader=(id,key,label,count,expanded,onToggle)=>(0,Q.jsx)("li",{
           "data-thread-selection-safe":true,className:"relative mx-0.5 h-8 list-none",
@@ -147,25 +174,6 @@ def main(argv=None):
         },key);
         const trialPendingExpanded=trialSections.expanded.pending!==false,
           trialThreadByKey=new Map([...trialAllThreads,...$t].map(e=>[RX(e),e]));
-        setNativeThreadDropHandler((threadKey,targetSec)=>{
-          const thread=trialThreadByKey.get(threadKey);
-          if(!thread)return;
-          const ref=Nd(thread.environmentId,thread.id);
-          if(targetSec==="pinned"){
-            if(thread.settledOverride==="settled")ma(ref);
-            if(Ph(thread,{now:er}))ga(ref);
-            if(thread.pinnedAt==null)Ja(ref);
-          }else if(targetSec==="settled"){
-            if(thread.settledOverride!=="settled")ia(ref);
-          }else if(targetSec==="everything"||targetSec==="orchestrators"){
-            if(thread.pinnedAt!=null)Xa(ref);
-            if(thread.settledOverride==="settled")ma(ref);
-            if(Ph(thread,{now:er}))ga(ref);
-          }else if(targetSec==="working"){
-            if(thread.settledOverride==="settled")ma(ref);
-            if(Ph(thread,{now:er}))ga(ref);
-          }
-        });
         // A sub-thread is not a sidebar row of its own. Its Pending row starts with its top-level thread.
         const trialPendingThread=thread=>{
           let root=thread;

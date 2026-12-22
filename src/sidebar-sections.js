@@ -447,8 +447,20 @@ export function toggleCustomGroupExpanded(groupId) {
 export function assignThreadToCustomGroup(threadKey, groupId) {
   if (typeof threadKey !== "string" || !threadKey) return false;
   if (!state.customGroups.groups.some((g) => g.id === groupId)) return false;
+  const prevGroupId = state.customGroups.assignments[threadKey];
   const assignments = { ...state.customGroups.assignments, [threadKey]: groupId };
-  update({ customGroups: { ...state.customGroups, assignments } });
+  const next = { customGroups: { ...state.customGroups, assignments } };
+  if (prevGroupId && prevGroupId !== groupId) {
+    const prevSecId = customSectionId(prevGroupId);
+    if (Array.isArray(state.threadOrder[prevSecId]) && state.threadOrder[prevSecId].includes(threadKey)) {
+      const filtered = state.threadOrder[prevSecId].filter((k) => k !== threadKey);
+      const threadOrder = { ...state.threadOrder };
+      if (filtered.length > 0) threadOrder[prevSecId] = filtered;
+      else delete threadOrder[prevSecId];
+      next.threadOrder = threadOrder;
+    }
+  }
+  update(next);
   return true;
 }
 
