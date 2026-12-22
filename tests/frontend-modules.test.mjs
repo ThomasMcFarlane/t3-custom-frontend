@@ -20,8 +20,11 @@ import {
 import { trialOrderProviders } from "../src/provider-order.js";
 import {
   CustomGroupCreator,
+  appendCustomGroupContextMenu,
   applyOrchestratorDisplayTitle,
   assignThreadToCustomGroup,
+  closeRenameCustomGroup,
+  closeSectionMenu,
   compactCardLayout,
   compactSectionsKey,
   createCustomGroup,
@@ -34,6 +37,7 @@ import {
   deleteCustomGroup,
   everythingRows,
   formatOrchestratorDisplayTitle,
+  getCustomGroupForThread,
   getEffectiveSectionOrder,
   getSidebarState,
   inboxTopRow,
@@ -43,6 +47,7 @@ import {
   isSectionCompact,
   isSubagentThread,
   moveSection,
+  openRenameCustomGroup,
   orchestratorCardLayout,
   orchestratorChildRow,
   orchestratorChildrenGroup,
@@ -54,9 +59,11 @@ import {
   pinnedSection,
   reloadSidebarState,
   renameCustomGroup,
+  revealStuckHeader,
   sectionDragType,
   sectionDragWrap,
   sectionIds,
+  sectionMenuPopoverStyle,
   setSectionCompact,
   sortThreadsOrchestratorFirst,
   threadDragType,
@@ -64,7 +71,9 @@ import {
   toggleCustomGroupExpanded,
   toggleGroupPin,
   toggleOrchestratorGroup,
+  toggleSection,
   toggleSectionCompact,
+  toggleSectionMenu,
   unassignThreadFromCustomGroup,
 } from "../src/sidebar-sections.js";
 
@@ -390,10 +399,24 @@ test("custom groups support CRUD, localStorage persistence, and thread drag-and-
     });
     assert.equal(getSidebarState().customGroups.assignments["e1:t-99"], created.id);
 
-    // Unassign button removes override back to default.
+    // Custom group thread row has NO inline X unassign button (identical styling to native rows).
     const customRow = customGroupThreadRow(jsx, "e1:t-42", "child", created.id);
-    const unassignBtn = customRow.props.children.props.children[1];
-    unassignBtn.props.onClick({ stopPropagation: () => {} });
+    assert.equal(Array.isArray(customRow.props.children.props.children), false);
+    assert.equal(customRow.props.children.props.children.props.className, "t3-custom-thread-main");
+
+    // Right-click context menu appends "Remove from <group name>" for threads in a custom group.
+    const baseMenu = [{ id: "pin", label: "Pin" }];
+    const withRemove = appendCustomGroupContextMenu(baseMenu, "e1:t-42");
+    assert.equal(withRemove.length, 2);
+    assert.deepEqual(withRemove[1], {
+      id: "trial:unassign-custom-group",
+      label: "Remove from Incident Room",
+    });
+    assert.strictEqual(appendCustomGroupContextMenu(baseMenu, "e1:unassigned"), baseMenu);
+    assert.equal(getCustomGroupForThread("e1:t-42")?.name, "Incident Room");
+
+    // Unassigning via context menu action removes override back to default.
+    assert.equal(unassignThreadFromCustomGroup("e1:t-42"), true);
     assert.equal(getSidebarState().customGroups.assignments["e1:t-42"], undefined);
 
     // Deleting custom group removes group, remaining assignments, and pin state.
@@ -1041,14 +1064,18 @@ test("chat-splits.css removes tree guide lines, uses focus-visible, adds section
   assert.doesNotMatch(css, /\.t3-section-drag:focus-within/);
   assert.doesNotMatch(css, /\.t3-compact-row:focus-within/);
   assert.match(css, /\.t3-orchestrator-row:has\(:focus-visible\)\s+\.t3-orchestrator-toggle/);
-  assert.match(css, /\.t3-section-drag:has\(:focus-visible\)\s+\.t3-section-compact-btn/);
+  assert.match(css, /\.t3-section-drag:has\(:focus-visible\)\s+\.t3-section-actions/);
 
-  // 4. Permanent sticky Inbox row at top.
+  // 4. Permanent sticky Inbox row at top (native compact row, no custom blue dot).
   assert.match(css, /\.t3-inbox-row\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;/);
+  assert.doesNotMatch(css, /\.t3-inbox-status-dot/);
+  assert.doesNotMatch(css, /\.t3-custom-thread-unassign/);
 
-  // 7. Section header breathing room above non-first sections.
+  // 7. Section header breathing room above non-first sections + three-dot menu popover.
   assert.match(css, /\.t3-section-header\s*\{[^}]*margin-top:\s*12px;/);
   assert.match(css, /\.t3-section-header\.t3-section-first\s*\{[^}]*margin-top:\s*2px;/);
+  assert.match(css, /\.t3-section-menu-popover\s*\{[^}]*position:\s*fixed;/);
+  assert.match(css, /\.t3-section-menu-item-danger\s*\{/);
 
   // 8. Footer icon-only New group button right-aligned + modal compact option.
   assert.match(css, /\.t3-footer-new-group-item\s*\{[^}]*margin-left:\s*auto;/);
@@ -1188,25 +1215,20 @@ test("permanent top Inbox row is extracted, deduplicated across all sections, an
   assert.deepEqual(result.snoozed, []);
   assert.deepEqual(result.settled, []);
 
-  // inboxTopRow renders clean minimal single line with SVG icon, Inbox label, and optional status dot.
+  // inboxTopRow wraps the native compact thread row directly (no custom status dot).
   const jsx = (type, props, key) => ({ type, props, key });
-  let activated = null;
-  let blurred = false;
+  const nativeInboxRow = { type: "NativeRow", props: { thread: inbox, layout: orchestratorCardLayout } };
   const rowEl = inboxTopRow(jsx, inbox, {
     key: "e1:t-inbox",
-    current: true,
-    hasPending: true,
-    onActivate: (t) => { activated = t.id; },
+    row: nativeInboxRow,
   });
   assert.equal(rowEl.key, "trial-inbox-row");
   assert.equal(rowEl.props["data-t3-inbox-row"], "true");
-  const btn = rowEl.props.children;
-  assert.equal(btn.props.children[0].type, "svg");
-  assert.equal(btn.props.children[1].props.children, "Inbox");
-  assert.match(btn.props.children[2].props.className, /t3-inbox-status-pending/);
-  btn.props.onClick({ currentTarget: { blur: () => { blurred = true; } } });
-  assert.equal(activated, "t-inbox");
-  assert.equal(blurred, true);
+  assert.equal(rowEl.props["data-t3-compact"], "true");
+  assert.match(rowEl.props.className, /\bt3-inbox-row\b/);
+  assert.match(rowEl.props.className, /\bt3-compact-row\b/);
+  assert.equal(rowEl.props.children.props.className, "t3-inbox-main");
+  assert.strictEqual(rowEl.props.children.props.children, nativeInboxRow);
 
   // orderSidebarSections pins inbox row first and offsets sticky headers below it.
   const fakeReact = {
@@ -1403,7 +1425,7 @@ test("CustomGroupCreator modal includes Compact mode checkbox and persists initi
   });
 });
 
-test("sectionDragWrap renders compact toggle button across ALL sections including locked top sections", () => {
+test("sectionDragWrap renders hover three-dot menu button with no star icon across ALL sections", () => {
   withMemoryStorage(() => {
     const jsx = (type, props, key) => ({ type, props, key });
     const grp = createCustomGroup("Triage");
@@ -1412,35 +1434,225 @@ test("sectionDragWrap renders compact toggle button across ALL sections includin
     for (const id of allIds) {
       const wrap = sectionDragWrap(jsx, id, "hdr");
       const actions = wrap.props.children[1];
-      assert.ok(actions, `expected action buttons for section ${id}`);
-      const buttons = actions.props.children;
-      const compactBtn = buttons.find((b) => b.props["data-t3-group-compact"] === id);
-      assert.ok(compactBtn, `expected compact toggle button on section ${id}`);
-      assert.match(compactBtn.props.className, /\bt3-section-compact-btn\b/);
+      assert.ok(actions, `expected action wrapper for section ${id}`);
+      const menuBtn = actions.props.children;
+      assert.equal(menuBtn.type, "button");
+      assert.equal(menuBtn.props["data-t3-section-menu"], id);
+      assert.equal(menuBtn.props["aria-haspopup"], "menu");
+      assert.equal(menuBtn.props["aria-expanded"], false);
+      assert.match(menuBtn.props.className, /\bt3-section-menu-btn\b/);
+      // Icon is three-dot SVG, never a star icon.
+      assert.equal(menuBtn.props.children.type, "svg");
+      assert.equal(menuBtn.props.children.props.children.length, 3);
 
-      const initial = isSectionCompact(id);
-      assert.equal(compactBtn.props["aria-pressed"], initial);
-      assert.equal(compactBtn.props.title, initial ? "Disable compact mode" : "Enable compact mode");
-      assert.equal(compactBtn.props["aria-label"], initial ? "Disable compact mode" : "Enable compact mode");
-
-      // Locked sections (pending, pinned) have compact toggle only (no pin button).
-      const pinBtn = buttons.find((b) => b.props["data-t3-group-pin"] === id);
-      if (id === "pending" || id === "pinned") {
-        assert.equal(pinBtn, undefined);
-      } else {
-        assert.ok(pinBtn, `expected pin button on section ${id}`);
-      }
-
-      // Clicking toggles compact mode and blurs the button so hover never traps.
+      // Clicking opens section menu, stops propagation, and blurs trigger.
       let stopped = false;
       let blurred = false;
-      compactBtn.props.onClick({
+      menuBtn.props.onClick({
         stopPropagation: () => { stopped = true; },
-        currentTarget: { blur: () => { blurred = true; } },
+        currentTarget: {
+          blur: () => { blurred = true; },
+          getBoundingClientRect: () => ({ top: 40, right: 240, bottom: 72, left: 218 }),
+        },
       });
       assert.equal(stopped, true);
       assert.equal(blurred, true);
-      assert.equal(isSectionCompact(id), !initial);
+      assert.equal(getSidebarState().openMenu?.id, id);
+
+      // Re-clicking closes the menu.
+      toggleSectionMenu(id);
+      assert.equal(getSidebarState().openMenu, null);
+    }
+
+    // Popover style clamps cleanly on 360px mobile viewport without horizontal overflow.
+    const mobileStyle = sectionMenuPopoverStyle(
+      { top: 40, right: 358, bottom: 72, left: 336 },
+      { width: 360, height: 640 },
+    );
+    const mobileLeft = parseInt(mobileStyle.left, 10);
+    assert.ok(mobileLeft >= 8 && mobileLeft + 176 <= 352, `unexpected mobile left ${mobileLeft}`);
+  });
+});
+
+test("section three-dot menu popover renders Pin/Compact/Rename/Delete and Rename modal persists without window.prompt", () => {
+  // Verify zero window.prompt / window.confirm calls remain in sidebar-sections.js.
+  const src = readFileSync(new URL("../src/sidebar-sections.js", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /\bprompt\s*\(/);
+  assert.doesNotMatch(src, /\bconfirm\s*\(/);
+
+  withMemoryStorage((store) => {
+    const states = [];
+    let stateIdx = 0;
+    const fakeReact = {
+      useState(init) {
+        const idx = stateIdx++;
+        if (states.length <= idx) states.push(init);
+        return [states[idx], (val) => { states[idx] = typeof val === "function" ? val(states[idx]) : val; }];
+      },
+      useRef: (init) => ({ current: init }),
+      useEffect: () => {},
+    };
+    const jsx = (type, props, key) => ({ type, props, key });
+    const render = () => {
+      stateIdx = 0;
+      return CustomGroupCreator({ React: fakeReact, jsx });
+    };
+
+    const grp = createCustomGroup("Alpha Ops");
+    const customSec = customSectionId(grp.id);
+
+    // 1. Locked section ("pending") menu has Compact mode only (no Pin/Rename/Delete).
+    toggleSectionMenu("pending", { top: 20, right: 220, bottom: 52, left: 198 });
+    let tree = render();
+    let popover = tree.props.children;
+    assert.equal(popover.props["data-t3-section-menu-popover"], "pending");
+    let menuActions = popover.props.children.map((el) => el.props["data-t3-menu-action"]).filter(Boolean);
+    assert.deepEqual(menuActions, ["compact"]);
+
+    // 2. Built-in pinnable section ("orchestrators") menu has Pin + Compact (no Rename/Delete).
+    toggleSectionMenu("orchestrators", { top: 80, right: 220, bottom: 112, left: 198 });
+    tree = render();
+    popover = tree.props.children;
+    menuActions = popover.props.children.map((el) => el.props["data-t3-menu-action"]).filter(Boolean);
+    assert.deepEqual(menuActions, ["pin", "compact"]);
+    // Clicking Compact toggles orchestrators compact off and closes menu.
+    const orchCompactItem = popover.props.children.find((el) => el.props["data-t3-menu-action"] === "compact");
+    assert.equal(orchCompactItem.props["aria-checked"], true);
+    orchCompactItem.props.onClick({ stopPropagation: () => {} });
+    assert.equal(isSectionCompact("orchestrators"), false);
+    assert.equal(getSidebarState().openMenu, null);
+
+    // 3. Custom group menu has Pin + Compact + Rename + Delete (destructive).
+    toggleSectionMenu(customSec, { top: 120, right: 220, bottom: 152, left: 198 });
+    tree = render();
+    popover = tree.props.children;
+    menuActions = popover.props.children.map((el) => el.props["data-t3-menu-action"]).filter(Boolean);
+    assert.deepEqual(menuActions, ["pin", "compact", "rename", "delete"]);
+    const deleteItem = popover.props.children.find((el) => el.props["data-t3-menu-action"] === "delete");
+    assert.match(deleteItem.props.className, /\bt3-section-menu-item-danger\b/);
+
+    // Clicking Rename closes menu and opens in-DOM Rename modal.
+    const renameItem = popover.props.children.find((el) => el.props["data-t3-menu-action"] === "rename");
+    renameItem.props.onClick({ stopPropagation: () => {} });
+    assert.equal(getSidebarState().openMenu, null);
+    assert.equal(getSidebarState().renamingGroupId, grp.id);
+
+    tree = render();
+    const renameBackdrop = tree.props.children;
+    assert.equal(renameBackdrop.props["data-t3-rename-group-modal"], "true");
+    const renameForm = renameBackdrop.props.children.props.children;
+    const renameInput = renameForm.props.children[1];
+    assert.equal(renameInput.props["data-t3-rename-group-input"], "true");
+
+    // Type new name and submit.
+    renameInput.props.onChange({ target: { value: "Bravo Ops" } });
+    tree = render();
+    tree.props.children.props.children.props.children.props.onSubmit({ preventDefault: () => {} });
+    assert.equal(getSidebarState().renamingGroupId, null);
+    assert.equal(getSidebarState().customGroups.groups[0].name, "Bravo Ops");
+
+    // Verify persistence across reload.
+    assert.equal(JSON.parse(store.get(customGroupsKey)).groups[0].name, "Bravo Ops");
+    reloadSidebarState();
+    assert.equal(getSidebarState().customGroups.groups[0].name, "Bravo Ops");
+
+    // Cleanup helpers work cleanly.
+    openRenameCustomGroup(grp.id);
+    closeRenameCustomGroup();
+    assert.equal(getSidebarState().renamingGroupId, null);
+    closeSectionMenu();
+  });
+});
+
+test("expand/collapse works reliably on Pending, Pinned, and custom groups without revealStuckHeader intercepting un-scrolled clicks", () => {
+  withMemoryStorage(() => {
+    // Pending & Pinned expand/collapse state toggles and persists across reload.
+    assert.equal(getSidebarState().expanded.pending, true);
+    assert.equal(getSidebarState().expanded.pinned, true);
+    toggleSection("pending");
+    toggleSection("pinned");
+    assert.equal(getSidebarState().expanded.pending, false);
+    assert.equal(getSidebarState().expanded.pinned, false);
+    reloadSidebarState();
+    assert.equal(getSidebarState().expanded.pending, false);
+    assert.equal(getSidebarState().expanded.pinned, false);
+    toggleSection("pending");
+    toggleSection("pinned");
+    assert.equal(getSidebarState().expanded.pending, true);
+    assert.equal(getSidebarState().expanded.pinned, true);
+
+    // Custom group expand/collapse toggles and persists.
+    const grp = createCustomGroup("Focus");
+    toggleSection(customSectionId(grp.id));
+    assert.equal(getSidebarState().customGroups.groups[0].expanded, false);
+    toggleSection(customSectionId(grp.id));
+    assert.equal(getSidebarState().customGroups.groups[0].expanded, true);
+
+    // Regression test: revealStuckHeader must NOT intercept clicks when scroller is at top (scrollTop === 0)
+    // even when header has margin-top: 12px (which makes flowTop differ from previous.bottom + 1).
+    const prevGetComputedStyle = globalThis.getComputedStyle;
+    globalThis.getComputedStyle = (node) => node.style ?? { overflowY: "visible", marginTop: "0px", rowGap: "0px" };
+    try {
+      let scrolledBy = null;
+      const scroller = {
+        scrollTop: 0,
+        style: { overflowY: "auto" },
+        parentElement: null,
+        scrollBy: (opts) => { scrolledBy = opts; },
+      };
+      const list = {
+        style: { overflowY: "visible", rowGap: "0px" },
+        parentElement: scroller,
+        getBoundingClientRect: () => ({ top: 40, bottom: 400 }),
+      };
+      const prevRow = { getBoundingClientRect: () => ({ top: 72, bottom: 100 }) };
+      const pinnedHeaderLi = {
+        classList: { contains: (c) => c === "t3-section-sticky" },
+        style: { overflowY: "visible", marginTop: "12px" },
+        parentElement: list,
+        previousElementSibling: prevRow,
+        getBoundingClientRect: () => ({ top: 112, bottom: 144 }),
+      };
+      const dragDiv = { closest: () => pinnedHeaderLi };
+
+      let prevented = false;
+      let stopped = false;
+      revealStuckHeader({
+        target: { closest: () => null },
+        currentTarget: dragDiv,
+        preventDefault: () => { prevented = true; },
+        stopPropagation: () => { stopped = true; },
+      });
+      assert.equal(prevented, false, "un-scrolled sticky header click must not be intercepted");
+      assert.equal(stopped, false);
+      assert.equal(scrolledBy, null);
+
+      // Even when scrolled slightly, a header sitting at its natural margin-top position is NOT stuck.
+      scroller.scrollTop = 20;
+      revealStuckHeader({
+        target: { closest: () => null },
+        currentTarget: dragDiv,
+        preventDefault: () => { prevented = true; },
+        stopPropagation: () => { stopped = true; },
+      });
+      assert.equal(prevented, false);
+
+      // When genuinely scrolled past (header is stuck at top: 36 while its flow position is -80), it DOES scroll back.
+      scroller.scrollTop = 200;
+      prevRow.getBoundingClientRect = () => ({ top: -120, bottom: -92 });
+      pinnedHeaderLi.getBoundingClientRect = () => ({ top: 36, bottom: 68 });
+      revealStuckHeader({
+        target: { closest: () => null },
+        currentTarget: dragDiv,
+        preventDefault: () => { prevented = true; },
+        stopPropagation: () => { stopped = true; },
+      });
+      assert.equal(prevented, true);
+      assert.equal(stopped, true);
+      assert.ok(scrolledBy && scrolledBy.top < -4);
+    } finally {
+      if (prevGetComputedStyle === undefined) delete globalThis.getComputedStyle;
+      else globalThis.getComputedStyle = prevGetComputedStyle;
     }
   });
 });
@@ -1494,7 +1706,7 @@ test("compact row rendering applies .t3-compact-row and preserves full title too
     });
     assert.match(compactCustomRow.props.className, /\bt3-compact-row\b/);
     assert.equal(compactCustomRow.props["data-t3-compact"], "true");
-    assert.equal(compactCustomRow.props.children.props.children[0].props.title, "Full Custom Thread Title");
+    assert.equal(compactCustomRow.props.children.props.children.props.title, "Full Custom Thread Title");
 
     const normalCustomRow = customGroupThreadRow(jsx, "e1:c2", "child", "g1", { compact: false });
     assert.doesNotMatch(normalCustomRow.props.className, /\bt3-compact-row\b/);

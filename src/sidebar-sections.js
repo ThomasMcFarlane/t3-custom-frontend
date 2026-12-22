@@ -184,6 +184,8 @@ function loadInitialState() {
     customGroups,
     orchestratorExpanded: normaliseOrchestratorExpanded(readJson(orchestratorGroupsKey)),
     compactSections: normaliseCompactSections(readJson(compactSectionsKey)),
+    openMenu: null,
+    renamingGroupId: null,
   };
 }
 
@@ -293,6 +295,61 @@ export function toggleSectionCompact(id) {
   return setSectionCompact(key, !isSectionCompact(key));
 }
 
+export function toggleSectionMenu(id, rect = null) {
+  if (typeof id !== "string" || !id) return false;
+  if (state.openMenu?.id === id) {
+    update({ openMenu: null });
+    return false;
+  }
+  const anchor = rect && typeof rect === "object"
+    ? {
+        top: Number(rect.top) || 0,
+        right: Number(rect.right) || 0,
+        bottom: Number(rect.bottom) || 0,
+        left: Number(rect.left) || 0,
+      }
+    : { top: 0, right: 0, bottom: 0, left: 0 };
+  update({ openMenu: { id, rect: anchor } });
+  return true;
+}
+
+export function closeSectionMenu() {
+  if (!state.openMenu) return;
+  update({ openMenu: null });
+}
+
+export function openRenameCustomGroup(groupId) {
+  if (typeof groupId !== "string" || !state.customGroups.groups.some((g) => g.id === groupId)) {
+    return false;
+  }
+  update({ openMenu: null, renamingGroupId: groupId });
+  return true;
+}
+
+export function closeRenameCustomGroup() {
+  if (!state.renamingGroupId) return;
+  update({ renamingGroupId: null });
+}
+
+export function getCustomGroupForThread(threadKey) {
+  if (typeof threadKey !== "string" || !threadKey) return null;
+  const groupId = state.customGroups.assignments[threadKey];
+  if (!groupId) return null;
+  return state.customGroups.groups.find((g) => g.id === groupId) ?? null;
+}
+
+export function appendCustomGroupContextMenu(items, threadKey) {
+  const group = getCustomGroupForThread(threadKey);
+  if (!group || !Array.isArray(items)) return items;
+  return [
+    ...items,
+    {
+      id: "trial:unassign-custom-group",
+      label: `Remove from ${group.name}`,
+    },
+  ];
+}
+
 // Custom named groups CRUD and thread assignment overrides.
 export function createCustomGroup(name, options = {}) {
   const trimmed = typeof name === "string" ? name.trim() : "";
@@ -336,7 +393,13 @@ export function deleteCustomGroup(groupId) {
   const secId = customSectionId(groupId);
   const order = state.order.filter((id) => id !== secId);
   const pinnedGroups = state.pinnedGroups.filter((id) => id !== secId);
-  const next = { customGroups: { groups, assignments }, order, pinnedGroups };
+  const next = {
+    customGroups: { groups, assignments },
+    order,
+    pinnedGroups,
+    ...(state.openMenu?.id === secId ? { openMenu: null } : {}),
+    ...(state.renamingGroupId === groupId ? { renamingGroupId: null } : {}),
+  };
   if (secId in state.compactSections) {
     const compactSections = { ...state.compactSections };
     delete compactSections[secId];
@@ -807,17 +870,23 @@ function scrollParent(node) {
 
 // A stuck header is away from the place that it has in the list flow.
 // A click on it scrolls the list to its section instead of toggling it.
-function revealStuckHeader(event) {
+export function revealStuckHeader(event) {
   if (event.target?.closest?.(".t3-section-actions, .t3-custom-group-input")) return;
-  const header = event.currentTarget.closest("li");
+  const header = event.currentTarget?.closest?.("li");
   if (!header?.classList?.contains?.("t3-section-sticky")) return;
   const scroller = scrollParent(header);
-  if (!scroller) return;
+  if (!scroller || (scroller.scrollTop ?? 0) <= 1) return;
   const previous = header.previousElementSibling;
-  const flowTop = previous ? previous.getBoundingClientRect().bottom + 1
-    : header.parentElement.getBoundingClientRect().top;
+  const headerStyle = getComputedStyle(header);
+  const parentStyle = header.parentElement ? getComputedStyle(header.parentElement) : null;
+  const headerMarginTop = parseFloat(headerStyle?.marginTop) || 0;
+  const parentRowGap = parseFloat(parentStyle?.rowGap) || 0;
+  const flowTop = previous
+    ? previous.getBoundingClientRect().bottom + Math.max(headerMarginTop, parentRowGap)
+    : (header.parentElement?.getBoundingClientRect?.().top ?? 0) + headerMarginTop;
   const offset = flowTop - header.getBoundingClientRect().top;
-  if (Math.abs(offset) < 2) return;
+  // Only intercept when genuinely stuck above its flow position (scrolled past it).
+  if (offset > -4) return;
   event.preventDefault();
   event.stopPropagation();
   scroller.scrollBy({ top: offset, behavior: "smooth" });
@@ -881,26 +950,11 @@ export function customGroupThreadRow(jsx, threadKey, child, groupId, {
     "data-t3-custom-group-id": groupId,
     "data-t3-compact": compact ? "true" : "false",
     ...makeThreadDropHandlers(groupId),
-    children: threadDragWrap(jsx, threadKey, [
-      jsx("div", {
-        className: "t3-custom-thread-main",
-        title: originalTitle || undefined,
-        children: child,
-      }, "main"),
-      jsx("button", {
-        type: "button",
-        className: "t3-section-action-btn t3-custom-thread-unassign",
-        title: "Remove from custom group",
-        "aria-label": "Remove from custom group",
-        "data-t3-unassign-thread": threadKey,
-        onClick: (event) => {
-          event.stopPropagation();
-          event.currentTarget?.blur?.();
-          unassignThreadFromCustomGroup(threadKey);
-        },
-        children: "×",
-      }, "unassign"),
-    ]),
+    children: threadDragWrap(jsx, threadKey, jsx("div", {
+      className: "t3-custom-thread-main",
+      title: originalTitle || undefined,
+      children: child,
+    }, "main")),
   }, `custom-row:${groupId}:${threadKey}`);
 }
 
@@ -913,70 +967,23 @@ export function customGroupEmptyRow(jsx, groupId) {
   }, `custom-empty:${groupId}`);
 }
 
-function isInboxStatusActive(thread, hasPending) {
-  if (hasPending) return true;
-  if (thread?.unread === true || thread?.hasUnread === true) return true;
-  const status = thread?.status ?? thread?.sessionStatus ?? thread?.source?.status ?? "";
-  if (typeof status === "string" && /^(working|running|active|streaming|pending|busy)$/i.test(status)) {
-    return true;
-  }
-  if (thread?.isWorking === true || thread?.isRunning === true || thread?.source?.pendingRuntimeRequest) {
-    return true;
-  }
-  return false;
-}
-
 // Permanent minimal single-line Inbox row pinned at the very top of the sidebar under Search.
+// Renders the native compact thread row directly so its status indicator is 100% native.
 export function inboxTopRow(jsx, thread, {
   key,
-  current = false,
-  hasPending = false,
-  onActivate = () => {},
+  row = null,
 } = {}) {
-  const showDot = isInboxStatusActive(thread, hasPending);
   return jsx("li", {
-    className: "list-none t3-inbox-row",
+    className: "list-none t3-inbox-row t3-compact-row",
     "data-t3-inbox-row": "true",
     "data-t3-thread-key": key,
+    "data-t3-compact": "true",
     "data-thread-selection-safe": true,
-    children: jsx("button", {
-      type: "button",
-      className: current ? "t3-inbox-btn t3-inbox-btn-active" : "t3-inbox-btn",
-      "data-sidebar-row": `inbox:${key}`,
-      "aria-current": current ? "page" : undefined,
-      title: "Inbox",
-      onClick: (event) => {
-        event.currentTarget?.blur?.();
-        onActivate(thread);
-      },
-      children: [
-        jsx("svg", {
-          className: "t3-inbox-icon",
-          viewBox: "0 0 24 24",
-          width: 15,
-          height: 15,
-          fill: "none",
-          stroke: "currentColor",
-          strokeWidth: 1.8,
-          strokeLinecap: "round",
-          strokeLinejoin: "round",
-          "aria-hidden": true,
-          children: [
-            jsx("polyline", { points: "22 12 16 12 14 15 10 15 8 12 2 12" }, "tray"),
-            jsx("path", {
-              d: "M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z",
-            }, "box"),
-          ],
-        }, "icon"),
-        jsx("span", { className: "t3-inbox-label", children: "Inbox" }, "label"),
-        showDot
-          ? jsx("span", {
-              className: hasPending ? "t3-inbox-status-dot t3-inbox-status-pending" : "t3-inbox-status-dot",
-              "aria-label": hasPending ? "Needs input" : "Active",
-            }, "dot")
-          : null,
-      ],
-    }, "btn"),
+    title: typeof thread?.title === "string" && thread.title.trim() ? thread.title.trim() : "Inbox",
+    children: jsx("div", {
+      className: "t3-inbox-main",
+      children: row,
+    }, "main"),
   }, "trial-inbox-row");
 }
 
@@ -1039,22 +1046,7 @@ export function orchestratorParentRow(jsx, orchestratorKey, child, {
         }, "chev"),
       }, "toggle")
     : null;
-  const unassignBtn = customGroupId
-    ? jsx("button", {
-        type: "button",
-        className: "t3-section-action-btn t3-custom-thread-unassign",
-        title: "Remove from custom group",
-        "aria-label": "Remove from custom group",
-        "data-t3-unassign-thread": orchestratorKey,
-        onClick: (event) => {
-          event.stopPropagation();
-          event.currentTarget?.blur?.();
-          unassignThreadFromCustomGroup(orchestratorKey);
-        },
-        children: "×",
-      }, "unassign")
-    : null;
-  const parts = [toggleBtn, mainNode, unassignBtn].filter(Boolean);
+  const parts = [toggleBtn, mainNode].filter(Boolean);
   const content = parts.length === 1 ? parts[0] : parts;
   const rowClasses = [
     "list-none",
@@ -1169,11 +1161,118 @@ export function createFooterNewGroupButton(doc, onClick) {
   return li;
 }
 
+function sectionMenuItems(jsx, id) {
+  const locked = LOCKED_TOP_SECTIONS.includes(id);
+  const pinned = !locked && isGroupPinned(id);
+  const compact = isSectionCompact(id);
+  const customId = parseCustomGroupId(id);
+  const items = [];
+  if (!locked) {
+    items.push(
+      jsx("button", {
+        type: "button",
+        role: "menuitem",
+        className: "t3-section-menu-item",
+        "data-t3-menu-action": "pin",
+        onClick: (event) => {
+          event.stopPropagation();
+          toggleGroupPin(id);
+          closeSectionMenu();
+        },
+        children: [
+          jsx("span", { className: "t3-section-menu-item-label", children: pinned ? "Unpin" : "Pin to top" }, "label"),
+        ],
+      }, "pin"),
+    );
+  }
+  items.push(
+    jsx("button", {
+      type: "button",
+      role: "menuitemcheckbox",
+      "aria-checked": compact,
+      className: "t3-section-menu-item",
+      "data-t3-menu-action": "compact",
+      onClick: (event) => {
+        event.stopPropagation();
+        toggleSectionCompact(id);
+        closeSectionMenu();
+      },
+      children: [
+        jsx("span", { className: "t3-section-menu-item-label", children: "Compact mode" }, "label"),
+        jsx("span", {
+          className: compact ? "t3-section-menu-check t3-section-menu-check-on" : "t3-section-menu-check",
+          "aria-hidden": true,
+          children: compact ? "✓" : "",
+        }, "check"),
+      ],
+    }, "compact"),
+  );
+  if (customId) {
+    items.push(
+      jsx("div", { className: "t3-section-menu-sep", role: "separator" }, "sep"),
+      jsx("button", {
+        type: "button",
+        role: "menuitem",
+        className: "t3-section-menu-item",
+        "data-t3-menu-action": "rename",
+        onClick: (event) => {
+          event.stopPropagation();
+          openRenameCustomGroup(customId);
+        },
+        children: [
+          jsx("span", { className: "t3-section-menu-item-label", children: "Rename" }, "label"),
+        ],
+      }, "rename"),
+      jsx("button", {
+        type: "button",
+        role: "menuitem",
+        className: "t3-section-menu-item t3-section-menu-item-danger",
+        "data-t3-menu-action": "delete",
+        onClick: (event) => {
+          event.stopPropagation();
+          deleteCustomGroup(customId);
+          closeSectionMenu();
+        },
+        children: [
+          jsx("span", { className: "t3-section-menu-item-label", children: "Delete" }, "label"),
+        ],
+      }, "delete"),
+    );
+  }
+  return items;
+}
+
+export function sectionMenuPopoverStyle(rect, viewport = null) {
+  const vw = viewport?.width ?? (typeof window !== "undefined" ? window.innerWidth : 1280);
+  const vh = viewport?.height ?? (typeof window !== "undefined" ? window.innerHeight : 800);
+  const menuWidth = 176;
+  const menuHeight = 160;
+  const pad = 8;
+  const rawLeft = (rect?.right ?? menuWidth) - menuWidth;
+  const left = Math.max(pad, Math.min(rawLeft, vw - menuWidth - pad));
+  const belowTop = (rect?.bottom ?? 0) + 4;
+  const top = belowTop + menuHeight > vh - pad
+    ? Math.max(pad, (rect?.top ?? 0) - menuHeight - 4)
+    : Math.max(pad, belowTop);
+  return { top: `${Math.round(top)}px`, left: `${Math.round(left)}px` };
+}
+
 export function CustomGroupCreator({ React, jsx }) {
+  const sidebarState = typeof React.useSyncExternalStore === "function"
+    ? useSidebarSections(React)
+    : getSidebarState();
   const [creating, setCreating] = React.useState(false);
   const [draft, setDraft] = React.useState("");
   const [compact, setCompact] = React.useState(false);
+  const [renameDraft, setRenameDraft] = React.useState("");
   const anchorRef = React.useRef(null);
+  const renameInputRef = React.useRef(null);
+  const menuRef = React.useRef(null);
+
+  const openMenu = sidebarState.openMenu;
+  const renamingGroup = sidebarState.renamingGroupId
+    ? sidebarState.customGroups.groups.find((g) => g.id === sidebarState.renamingGroupId) ?? null
+    : null;
 
   React.useEffect(() => {
     if (typeof document === "undefined") return;
@@ -1210,6 +1309,38 @@ export function CustomGroupCreator({ React, jsx }) {
     };
   }, []);
 
+  React.useEffect(() => {
+    if (!openMenu || typeof document === "undefined") return;
+    const onPointerDown = (event) => {
+      if (menuRef.current?.contains?.(event.target)) return;
+      if (event.target?.closest?.("[data-t3-section-menu]")) return;
+      closeSectionMenu();
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") closeSectionMenu();
+    };
+    const onScroll = () => closeSectionMenu();
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener?.("scroll", onScroll, true);
+    window.addEventListener?.("resize", onScroll);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener?.("scroll", onScroll, true);
+      window.removeEventListener?.("resize", onScroll);
+    };
+  }, [openMenu?.id]);
+
+  React.useEffect(() => {
+    if (!renamingGroup) return;
+    setRenameDraft(renamingGroup.name);
+    queueMicrotask(() => {
+      renameInputRef.current?.focus?.();
+      renameInputRef.current?.select?.();
+    });
+  }, [renamingGroup?.id]);
+
   const close = () => {
     setDraft("");
     setCompact(false);
@@ -1221,89 +1352,174 @@ export function CustomGroupCreator({ React, jsx }) {
     close();
   };
 
+  const closeRename = () => {
+    setRenameDraft("");
+    closeRenameCustomGroup();
+  };
+
+  const submitRename = () => {
+    const trimmed = renameDraft.trim();
+    if (renamingGroup && trimmed) {
+      renameCustomGroup(renamingGroup.id, trimmed);
+    }
+    closeRename();
+  };
+
+  const createModal = creating
+    ? jsx("div", {
+        className: "t3-custom-group-modal-backdrop",
+        onClick: (event) => {
+          if (event.target === event.currentTarget) close();
+        },
+        children: jsx("div", {
+          className: "t3-custom-group-modal",
+          role: "dialog",
+          "aria-modal": true,
+          "aria-label": "New group",
+          children: jsx("form", {
+            className: "t3-custom-group-form",
+            onSubmit: (event) => {
+              event.preventDefault();
+              submit();
+            },
+            children: [
+              jsx("div", { className: "t3-custom-group-modal-title", children: "New group" }, "title"),
+              jsx("input", {
+                type: "text",
+                className: "t3-custom-group-input",
+                placeholder: "Group name…",
+                value: draft,
+                autoFocus: true,
+                onChange: (event) => setDraft(event.target.value),
+                onKeyDown: (event) => {
+                  if (event.key === "Escape") close();
+                },
+              }, "input"),
+              jsx("label", {
+                className: "t3-custom-group-compact-option",
+                title: "Show threads in this group as single-line rows",
+                children: [
+                  jsx("input", {
+                    type: "checkbox",
+                    className: "t3-custom-group-compact-checkbox",
+                    "data-t3-custom-group-compact": "true",
+                    checked: compact,
+                    onChange: (event) => setCompact(Boolean(event.target.checked)),
+                  }, "checkbox"),
+                  jsx("span", {
+                    className: "t3-custom-group-compact-text",
+                    children: [
+                      jsx("span", {
+                        className: "t3-custom-group-compact-label",
+                        children: "Compact mode",
+                      }, "label"),
+                      jsx("span", {
+                        className: "t3-custom-group-compact-hint",
+                        children: "Single-line rows with icon, title, and status dot",
+                      }, "hint"),
+                    ],
+                  }, "text"),
+                ],
+              }, "compact"),
+              jsx("div", {
+                className: "t3-custom-group-modal-actions",
+                children: [
+                  jsx("button", {
+                    type: "button",
+                    className: "t3-custom-group-modal-btn",
+                    onClick: close,
+                    children: "Cancel",
+                  }, "cancel"),
+                  jsx("button", {
+                    type: "submit",
+                    className: "t3-custom-group-modal-btn t3-custom-group-modal-btn-primary",
+                    disabled: !draft.trim(),
+                    children: "Create",
+                  }, "create"),
+                ],
+              }, "actions"),
+            ],
+          }),
+        }),
+      }, "create-modal")
+    : null;
+
+  const renameModal = renamingGroup
+    ? jsx("div", {
+        className: "t3-custom-group-modal-backdrop",
+        "data-t3-rename-group-modal": "true",
+        onClick: (event) => {
+          if (event.target === event.currentTarget) closeRename();
+        },
+        children: jsx("div", {
+          className: "t3-custom-group-modal",
+          role: "dialog",
+          "aria-modal": true,
+          "aria-label": "Rename group",
+          children: jsx("form", {
+            className: "t3-custom-group-form",
+            onSubmit: (event) => {
+              event.preventDefault();
+              submitRename();
+            },
+            children: [
+              jsx("div", { className: "t3-custom-group-modal-title", children: "Rename group" }, "title"),
+              jsx("input", {
+                ref: renameInputRef,
+                type: "text",
+                className: "t3-custom-group-input",
+                "data-t3-rename-group-input": "true",
+                placeholder: "Group name…",
+                value: renameDraft,
+                autoFocus: true,
+                onChange: (event) => setRenameDraft(event.target.value),
+                onKeyDown: (event) => {
+                  if (event.key === "Escape") closeRename();
+                },
+              }, "input"),
+              jsx("div", {
+                className: "t3-custom-group-modal-actions",
+                children: [
+                  jsx("button", {
+                    type: "button",
+                    className: "t3-custom-group-modal-btn",
+                    onClick: closeRename,
+                    children: "Cancel",
+                  }, "cancel"),
+                  jsx("button", {
+                    type: "submit",
+                    className: "t3-custom-group-modal-btn t3-custom-group-modal-btn-primary",
+                    disabled: !renameDraft.trim(),
+                    children: "Save",
+                  }, "save"),
+                ],
+              }, "actions"),
+            ],
+          }),
+        }),
+      }, "rename-modal")
+    : null;
+
+  const menuPopover = openMenu
+    ? jsx("div", {
+        ref: menuRef,
+        role: "menu",
+        className: "t3-section-menu-popover",
+        "data-t3-section-menu-popover": openMenu.id,
+        style: sectionMenuPopoverStyle(openMenu.rect),
+        onClick: (event) => event.stopPropagation(),
+        children: sectionMenuItems(jsx, openMenu.id),
+      }, "section-menu")
+    : null;
+
+  const overlays = [createModal, renameModal, menuPopover].filter(Boolean);
+
   return jsx("li", {
     ref: anchorRef,
     className: "list-none t3-custom-group-creator-anchor",
     "data-thread-selection-safe": true,
-    "aria-hidden": !creating || undefined,
-    children: creating
-      ? jsx("div", {
-          className: "t3-custom-group-modal-backdrop",
-          onClick: (event) => {
-            if (event.target === event.currentTarget) close();
-          },
-          children: jsx("div", {
-            className: "t3-custom-group-modal",
-            role: "dialog",
-            "aria-modal": true,
-            "aria-label": "New group",
-            children: jsx("form", {
-              className: "t3-custom-group-form",
-              onSubmit: (event) => {
-                event.preventDefault();
-                submit();
-              },
-              children: [
-                jsx("div", { className: "t3-custom-group-modal-title", children: "New group" }, "title"),
-                jsx("input", {
-                  type: "text",
-                  className: "t3-custom-group-input",
-                  placeholder: "Group name…",
-                  value: draft,
-                  autoFocus: true,
-                  onChange: (event) => setDraft(event.target.value),
-                  onKeyDown: (event) => {
-                    if (event.key === "Escape") close();
-                  },
-                }, "input"),
-                jsx("label", {
-                  className: "t3-custom-group-compact-option",
-                  title: "Show threads in this group as single-line rows",
-                  children: [
-                    jsx("input", {
-                      type: "checkbox",
-                      className: "t3-custom-group-compact-checkbox",
-                      "data-t3-custom-group-compact": "true",
-                      checked: compact,
-                      onChange: (event) => setCompact(Boolean(event.target.checked)),
-                    }, "checkbox"),
-                    jsx("span", {
-                      className: "t3-custom-group-compact-text",
-                      children: [
-                        jsx("span", {
-                          className: "t3-custom-group-compact-label",
-                          children: "Compact mode",
-                        }, "label"),
-                        jsx("span", {
-                          className: "t3-custom-group-compact-hint",
-                          children: "Single-line rows with icon, title, and status dot",
-                        }, "hint"),
-                      ],
-                    }, "text"),
-                  ],
-                }, "compact"),
-                jsx("div", {
-                  className: "t3-custom-group-modal-actions",
-                  children: [
-                    jsx("button", {
-                      type: "button",
-                      className: "t3-custom-group-modal-btn",
-                      onClick: close,
-                      children: "Cancel",
-                    }, "cancel"),
-                    jsx("button", {
-                      type: "submit",
-                      className: "t3-custom-group-modal-btn t3-custom-group-modal-btn-primary",
-                      disabled: !draft.trim(),
-                      children: "Create",
-                    }, "create"),
-                  ],
-                }, "actions"),
-              ],
-            }),
-          }),
-        })
-      : null,
+    "aria-hidden": overlays.length === 0 || undefined,
+    children: overlays.length === 0 ? null : overlays.length === 1 ? overlays[0] : overlays,
   });
 }
 
@@ -1311,111 +1527,44 @@ export function customGroupCreatorRow(jsx, React) {
   return jsx(CustomGroupCreator, { React, jsx }, "t3-custom-group-creator");
 }
 
-function compactToggleIcon(jsx, compact) {
+function threeDotMenuIcon(jsx) {
   return jsx("svg", {
-    className: "t3-section-compact-icon",
-    "data-compact": compact ? "true" : "false",
+    className: "t3-section-menu-icon",
     viewBox: "0 0 16 16",
-    width: 12,
-    height: 12,
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: 1.6,
-    strokeLinecap: "round",
+    width: 14,
+    height: 14,
+    fill: "currentColor",
     "aria-hidden": true,
-    children: compact
-      ? [
-          jsx("path", { d: "M2.5 5h11" }, "line1"),
-          jsx("path", { d: "M2.5 11h11" }, "line2"),
-        ]
-      : [
-          jsx("path", { d: "M2.5 4h11" }, "line1"),
-          jsx("path", { d: "M2.5 8h11" }, "line2"),
-          jsx("path", { d: "M2.5 12h11" }, "line3"),
-        ],
+    children: [
+      jsx("circle", { cx: 3.5, cy: 8, r: 1.25 }, "d1"),
+      jsx("circle", { cx: 8, cy: 8, r: 1.25 }, "d2"),
+      jsx("circle", { cx: 12.5, cy: 8, r: 1.25 }, "d3"),
+    ],
   }, "icon");
 }
 
 function sectionActionButtons(jsx, id) {
-  const locked = LOCKED_TOP_SECTIONS.includes(id);
-  const pinned = !locked && isGroupPinned(id);
-  const compact = isSectionCompact(id);
-  const customId = parseCustomGroupId(id);
-  const compactLabel = compact ? "Disable compact mode" : "Enable compact mode";
-  const buttons = [
-    jsx("button", {
-      type: "button",
-      className: compact
-        ? "t3-section-action-btn t3-section-compact-btn t3-section-compact-active"
-        : "t3-section-action-btn t3-section-compact-btn",
-      "data-t3-group-compact": id,
-      "data-compact": compact ? "true" : "false",
-      "aria-pressed": compact,
-      "aria-label": compactLabel,
-      title: compactLabel,
-      onClick: (event) => {
-        event.stopPropagation();
-        event.currentTarget?.blur?.();
-        toggleSectionCompact(id);
-      },
-      children: compactToggleIcon(jsx, compact),
-    }, "compact"),
-  ];
-  if (!locked) {
-    buttons.push(
-      jsx("button", {
-        type: "button",
-        className: "t3-section-action-btn",
-        "data-t3-group-pin": id,
-        "aria-pressed": pinned,
-        "aria-label": pinned ? "Unpin group" : "Pin group",
-        title: pinned ? "Unpin group" : "Pin group",
-        onClick: (event) => {
-          event.stopPropagation();
-          event.currentTarget?.blur?.();
-          toggleGroupPin(id);
-        },
-        children: pinned ? "★" : "☆",
-      }, "pin"),
-    );
-  }
-  if (customId) {
-    const current = state.customGroups.groups.find((g) => g.id === customId);
-    buttons.push(
-      jsx("button", {
-        type: "button",
-        className: "t3-section-action-btn",
-        "data-t3-group-rename": customId,
-        "aria-label": "Rename group",
-        title: "Rename group",
-        onClick: (event) => {
-          event.stopPropagation();
-          event.currentTarget?.blur?.();
-          const nextName = globalThis.prompt?.("Rename group", current?.name ?? "");
-          if (nextName && nextName.trim()) renameCustomGroup(customId, nextName);
-        },
-        children: "✎",
-      }, "rename"),
-      jsx("button", {
-        type: "button",
-        className: "t3-section-action-btn",
-        "data-t3-group-delete": customId,
-        "aria-label": "Delete group",
-        title: "Delete group",
-        onClick: (event) => {
-          event.stopPropagation();
-          event.currentTarget?.blur?.();
-          deleteCustomGroup(customId);
-        },
-        children: "×",
-      }, "delete"),
-    );
-  }
+  const isOpen = state.openMenu?.id === id;
   return jsx("span", {
     className: "t3-section-actions",
-    "data-pinned": pinned ? "true" : "false",
-    "data-compact": compact ? "true" : "false",
-    children: buttons,
+    "data-menu-open": isOpen ? "true" : "false",
+    children: jsx("button", {
+      type: "button",
+      className: "t3-section-action-btn t3-section-menu-btn",
+      "data-t3-section-menu": id,
+      "aria-haspopup": "menu",
+      "aria-expanded": isOpen,
+      "aria-label": "Section options",
+      title: "Section options",
+      draggable: false,
+      onClick: (event) => {
+        event.stopPropagation();
+        const rect = event.currentTarget?.getBoundingClientRect?.() ?? null;
+        event.currentTarget?.blur?.();
+        toggleSectionMenu(id, rect);
+      },
+      children: threeDotMenuIcon(jsx),
+    }, "menu"),
   }, "actions");
 }
 
@@ -1423,12 +1572,14 @@ export function sectionDragWrap(jsx, id, child) {
   const locked = LOCKED_TOP_SECTIONS.includes(id);
   const customId = parseCustomGroupId(id);
   const canAcceptThreadDrop = Boolean(customId) || id === "everything" || id === "orchestrators";
+  const menuOpen = state.openMenu?.id === id;
   return jsx("div", {
     className: "t3-section-drag",
     "data-t3-section": id,
     "data-t3-section-pinned": isGroupPinned(id) ? "true" : "false",
     "data-t3-section-compact": isSectionCompact(id) ? "true" : "false",
-    draggable: !locked,
+    "data-menu-open": menuOpen ? "true" : "false",
+    draggable: !locked && !menuOpen,
     title: locked ? undefined : "Drag to reorder sections",
     onClickCapture: revealStuckHeader,
     onDragStart: (event) => {

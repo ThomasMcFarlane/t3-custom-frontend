@@ -104,7 +104,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   display: flex;
   align-items: center;
   min-width: 0;
-  height: var(--t3-inbox-height, 2.25rem);
+  min-height: var(--t3-inbox-height, 2.25rem);
   margin-inline: calc(-1 * var(--sidebar-content-inset, 0.5rem));
   padding: 2px calc(var(--sidebar-content-inset, 0.5rem) + 0.125rem);
   overflow-x: clip;
@@ -114,55 +114,10 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   background-size: var(--surface-grain-size);
   border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
-.t3-inbox-btn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  height: 100%;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--control-radius, 6px);
-  background: transparent;
-  color: var(--sidebar-foreground, var(--foreground));
-  font-size: 13px;
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-  overflow: hidden;
-  transition: background-color 120ms ease;
-}
-.t3-inbox-btn:hover {
-  background: var(--sidebar-row-hover, var(--accent));
-}
-.t3-inbox-btn-active {
-  background: var(--sidebar-row-active, var(--accent));
-}
-.t3-inbox-btn:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-.t3-inbox-icon {
-  flex: none;
-  color: var(--sidebar-muted-foreground, var(--muted-foreground));
-}
-.t3-inbox-label {
+.t3-inbox-main {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.t3-inbox-status-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 9999px;
-  background: var(--ring, #3b82f6);
-}
-.t3-inbox-status-pending {
-  background: #f59e0b;
 }
 
 .t3-section-header {
@@ -218,20 +173,25 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 1px;
-  opacity: 0.45;
-  transition: opacity 120ms ease;
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease, width 120ms ease;
 }
 .t3-section-drag:hover .t3-section-actions,
 .t3-section-drag:has(:focus-visible) .t3-section-actions,
-.t3-section-actions[data-pinned="true"] {
+.t3-section-drag[data-menu-open="true"] .t3-section-actions,
+.t3-section-actions[data-menu-open="true"] {
+  width: 22px;
   opacity: 1;
+  pointer-events: auto;
 }
 .t3-section-action-btn {
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: 0;
   border-radius: 4px;
@@ -249,24 +209,77 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
-.t3-section-action-btn[aria-pressed="true"] {
+.t3-section-menu-icon {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+.t3-section-menu-popover {
+  position: fixed;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  min-width: 168px;
+  max-width: min(220px, calc(100vw - 16px));
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--popover, var(--background));
+  color: var(--popover-foreground, var(--foreground));
+  box-shadow: 0 10px 28px color-mix(in srgb, #000 28%, transparent);
+}
+.t3-section-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 450;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+.t3-section-menu-item:hover,
+.t3-section-menu-item:focus-visible {
+  background: var(--accent);
+  color: var(--accent-foreground, var(--foreground));
+  outline: none;
+}
+.t3-section-menu-item-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3-section-menu-check {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.t3-section-menu-check-on {
   color: var(--foreground);
 }
-.t3-section-compact-btn {
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+.t3-section-menu-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--border);
 }
-.t3-section-drag:hover .t3-section-compact-btn,
-.t3-section-drag:has(:focus-visible) .t3-section-compact-btn,
-.t3-section-compact-btn:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
+.t3-section-menu-item-danger {
+  color: var(--destructive, #ef4444);
 }
-.t3-section-compact-icon {
-  display: block;
-  width: 12px;
-  height: 12px;
+.t3-section-menu-item-danger:hover,
+.t3-section-menu-item-danger:focus-visible {
+  background: color-mix(in srgb, var(--destructive, #ef4444) 14%, transparent);
+  color: var(--destructive, #ef4444);
 }
 
 /* Locked top sections and pinned group headers stick to the top of the list in section order. */
@@ -313,15 +326,6 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-}
-.t3-custom-thread-unassign {
-  flex: none;
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-.t3-custom-thread-row:hover .t3-custom-thread-unassign,
-.t3-custom-thread-row:has(:focus-visible) .t3-custom-thread-unassign {
-  opacity: 1;
 }
 .t3-custom-group-empty {
   padding: 4px 10px;
@@ -526,7 +530,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 @media (prefers-reduced-motion: reduce) {
   .t3-orchestrator-toggle,
   .t3-orchestrator-chevron,
-  .t3-section-compact-btn {
+  .t3-section-actions {
     transition: none;
   }
 }
@@ -539,7 +543,8 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
     opacity: 1;
     pointer-events: auto;
   }
-  .t3-section-compact-btn {
+  .t3-section-actions {
+    width: 22px;
     opacity: 0.7;
     pointer-events: auto;
   }

@@ -145,6 +145,8 @@ class PatcherTests(unittest.TestCase):
             "orchestratorChildrenGroup",
             "orchestratorChildRow",
             "toggleCustomGroupExpanded",
+            "appendCustomGroupContextMenu",
+            "unassignThreadFromCustomGroup",
         ):
             self.assertIn(symbol, main_prefix)
 
@@ -201,8 +203,10 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("@media (hover: none)", css)
         self.assertNotIn(".t3-orchestrator-badge", css)
         self.assertIn(".t3-compact-row .group\\/sidebar-status-slot > :first-child", css)
-        self.assertIn(".t3-section-compact-btn", css)
+        self.assertIn(".t3-section-menu-popover", css)
         self.assertIn(".t3-custom-group-compact-option", css)
+        self.assertNotIn(".t3-inbox-status-dot", css)
+        self.assertNotIn(".t3-custom-thread-unassign", css)
         self.assertNotIn(".t3-sticky-top-2 {", css)
 
     def test_patch_reply_chips_registers_module_and_transforms_timeline(self):

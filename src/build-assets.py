@@ -94,7 +94,7 @@ def main(argv=None):
     assert code.count('Gn.length+qn.length+Jn.length+Yn.length') == 2
     code = code.replace('Gn.length+qn.length+Jn.length+Yn.length', '(trialInboxThread?1:0)+trialCount+trialCustomGroupThreads.size+Gn.length+qn.length+Jn.length+Yn.length')
     replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded,...g.visibleChildren.map(c=>c.key)]).join("\\n"),JSON.stringify(trialSections.customGroups),...yo.slice(1)].join(`\\0`)')
-    replace_once('let Do=Eo.join(`:`)', 'let Do=[trialExpanded,JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.compactSections),...Eo].join(`:`)')
+    replace_once('let Do=Eo.join(`:`)', 'let Do=[trialExpanded,JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.compactSections),...Eo].join(`:`)')
     replace_once('s=r||!o?hY:gY,c;', 's=r==="all"?trialOrchestratorSortDisabled:r||!o?hY:gY,c;')
     replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 'trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
     # The thread context menu looks the thread up in the visible list (tr). Pending,
@@ -109,8 +109,8 @@ def main(argv=None):
     replace_once('groupTint:he?pm(o?.group.icon):void 0,layout:Cn,section:n,', 'groupTint:he?pm(o?.group.icon):void 0,layout:trialLayout??Cn,section:n,')
     replace_once('navigationParent:o?.id??r??', 'navigationParent:(inTrialShelf?"shelf:"+inTrialShelf:undefined)??o?.id??r??')
     replace_once('onThreadClick:ea,onThreadActivate:Ii,',
-                 'onThreadClick:inTrialShelf==="pending"?(...x)=>(selectPendingThread(t),ea(...x)):ea,'
-                 'onThreadActivate:inTrialShelf==="pending"?(...x)=>(selectPendingThread(t),Ii(...x)):Ii,')
+                 'onThreadClick:(inTrialShelf==="pending"||inTrialShelf==="inbox")?(...x)=>(selectPendingThread(t),ea(...x)):ea,'
+                 'onThreadActivate:(inTrialShelf==="pending"||inTrialShelf==="inbox")?(...x)=>(selectPendingThread(t),Ii(...x)):Ii,')
     replace_once(
         'onFileDropThreads:Bi},i)},n=Ca||e?',
         'onFileDropThreads:Bi},inTrialShelf?inTrialShelf+":"+i:i)},'
@@ -156,16 +156,10 @@ def main(argv=None):
           }
           return root===thread?thread:{...thread,title:root.title+" / "+thread.title};
         };
-        const trialInboxHasPending=Boolean(trialInboxKey)&&trialPending.some(req=>lc(Nd(req.ref.environmentId,req.ref.threadId))===trialInboxKey);
         if(trialInboxThread&&trialInboxKey){
           a.push(inboxTopRow(Q.jsx,trialInboxThread,{
             key:trialInboxKey,
-            current:trialInboxKey===Vt,
-            hasPending:trialInboxHasPending,
-            onActivate:()=>{
-              if(trialInboxHasPending)selectPendingThread(trialInboxThread);
-              Ii({environmentId:trialInboxThread.environmentId,threadId:trialInboxThread.id});
-            },
+            row:trialBaseRow(trialInboxThread,"active",undefined,"inbox",orchestratorCardLayout),
           }));
         }
         const trialFilteredPending=trialInboxKey
