@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -981,4 +982,42 @@ test("partitionSidebarThreads excludes naturally-settled threads and non-subagen
   assert.equal(result.claimedKeys.has("hq0:sub-naturally-settled"), false);
   assert.equal(result.claimedKeys.has("hq0:fork-naturally-settled"), false);
   assert.equal(result.claimedKeys.has("hq0:fork-active"), false);
+});
+
+test("chat-splits.css keeps tree connectors unclipped and preserves status dots and icons", () => {
+  const css = readFileSync(new URL("../src/chat-splits.css", import.meta.url), "utf8");
+
+  const treeBlock = css.match(/\.t3-orchestrator-tree\s*\{([^}]*)\}/);
+  assert.ok(treeBlock, "expected .t3-orchestrator-tree rule");
+  assert.match(treeBlock[1], /padding:\s*0;/);
+
+  const childBodies = [...css.matchAll(/\.t3-orchestrator-child\s*\{([^}]*)\}/g)]
+    .map((m) => m[1])
+    .join("\n");
+  assert.ok(childBodies.length > 0, "expected .t3-orchestrator-child rule");
+  assert.match(childBodies, /padding-left:\s*12px;/);
+  assert.match(childBodies, /overflow-x:\s*clip;/);
+
+  const connectorBlock = css.match(/\.t3-orchestrator-child::before\s*\{([^}]*)\}/);
+  assert.ok(connectorBlock, "expected .t3-orchestrator-child::before rule");
+  assert.match(connectorBlock[1], /left:\s*0;/);
+  assert.match(connectorBlock[1], /width:\s*8px;/);
+  assert.doesNotMatch(connectorBlock[1], /left:\s*-/);
+
+  assert.match(
+    css,
+    /\.t3-orchestrator-row\s+\.group\\\/sidebar-status-slot\s*>\s*:first-child\s*>\s*span\s*>\s*span:not\(\.rounded-full\)/,
+  );
+  assert.match(
+    css,
+    /\.t3-orchestrator-row\s+\.group\\\/sidebar-status-slot\s*>\s*:first-child\s*>\s*button\s*>\s*span:not\(\.rounded-full\)/,
+  );
+  assert.doesNotMatch(
+    css,
+    /\.group\\\/sidebar-status-slot\s*>\s*:first-child\s*>\s*span\s*>\s*span\s*\{/,
+  );
+  assert.match(
+    css,
+    /\.t3-orchestrator-row\s+\.group\\\/sidebar-status-slot\s*>\s*:first-child\s+svg\s*\{/,
+  );
 });

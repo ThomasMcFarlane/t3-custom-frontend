@@ -343,17 +343,19 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 .t3-orchestrator-row [data-testid="sidebar-row-card"] > div > div:nth-child(n+2) {
   display: none;
 }
-/* Strip status label text and elapsed duration text at rest; keep compact status icon SVG only. */
+/* Strip status label text and elapsed duration text at rest; keep compact status icon SVG or dot only. */
 .t3-orchestrator-row .group\/sidebar-status-slot > :first-child {
   font-size: 0;
   line-height: 0;
 }
-.t3-orchestrator-row .group\/sidebar-status-slot > :first-child > span {
+.t3-orchestrator-row .group\/sidebar-status-slot > :first-child > span,
+.t3-orchestrator-row .group\/sidebar-status-slot > :first-child > button {
   gap: 0;
   font-size: 0;
   line-height: 0;
 }
-.t3-orchestrator-row .group\/sidebar-status-slot > :first-child > span > span {
+.t3-orchestrator-row .group\/sidebar-status-slot > :first-child > span > span:not(.rounded-full),
+.t3-orchestrator-row .group\/sidebar-status-slot > :first-child > button > span:not(.rounded-full) {
   display: none;
 }
 .t3-orchestrator-row .group\/sidebar-status-slot > :first-child svg {
@@ -393,19 +395,20 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   gap: 1px;
   min-width: 0;
   margin: 2px 0 4px 14px;
-  padding: 0 0 0 12px;
+  padding: 0;
   list-style: none;
   border-left: 1px solid color-mix(in srgb, var(--border) 85%, var(--foreground) 15%);
 }
 .t3-orchestrator-child {
   position: relative;
   min-width: 0;
+  padding-left: 12px;
   overflow-x: clip;
 }
 .t3-orchestrator-child::before {
   content: "";
   position: absolute;
-  left: -12px;
+  left: 0;
   top: 50%;
   width: 8px;
   height: 1px;
