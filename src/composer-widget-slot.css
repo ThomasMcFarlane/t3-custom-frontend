@@ -21,6 +21,7 @@
 }
 
 .t3-composer-embed-item {
+  position: relative;
   width: 100%;
   min-width: 0;
   max-width: 100%;
@@ -32,6 +33,33 @@
 .t3-composer-embed-item[data-visible="false"] {
   display: none;
   height: 0;
+}
+
+.t3-composer-embed-unpin {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.45;
+  cursor: pointer;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.t3-composer-embed-unpin:hover,
+.t3-composer-embed-unpin:focus-visible {
+  opacity: 1;
+  background: var(--accent);
+  color: var(--foreground);
 }
 
 .t3-composer-embed-frame {

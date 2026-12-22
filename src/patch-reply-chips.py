@@ -336,6 +336,7 @@ def wrap_assistant_markdown(code: str) -> str:
         f"isStreaming:{is_streaming_prop},"
         f"timelineEntries:{ctx_var}.trialTimelineEntries,"
         f"listRef:{ctx_var}.listRef,"
+        f"chatKey:{ctx_var}.routeThreadKey,"
         f"renderMarkdown:trialReplyText=>(0,{jsx_var}.jsx)({md_comp},{{...({props_literal}),text:trialReplyText}})"
         f"}})"
     )
@@ -345,7 +346,7 @@ def wrap_assistant_markdown(code: str) -> str:
         updated,
         call_start,
         new_call_end,
-        [f"{ctx_var}.trialTimelineEntries", f"{ctx_var}.listRef"],
+        [f"{ctx_var}.trialTimelineEntries", f"{ctx_var}.listRef", f"{ctx_var}.routeThreadKey"],
     )
 
 

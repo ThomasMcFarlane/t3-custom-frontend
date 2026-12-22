@@ -4,38 +4,83 @@ import test from "node:test";
 import {
   DEFAULT_EMBED_HEIGHT,
   MIN_WIDGET_HEIGHT,
+  PINNED_WIDGET_STORAGE_PREFIX,
   WIDGET_PROTOCOL,
   buildEmbedUrl,
   buildWidgetContextMessage,
-  createEmbedConfigStore,
   createPinnedWidgetStore,
   createThemeStore,
   deriveProjectKey,
-  normaliseComposerEmbeds,
+  normalisePinnedWidget,
+  parseAllowedWidgetUrl,
   parseWidgetStateMessage,
 } from "../src/composer-widget-slot.mjs";
 
-test("normaliseComposerEmbeds accepts only http/https URLs and deduplicates ids", () => {
-  const result = normaliseComposerEmbeds([
-    { id: "primary", url: "https://widgets.example.com/bar?mode=compact" },
-    { id: "primary", url: "https://other.example.com/dup" },
-    { id: "xss", url: "javascript:alert(1)" },
-    { id: "file", url: "file:///etc/passwd" },
-    { id: "local", url: "http://127.0.0.1:4100/embed" },
-    { id: "", url: "https://widgets.example.com/no-id" },
-  ]);
-  assert.deepEqual(result, [
+function createMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => {
+      map.set(key, String(value));
+    },
+    removeItem: (key) => {
+      map.delete(key);
+    },
+    dump: () => Object.fromEntries(map.entries()),
+  };
+}
+
+test("parseAllowedWidgetUrl accepts only http/https URLs", () => {
+  assert.deepEqual(
+    parseAllowedWidgetUrl("https://widgets.example.com/bar?mode=compact"),
     {
-      id: "primary",
       url: "https://widgets.example.com/bar?mode=compact",
       origin: "https://widgets.example.com",
     },
+  );
+  assert.deepEqual(
+    parseAllowedWidgetUrl("http://127.0.0.1:4100/embed"),
     {
-      id: "local",
       url: "http://127.0.0.1:4100/embed",
       origin: "http://127.0.0.1:4100",
     },
-  ]);
+  );
+  assert.equal(parseAllowedWidgetUrl("javascript:alert(1)"), null);
+  assert.equal(parseAllowedWidgetUrl("file:///etc/passwd"), null);
+  assert.equal(parseAllowedWidgetUrl("data:text/html,<p>hi</p>"), null);
+  assert.equal(parseAllowedWidgetUrl(""), null);
+});
+
+test("normalisePinnedWidget supports id or widgetId and both html and url kinds", () => {
+  const htmlWidget = normalisePinnedWidget(
+    { widgetId: "checklist", title: "Checklist", html: "<p>Item 1</p>", height: 120 },
+    { now: () => 1700000000000 },
+  );
+  assert.equal(htmlWidget.widgetId, "checklist");
+  assert.equal(htmlWidget.id, "checklist");
+  assert.equal(htmlWidget.kind, "html");
+  assert.equal(htmlWidget.title, "Checklist");
+  assert.equal(htmlWidget.html, "<p>Item 1</p>");
+  assert.equal(htmlWidget.height, 120);
+  assert.equal(htmlWidget.collapsed, false);
+  assert.equal(htmlWidget.updatedAt, 1700000000000);
+
+  const urlWidget = normalisePinnedWidget(
+    { id: "feed", widgetId: "ignored", url: "https://widgets.example.com/feed", title: "Tasks" },
+    { now: () => 1700000000100 },
+  );
+  assert.equal(urlWidget.widgetId, "feed");
+  assert.equal(urlWidget.kind, "url");
+  assert.equal(urlWidget.url, "https://widgets.example.com/feed");
+  assert.equal(urlWidget.origin, "https://widgets.example.com");
+  assert.equal(urlWidget.title, "Tasks");
+  assert.equal(urlWidget.height, DEFAULT_EMBED_HEIGHT);
+
+  assert.equal(
+    normalisePinnedWidget({ id: "bad", url: "javascript:alert(1)" }),
+    null,
+  );
+  assert.equal(normalisePinnedWidget({ id: "empty" }), null);
 });
 
 test("deriveProjectKey prefers explicit projectKey and falls back to workspace path", () => {
@@ -110,10 +155,8 @@ test("parseWidgetStateMessage handles visible, height clamping, expanded/collaps
     iconUrl: null,
   };
 
-  // Unrelated messages return null.
   assert.equal(parseWidgetStateMessage({ protocol: "other", type: "t3:widget_state" }, initial), null);
 
-  // Height clamps to MIN_WIDGET_HEIGHT; expanded derives from !collapsed when expanded is omitted.
   const shown = parseWidgetStateMessage(
     {
       protocol: WIDGET_PROTOCOL,
@@ -136,7 +179,6 @@ test("parseWidgetStateMessage handles visible, height clamping, expanded/collaps
     iconUrl: "https://widgets.example.com/icon.png",
   });
 
-  // Identical state returns the exact previous reference (referentially stable).
   const same = parseWidgetStateMessage(
     {
       protocol: WIDGET_PROTOCOL,
@@ -152,7 +194,6 @@ test("parseWidgetStateMessage handles visible, height clamping, expanded/collaps
   );
   assert.equal(Object.is(same, shown), true);
 
-  // Unsafe iconUrl is stripped and visible: false hides the widget.
   const hidden = parseWidgetStateMessage(
     {
       protocol: WIDGET_PROTOCOL,
@@ -166,50 +207,6 @@ test("parseWidgetStateMessage handles visible, height clamping, expanded/collaps
   assert.equal(hidden.visible, false);
   assert.equal(hidden.expanded, false);
   assert.equal(hidden.iconUrl, null);
-});
-
-test("createEmbedConfigStore fetches /t3-custom-config.json once and keeps snapshots referentially stable", async () => {
-  let fetches = 0;
-  const store = createEmbedConfigStore({
-    fetchImpl: async (url) => {
-      fetches += 1;
-      assert.equal(url, "/t3-custom-config.json");
-      return {
-        ok: true,
-        async json() {
-          return {
-            composerEmbeds: [
-              { id: "embed-1", url: "https://widgets.example.com/bar" },
-            ],
-          };
-        },
-      };
-    },
-    initialConfig: null,
-  });
-
-  const before = store.getSnapshot();
-  assert.deepEqual(before, []);
-  assert.equal(Object.is(before, store.getSnapshot()), true);
-
-  let notifications = 0;
-  const unsub = store.subscribe(() => {
-    notifications += 1;
-  });
-  await store.load();
-  unsub();
-
-  assert.equal(fetches, 1);
-  assert.equal(notifications, 1);
-  const after = store.getSnapshot();
-  assert.equal(after.length, 1);
-  assert.equal(after[0].id, "embed-1");
-  assert.equal(Object.is(after, store.getSnapshot()), true);
-
-  // Setting identical embeds does not notify or replace snapshot reference.
-  store.setEmbeds([{ id: "embed-1", url: "https://widgets.example.com/bar" }]);
-  assert.equal(notifications, 1);
-  assert.equal(Object.is(after, store.getSnapshot()), true);
 });
 
 test("createThemeStore tracks dark/light mode with stable snapshots", () => {
@@ -239,12 +236,13 @@ test("createThemeStore tracks dark/light mode with stable snapshots", () => {
   unsub();
 });
 
-test("createPinnedWidgetStore isolates t3:pin_widget and t3:unpin_widget per split pane and trusts only host iframes", () => {
+test("createPinnedWidgetStore isolates t3:pin_widget and t3:unpin_widget per split pane and supports html + url + widgetId", () => {
   const paneA = { dataset: { t3SplitChat: "env-1:chat-a" }, getAttribute: () => "env-1:chat-a" };
   const paneB = { dataset: { t3SplitChat: "env-1:chat-b" }, getAttribute: () => "env-1:chat-b" };
 
   const winA = { closed: false };
   const winB = { closed: false };
+  const detachedWin = { closed: false };
   const untrustedWin = { closed: false };
 
   const frameA = {
@@ -259,6 +257,12 @@ test("createPinnedWidgetStore isolates t3:pin_widget and t3:unpin_widget per spl
     getAttribute: (name) => (name === "sandbox" ? "allow-scripts" : null),
     closest: (sel) => (sel === "[data-t3-split-chat]" ? paneB : null),
   };
+  const detachedFrame = {
+    contentWindow: detachedWin,
+    sandbox: "allow-scripts",
+    getAttribute: (name) => (name === "sandbox" ? "allow-scripts" : null),
+    closest: () => null,
+  };
   const untrustedFrame = {
     contentWindow: untrustedWin,
     sandbox: "allow-scripts allow-same-origin",
@@ -267,12 +271,13 @@ test("createPinnedWidgetStore isolates t3:pin_widget and t3:unpin_widget per spl
   };
 
   const doc = {
-    querySelectorAll: (sel) => (sel === "iframe" ? [frameA, frameB, untrustedFrame] : []),
-    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === "iframe" ? [frameA, frameB, detachedFrame, untrustedFrame] : []),
+    querySelector: () => paneA,
   };
   const hostWin = { location: { origin: "https://t3.example.com" } };
+  const storage = createMemoryStorage();
 
-  const store = createPinnedWidgetStore({ windowImpl: hostWin, documentImpl: doc });
+  const store = createPinnedWidgetStore({ windowImpl: hostWin, documentImpl: doc, storage });
 
   const emptyA = store.getForChat("env-1:chat-a");
   assert.deepEqual(emptyA, []);
@@ -291,14 +296,27 @@ test("createPinnedWidgetStore isolates t3:pin_widget and t3:unpin_widget per spl
   });
   assert.equal(store.getForChat("env-1:chat-a").length, 0);
 
-  // Trusted sandboxed frame in pane A pins only to pane A.
+  // Frame outside any [data-t3-split-chat] pane is strictly ignored (no active-pane fallback).
+  store.onMessage({
+    origin: "null",
+    source: detachedWin,
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:pin_widget",
+      id: "orphan",
+      html: "<p>orphan</p>",
+    },
+  });
+  assert.equal(store.getForChat("env-1:chat-a").length, 0);
+
+  // Trusted sandboxed frame in pane A pins HTML widget using widgetId.
   store.onMessage({
     origin: "null",
     source: winA,
     data: {
       protocol: WIDGET_PROTOCOL,
       type: "t3:pin_widget",
-      id: "checklist",
+      widgetId: "checklist",
       title: "Checklist",
       html: "<p>Item 1</p>",
       height: 120,
@@ -306,8 +324,52 @@ test("createPinnedWidgetStore isolates t3:pin_widget and t3:unpin_widget per spl
   });
   assert.equal(store.getForChat("env-1:chat-a").length, 1);
   assert.equal(store.getForChat("env-1:chat-b").length, 0);
+  assert.equal(store.getForChat("env-1:chat-a")[0].widgetId, "checklist");
+  assert.equal(store.getForChat("env-1:chat-a")[0].kind, "html");
   assert.equal(store.getForChat("env-1:chat-a")[0].title, "Checklist");
-  assert.equal(store.getForChat("env-1:chat-a")[0].collapsed, false);
+
+  // Updating in place with same id replaces the widget.
+  store.onMessage({
+    origin: "null",
+    source: winA,
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:pin_widget",
+      id: "checklist",
+      title: "Checklist v2",
+      html: "<p>Item 2</p>",
+      height: 180,
+    },
+  });
+  assert.equal(store.getForChat("env-1:chat-a").length, 1);
+  assert.equal(store.getForChat("env-1:chat-a")[0].title, "Checklist v2");
+  assert.equal(store.getForChat("env-1:chat-a")[0].height, 180);
+
+  // Pinning a URL embed widget works and rejects invalid schemes.
+  store.onMessage({
+    origin: "null",
+    source: winA,
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:pin_widget",
+      id: "live-bar",
+      url: "https://widgets.example.com/bar",
+      title: "Live Bar",
+    },
+  });
+  store.onMessage({
+    origin: "null",
+    source: winA,
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:pin_widget",
+      id: "bad-url",
+      url: "javascript:alert(1)",
+    },
+  });
+  assert.equal(store.getForChat("env-1:chat-a").length, 2);
+  assert.equal(store.getForChat("env-1:chat-a")[1].kind, "url");
+  assert.equal(store.getForChat("env-1:chat-a")[1].origin, "https://widgets.example.com");
 
   // Toggle collapse updates only that widget.
   store.toggleCollapsed("env-1:chat-a", "checklist");
@@ -320,20 +382,127 @@ test("createPinnedWidgetStore isolates t3:pin_widget and t3:unpin_widget per spl
     data: {
       protocol: WIDGET_PROTOCOL,
       type: "t3:unpin_widget",
-      id: "checklist",
+      widgetId: "checklist",
     },
   });
-  assert.equal(store.getForChat("env-1:chat-a").length, 1);
+  assert.equal(store.getForChat("env-1:chat-a").length, 2);
 
-  // Frame A unpins its own widget cleanly.
+  // Frame A unpins its own widget using widgetId.
   store.onMessage({
     origin: "null",
     source: winA,
     data: {
       protocol: WIDGET_PROTOCOL,
       type: "t3:unpin_widget",
-      id: "checklist",
+      widgetId: "checklist",
     },
   });
-  assert.equal(store.getForChat("env-1:chat-a").length, 0);
+  assert.equal(store.getForChat("env-1:chat-a").length, 1);
+  assert.equal(store.getForChat("env-1:chat-a")[0].widgetId, "live-bar");
+});
+
+test("createPinnedWidgetStore persists per-thread widgets across reloads and respects size guard", () => {
+  const storage = createMemoryStorage();
+  const store1 = createPinnedWidgetStore({ storage, windowImpl: null, documentImpl: null });
+
+  store1.pin("env-1:thread-1", {
+    widgetId: "tasks",
+    url: "https://widgets.example.com/tasks",
+    title: "Tasks",
+    height: 48,
+  });
+  store1.pin("env-1:thread-1", {
+    id: "notes",
+    html: "<p>Saved notes</p>",
+    title: "Notes",
+    collapsed: true,
+  });
+  store1.pin("env-1:thread-2", {
+    id: "other",
+    html: "<p>Other thread</p>",
+  });
+
+  // Verify storage keys are scoped per chatKey.
+  assert.ok(storage.getItem(`${PINNED_WIDGET_STORAGE_PREFIX}env-1:thread-1`));
+  assert.ok(storage.getItem(`${PINNED_WIDGET_STORAGE_PREFIX}env-1:thread-2`));
+
+  // Simulate page reload with a brand new store instance backed by the same storage.
+  const store2 = createPinnedWidgetStore({ storage, windowImpl: null, documentImpl: null });
+  const restored1 = store2.getForChat("env-1:thread-1");
+  assert.equal(restored1.length, 2);
+  assert.equal(restored1[0].widgetId, "tasks");
+  assert.equal(restored1[0].kind, "url");
+  assert.equal(restored1[0].url, "https://widgets.example.com/tasks");
+  assert.equal(restored1[0].height, 48);
+  assert.equal(restored1[1].widgetId, "notes");
+  assert.equal(restored1[1].kind, "html");
+  assert.equal(restored1[1].collapsed, true);
+
+  const restored2 = store2.getForChat("env-1:thread-2");
+  assert.equal(restored2.length, 1);
+  assert.equal(restored2[0].widgetId, "other");
+
+  // Size guard skips oversized entries cleanly without throwing.
+  const tinyStorage = createMemoryStorage();
+  const guarded = createPinnedWidgetStore({
+    storage: tinyStorage,
+    maxEntryBytes: 200,
+    windowImpl: null,
+    documentImpl: null,
+  });
+  guarded.pin("env-1:big", { id: "huge", html: "x".repeat(500) });
+  assert.equal(guarded.getForChat("env-1:big").length, 1);
+  const reloadedGuarded = createPinnedWidgetStore({
+    storage: tinyStorage,
+    maxEntryBytes: 200,
+    windowImpl: null,
+    documentImpl: null,
+  });
+  assert.equal(reloadedGuarded.getForChat("env-1:big").length, 0);
+});
+
+test("applyDirectives processes chronological pin/unpin once and never re-pins after user dismissal", () => {
+  const storage = createMemoryStorage();
+  const store = createPinnedWidgetStore({ storage, windowImpl: null, documentImpl: null });
+
+  const initialDirectives = [
+    {
+      key: "m-1:0:pin:feed",
+      action: "pin",
+      payload: { widgetId: "feed", url: "https://widgets.example.com/feed", title: "Feed" },
+    },
+  ];
+
+  assert.equal(store.applyDirectives("env-1:chat-1", initialDirectives), true);
+  assert.equal(store.getForChat("env-1:chat-1").length, 1);
+
+  // User dismisses the widget.
+  assert.equal(store.unpin("env-1:chat-1", "feed"), true);
+  assert.equal(store.getForChat("env-1:chat-1").length, 0);
+
+  // Re-rendering the same message does NOT re-pin the dismissed widget.
+  assert.equal(store.applyDirectives("env-1:chat-1", initialDirectives), false);
+  assert.equal(store.getForChat("env-1:chat-1").length, 0);
+
+  // Even after a full reload, already-processed directives stay suppressed.
+  const reloaded = createPinnedWidgetStore({ storage, windowImpl: null, documentImpl: null });
+  assert.equal(reloaded.applyDirectives("env-1:chat-1", initialDirectives), false);
+  assert.equal(reloaded.getForChat("env-1:chat-1").length, 0);
+
+  // A newer assistant message can pin again and a later message can unpin it.
+  const laterDirectives = [
+    ...initialDirectives,
+    {
+      key: "m-2:0:pin:feed",
+      action: "pin",
+      payload: { widgetId: "feed", url: "https://widgets.example.com/feed?v=2", title: "Feed v2" },
+    },
+    {
+      key: "m-3:0:unpin:feed",
+      action: "unpin",
+      payload: { widgetId: "feed" },
+    },
+  ];
+  assert.equal(reloaded.applyDirectives("env-1:chat-1", laterDirectives), true);
+  assert.equal(reloaded.getForChat("env-1:chat-1").length, 0);
 });

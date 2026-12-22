@@ -226,7 +226,7 @@ class PatcherTests(unittest.TestCase):
         self.assertIn(
             "(0,Z.jsx)(AssistantReplyBlocks,{jsx:Z,text:txt,messageId:r.message.id,"
             "isStreaming:Boolean(r.message.streaming),timelineEntries:c.trialTimelineEntries,"
-            "listRef:c.listRef,renderMarkdown:trialReplyText=>(0,Z.jsx)(Md,{...({text:txt,",
+            "listRef:c.listRef,chatKey:c.routeThreadKey,renderMarkdown:trialReplyText=>(0,Z.jsx)(Md,{...({text:txt,",
             patched,
         )
         self.assertIn(",text:trialReplyText})})", patched)
@@ -260,7 +260,7 @@ class PatcherTests(unittest.TestCase):
         self.assertIn(
             "T=(0,$.jsx)(AssistantReplyBlocks,{jsx:$,text:c,messageId:C,"
             "isStreaming:Boolean(S),timelineEntries:r.trialTimelineEntries,"
-            "listRef:r.listRef,renderMarkdown:trialReplyText=>(0,$.jsx)(pc,{...({text:c,",
+            "listRef:r.listRef,chatKey:r.routeThreadKey,renderMarkdown:trialReplyText=>(0,$.jsx)(pc,{...({text:c,",
             patched,
         )
         self.assertIn(
@@ -283,7 +283,7 @@ class PatcherTests(unittest.TestCase):
         self.assertIn(
             "(0,$.jsx)(AssistantReplyBlocks,{jsx:$,text:c,messageId:C,"
             "isStreaming:Boolean(S),timelineEntries:r.trialTimelineEntries,"
-            "listRef:r.listRef,renderMarkdown:trialReplyText=>(0,$.jsx)(pc,{...({cwd:y,",
+            "listRef:r.listRef,chatKey:r.routeThreadKey,renderMarkdown:trialReplyText=>(0,$.jsx)(pc,{...({cwd:y,",
             patched_hoisted,
         )
 
@@ -330,21 +330,21 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("let t=(0,Q.c)(21),Aa;", patched)
         self.assertIn("t[20]!==Xn||t[0]!==wa||t[1]!==M?", patched)
         self.assertIn("listRef:M,trialTimelineEntries:Xn,timestampFormat:Se},t[20]=Xn,t[0]=wa", patched)
-        # k2 memo cache bumped 62 -> 64 and tracks r.trialTimelineEntries and r.listRef
-        self.assertIn("function k2(e){let t=(0,Q.c)(64),{row:n}=e", patched)
+        # k2 memo cache bumped 62 -> 65 and tracks r.trialTimelineEntries, r.listRef, and r.routeThreadKey
+        self.assertIn("function k2(e){let t=(0,Q.c)(65),{row:n}=e", patched)
         self.assertIn(
-            "let T;t[62]!==r.trialTimelineEntries||t[63]!==r.listRef||t[22]!==r.markdownCwd||",
+            "let T;t[62]!==r.trialTimelineEntries||t[63]!==r.listRef||t[64]!==r.routeThreadKey||t[22]!==r.markdownCwd||",
             patched,
         )
         self.assertIn(
             "(T=(0,Z.jsx)(AssistantReplyBlocks,{jsx:Z,text:c,messageId:C,isStreaming:Boolean(S),"
-            "timelineEntries:r.trialTimelineEntries,listRef:r.listRef,"
+            "timelineEntries:r.trialTimelineEntries,listRef:r.listRef,chatKey:r.routeThreadKey,"
             "renderMarkdown:trialReplyText=>(0,Z.jsx)(ol,{...({text:c,",
             patched,
         )
         self.assertIn(
             "mediaSizes:n.message.mediaSizes}),text:trialReplyText})}),"
-            "t[62]=r.trialTimelineEntries,t[63]=r.listRef,t[22]=r.markdownCwd,",
+            "t[62]=r.trialTimelineEntries,t[63]=r.listRef,t[64]=r.routeThreadKey,t[22]=r.markdownCwd,",
             patched,
         )
 
