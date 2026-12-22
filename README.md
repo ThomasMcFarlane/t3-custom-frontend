@@ -108,6 +108,15 @@ asset manifest (`assets.json`). A missing anchor stops the build.
 
 ![Move a provider down in Settings and see the new order in the model picker](docs/media/provider-order.gif)
 
+### Voice input reconnect preservation
+
+- Active voice capture stays alive when the server reconnects transiently.
+  Audio capture continues locally and transcribes once the connection returns.
+- Stopping a recording while offline keeps the buffered audio available for
+  **Retry** when the connection recovers. Starting a new recording and sending
+  messages stay disabled until the environment reconnects, and switching
+  threads still cancels active dictation.
+
 ## Usage
 
 ### Requirements
