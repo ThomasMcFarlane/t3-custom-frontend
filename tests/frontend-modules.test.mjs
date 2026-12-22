@@ -73,6 +73,13 @@ import {
   orchestratorGroupsKey,
   orchestratorParentRow,
   orderSidebarSections,
+  buildProjectLookup,
+  createOrchestratorProjectMatcher,
+  extractWorkspaceBasename,
+  getNormalizedProjectIdentity,
+  getNormalizedProjectKeys,
+  matchOrchestratorByProject,
+  normaliseProjectName,
   partitionSidebarThreads,
   pinnedGroupsKey,
   pinnedSection,
@@ -3736,4 +3743,324 @@ test("CustomGroupCreator portals overlays to document.body, updates icon from ..
       globalThis.document = prevDocument;
     }
   });
+});
+
+test("mo-ycin82: normalized project identity handles differing workspaceRoot paths, case differences, orchestrator title, and projectId fallback", () => {
+  assert.equal(normaliseProjectName("  Kinetta.git  "), "kinetta");
+  assert.equal(normaliseProjectName("No project"), null);
+  assert.equal(
+    extractWorkspaceBasename("/home/Storage/Projects/repositories/DynacomSolutions/Kinetta/"),
+    "kinetta",
+  );
+  assert.equal(extractWorkspaceBasename("/home/thomas/kinetta"), "kinetta");
+
+  const projects = [
+    {
+      id: "uuid-hq0-kin",
+      environmentId: "hq0",
+      title: "Kinetta",
+      workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/Kinetta",
+    },
+    {
+      id: "uuid-hq-kin",
+      environmentId: "hq",
+      name: "KINETTA",
+      workspaceRoot: "/home/thomas/Kinetta",
+    },
+    {
+      id: "uuid-eu2-kin",
+      environmentId: "eu2",
+      title: "",
+      workspaceRoot: "/srv/repos/kinetta.git",
+    },
+    {
+      id: "uuid-scratch",
+      environmentId: "hq0",
+      title: "No project",
+      isScratch: true,
+    },
+  ];
+
+  const tHq0 = { environmentId: "hq0", id: "t1", title: "Kinetta Orchestrator", projectId: "uuid-hq0-kin" };
+  const tHq = { environmentId: "hq", id: "t2", title: "GPU pipeline fix", projectId: "uuid-hq-kin" };
+  const tEu2 = { environmentId: "eu2", id: "t3", title: "Docs sync", projectId: "uuid-eu2-kin" };
+  const tUnknown = { environmentId: "hq0", id: "t4", title: "Legacy task", projectId: "proj-legacy-only" };
+  const tScratch = { environmentId: "hq0", id: "t5", title: "Quick note", projectId: "uuid-scratch" };
+  const tOrchNoMeta = { environmentId: "hq0", id: "t6", title: "Kinetta Orchestrator", projectId: "uuid-unlisted" };
+
+  assert.equal(getNormalizedProjectIdentity(tHq0, projects), "kinetta");
+  assert.equal(getNormalizedProjectIdentity(tHq, projects), "kinetta");
+  assert.equal(getNormalizedProjectIdentity(tEu2, projects), "kinetta");
+  assert.equal(getNormalizedProjectIdentity(tUnknown, projects), "proj-legacy-only");
+  assert.equal(getNormalizedProjectIdentity(tScratch, projects), "uuid-scratch");
+  assert.equal(getNormalizedProjectIdentity(tOrchNoMeta, projects), "kinetta");
+
+  // Works with Map and plain-object project collections as well as arrays.
+  const projectMap = new Map(projects.map((p) => [`${p.environmentId}:${p.id}`, p]));
+  const projectObj = Object.fromEntries(projects.map((p) => [`${p.environmentId}:${p.id}`, p]));
+  assert.equal(getNormalizedProjectIdentity(tHq, projectMap), "kinetta");
+  assert.equal(getNormalizedProjectIdentity(tEu2, projectObj), "kinetta");
+
+  // Direct matcher matches cross-node thread to `<Project> Orchestrator` even when orchestrator lacks project metadata.
+  const matched = matchOrchestratorByProject(tHq, [tOrchNoMeta], projects);
+  assert.equal(matched?.id, "t6");
+  // Never matches an orchestrator under another orchestrator.
+  assert.equal(matchOrchestratorByProject(tHq0, [tOrchNoMeta], projects), null);
+});
+
+test("mo-ycin82: cross-node active top-level project threads nest under their project Orchestrator across linked nodes", () => {
+  const projects = [
+    {
+      id: "proj-hq0-kinetta",
+      environmentId: "hq0",
+      title: "Kinetta",
+      workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/Kinetta",
+    },
+    {
+      id: "proj-hq-kinetta",
+      environmentId: "hq",
+      title: "Kinetta",
+      workspaceRoot: "/home/thomas/Kinetta",
+    },
+    {
+      id: "proj-hq-other",
+      environmentId: "hq",
+      title: "UnrelatedRepo",
+      workspaceRoot: "/home/thomas/UnrelatedRepo",
+    },
+  ];
+
+  const kinettaOrchHq0 = {
+    environmentId: "hq0",
+    id: "orch-kin-hq0",
+    title: "Kinetta Orchestrator",
+    projectId: "proj-hq0-kinetta",
+    updatedAt: 9000,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: { parentThreadId: null },
+  };
+  const kinettaTaskHq = {
+    environmentId: "hq",
+    id: "task-kin-hq-1",
+    title: "Train stereo depth model",
+    projectId: "proj-hq-kinetta",
+    updatedAt: 8500,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: { parentThreadId: null },
+  };
+  const kinettaSubHq = {
+    environmentId: "hq",
+    id: "thread:delegated-task:sub-1",
+    title: "Benchmark loader",
+    projectId: "proj-hq-kinetta",
+    updatedAt: 8400,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: { parentThreadId: "task-kin-hq-1", parentEnvironmentId: "hq", relationshipToParent: "subagent" },
+  };
+  const unrelatedHq = {
+    environmentId: "hq",
+    id: "task-other-hq",
+    title: "Other project work",
+    projectId: "proj-hq-other",
+    updatedAt: 8000,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: { parentThreadId: null },
+  };
+
+  const result = partitionSidebarThreads({
+    active: [kinettaOrchHq0, kinettaTaskHq, unrelatedHq],
+    allThreads: [kinettaOrchHq0, kinettaTaskHq, kinettaSubHq, unrelatedHq],
+    projects,
+    connectedEnvironmentIds: ["hq0", "hq"],
+    orchestratorExpanded: { "hq0:orch-kin-hq0": true },
+    subagentsExpanded: { "hq:task-kin-hq-1": true },
+  });
+
+  assert.deepEqual(
+    result.orchestratorGroups.map((g) => g.key),
+    ["hq0:orch-kin-hq0"],
+  );
+  const kinGroup = result.orchestratorGroupsByKey.get("hq0:orch-kin-hq0");
+  assert.ok(kinGroup);
+  // Top-level Kinetta thread on hq is nested directly under Kinetta Orchestrator on hq0.
+  assert.deepEqual(
+    kinGroup.children.map((c) => c.key),
+    ["hq:task-kin-hq-1"],
+  );
+  // Subagent of the hq thread nests cleanly underneath the hq thread.
+  assert.deepEqual(
+    kinGroup.children[0].children.map((c) => c.key),
+    ["hq:thread:delegated-task:sub-1"],
+  );
+  // Nested hq thread is removed from "Everything else", while unrelated hq thread remains.
+  assert.deepEqual(
+    result.active.map((t) => `${t.environmentId}:${t.id}`),
+    ["hq:task-other-hq"],
+  );
+});
+
+test("mo-ycin82: multiple orchestrators prefer same-environment orchestrator first, deterministic fallback across nodes, and never nest orchestrators under each other", () => {
+  const projects = [
+    { id: "p-hq0", environmentId: "hq0", title: "Kinetta", workspaceRoot: "/repos/Kinetta" },
+    { id: "p-hq", environmentId: "hq", title: "Kinetta", workspaceRoot: "/home/thomas/Kinetta" },
+    { id: "p-eu2", environmentId: "eu2", title: "kinetta", workspaceRoot: "/srv/kinetta" },
+  ];
+
+  const orchHq0 = {
+    environmentId: "hq0",
+    id: "orch-hq0",
+    title: "Kinetta Orchestrator",
+    projectId: "p-hq0",
+    updatedAt: 9500,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const orchHq = {
+    environmentId: "hq",
+    id: "orch-hq",
+    title: "Kinetta Orchestrator",
+    projectId: "p-hq",
+    updatedAt: 8500,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const taskHq = {
+    environmentId: "hq",
+    id: "task-hq",
+    title: "Local GPU task",
+    projectId: "p-hq",
+    updatedAt: 8200,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const taskHq0 = {
+    environmentId: "hq0",
+    id: "task-hq0",
+    title: "Control plane task",
+    projectId: "p-hq0",
+    updatedAt: 8100,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const taskEu2 = {
+    environmentId: "eu2",
+    id: "task-eu2",
+    title: "Remote EU2 task",
+    projectId: "p-eu2",
+    updatedAt: 8000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+
+  const result = partitionSidebarThreads({
+    active: [orchHq0, orchHq, taskHq, taskHq0, taskEu2],
+    allThreads: [orchHq0, orchHq, taskHq, taskHq0, taskEu2],
+    projects,
+    connectedEnvironmentIds: ["hq0", "hq", "eu2"],
+  });
+
+  // Both orchestrators stay top-level in Orchestrators (never nested under each other).
+  assert.deepEqual(
+    result.orchestratorGroups.map((g) => g.key),
+    ["hq0:orch-hq0", "hq:orch-hq"],
+  );
+  // hq task prefers same-environment hq orchestrator.
+  assert.deepEqual(
+    result.orchestratorGroupsByKey.get("hq:orch-hq").children.map((c) => c.key),
+    ["hq:task-hq"],
+  );
+  // hq0 task matches hq0 orchestrator, and eu2 task deterministically falls back to primary (newest) orchestrator on hq0.
+  assert.deepEqual(
+    result.orchestratorGroupsByKey.get("hq0:orch-hq0").children.map((c) => c.key),
+    ["hq0:task-hq0", "eu2:task-eu2"],
+  );
+  assert.deepEqual(result.active, []);
+});
+
+test("mo-ycin82: preserves mo-dxs5wk section-order precedence and never nests Inbox, Settled, Snoozed, or higher-ranked threads", () => {
+  const projects = [
+    { id: "p-hq0", environmentId: "hq0", title: "Kinetta", workspaceRoot: "/repos/Kinetta" },
+    { id: "p-hq", environmentId: "hq", title: "Kinetta", workspaceRoot: "/home/thomas/Kinetta" },
+  ];
+
+  const mk = (env, id, title, extra = {}) => ({
+    environmentId: env,
+    id,
+    title,
+    projectId: env === "hq0" ? "p-hq0" : "p-hq",
+    updatedAt: 5000,
+    archivedAt: null,
+    settledOverride: null,
+    ...extra,
+  });
+
+  const inbox = mk("hq", "t-inbox", "Inbox", { updatedAt: 9999 });
+  const orch = mk("hq0", "orch-kin", "Kinetta Orchestrator", { updatedAt: 9000 });
+  const pendingTask = mk("hq", "t-pending", "Needs approval", { updatedAt: 8800 });
+  const customTask = mk("hq", "t-custom", "Pinned to custom", { updatedAt: 8700 });
+  const workingTask = mk("hq", "t-working", "Actively compiling", { updatedAt: 8600 });
+  const activeTask = mk("hq", "t-active", "Active Kinetta task", { updatedAt: 8500 });
+  const snoozedTask = mk("hq", "t-snoozed", "Snoozed Kinetta task", { updatedAt: 8400 });
+  const settledTask = mk("hq", "t-settled", "Settled Kinetta task", { settledOverride: "settled", updatedAt: 8300 });
+
+  const customGroups = {
+    groups: [{ id: "vip", name: "VIP", expanded: true }],
+    assignments: { "hq:t-custom": "vip" },
+  };
+
+  // Case A: Pending, custom:vip, and Working are ALL ranked ABOVE Orchestrators.
+  const higherSectionsWin = partitionSidebarThreads({
+    active: [inbox, orch, pendingTask, customTask, activeTask],
+    working: [workingTask],
+    snoozed: [snoozedTask],
+    settled: [settledTask],
+    allThreads: [inbox, orch, pendingTask, customTask, workingTask, activeTask, snoozedTask, settledTask],
+    projects,
+    connectedEnvironmentIds: ["hq0", "hq"],
+    pendingKeys: new Set(["hq:t-pending"]),
+    customGroups,
+    sectionOrder: ["pending", "custom:vip", "working", "orchestrators", "everything", "snoozed", "settled"],
+  });
+
+  assert.equal(higherSectionsWin.inboxKey, "hq:t-inbox");
+  assert.equal(higherSectionsWin.pendingKeys.has("hq:t-pending"), true);
+  assert.deepEqual(higherSectionsWin.customGroupThreads.get("vip").map((e) => e.key), ["hq:t-custom"]);
+  assert.deepEqual(higherSectionsWin.working.map((t) => `${t.environmentId}:${t.id}`), ["hq:t-working"]);
+  assert.deepEqual(higherSectionsWin.snoozed.map((t) => `${t.environmentId}:${t.id}`), ["hq:t-snoozed"]);
+  assert.deepEqual(higherSectionsWin.settled.map((t) => `${t.environmentId}:${t.id}`), ["hq:t-settled"]);
+  // Only the lower-ranked active thread nests under Kinetta Orchestrator.
+  assert.deepEqual(
+    higherSectionsWin.orchestratorGroupsByKey.get("hq0:orch-kin").children.map((c) => c.key),
+    ["hq:t-active"],
+  );
+  assert.deepEqual(higherSectionsWin.active, []);
+
+  // Case B: Orchestrators ranked ABOVE Working -> workingTask nests under Kinetta Orchestrator,
+  // while Pending / custom:vip (still above) and Inbox / Snoozed / Settled stay out.
+  const orchAboveWorking = partitionSidebarThreads({
+    active: [inbox, orch, pendingTask, customTask, activeTask],
+    working: [workingTask],
+    snoozed: [snoozedTask],
+    settled: [settledTask],
+    allThreads: [inbox, orch, pendingTask, customTask, workingTask, activeTask, snoozedTask, settledTask],
+    projects,
+    connectedEnvironmentIds: ["hq0", "hq"],
+    pendingKeys: new Set(["hq:t-pending"]),
+    customGroups,
+    sectionOrder: ["pending", "custom:vip", "orchestrators", "everything", "working", "snoozed", "settled"],
+  });
+
+  assert.deepEqual(
+    orchAboveWorking.orchestratorGroupsByKey.get("hq0:orch-kin").children.map((c) => c.key),
+    ["hq:t-working", "hq:t-active"],
+  );
+  assert.deepEqual(orchAboveWorking.working, []);
+  assert.equal(orchAboveWorking.pendingKeys.has("hq:t-pending"), true);
+  assert.deepEqual(orchAboveWorking.customGroupThreads.get("vip").map((e) => e.key), ["hq:t-custom"]);
+  assert.deepEqual(orchAboveWorking.snoozed.map((t) => `${t.environmentId}:${t.id}`), ["hq:t-snoozed"]);
+  assert.deepEqual(orchAboveWorking.settled.map((t) => `${t.environmentId}:${t.id}`), ["hq:t-settled"]);
 });

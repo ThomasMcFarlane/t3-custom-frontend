@@ -11,6 +11,7 @@ def patch_pending(patch, add_module):
          "oo,Y,km.threadShellsAtom,$d.connectedEnvironmentIdsAtom,E1.quietThreadAtom,$d.environmentIdsAtom);"
          "function trialUsePendingRequests(){return vf(trialPendingAtom);}"
          "function trialUseThreadShells(){return vf(km.threadShellsAtom);}"
+         "function trialUseProjects(){return vf(g_.projectsAtom);}"
          "function Yae(e){"),
         ("o.contextMenu.show(_F({trialSplit:!0,",
          "o.contextMenu.show(appendCustomGroupContextMenu(_F({trialSplit:!0,"),
