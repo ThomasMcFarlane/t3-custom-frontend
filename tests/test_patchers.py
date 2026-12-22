@@ -140,6 +140,8 @@ class PatcherTests(unittest.TestCase):
     def test_build_assets_and_css_wire_pinned_custom_and_orchestrator_groups(self):
         build_assets = (SRC / "build-assets.py").read_text()
         self.assertIn("partitionSidebarThreads(", build_assets)
+        self.assertIn("settled: sections.settled,", build_assets)
+        self.assertIn("settled:j.settledThreads", build_assets)
         self.assertIn("allThreads,", build_assets)
         self.assertIn("trialAllThreads=trialUseThreadShells()", build_assets)
         self.assertIn("trialAllThreads.find(e=>RX(e)===c)", build_assets)

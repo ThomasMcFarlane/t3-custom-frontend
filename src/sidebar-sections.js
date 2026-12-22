@@ -401,6 +401,7 @@ export function partitionSidebarThreads({
   pinned = [],
   active = [],
   working = [],
+  settled = [],
   allThreads = [],
   connectedEnvironmentIds = null,
   isSnoozed = () => false,
@@ -411,6 +412,9 @@ export function partitionSidebarThreads({
   getKey = (thread) => `${thread.environmentId}:${thread.id}`,
 } = {}) {
   const pendingSet = pendingKeys instanceof Set ? pendingKeys : new Set(pendingKeys);
+  const settledKeys = new Set(
+    (Array.isArray(settled) ? settled : []).filter(Boolean).map(getKey),
+  );
   const connected = connectedEnvironmentIds ? new Set(connectedEnvironmentIds) : null;
   const groups = Array.isArray(customGroups?.groups) ? customGroups.groups : [];
   const assignments = customGroups?.assignments && typeof customGroups.assignments === "object"
@@ -523,12 +527,14 @@ export function partitionSidebarThreads({
       pendingSet.has(key) ||
       pinnedKeys.has(key) ||
       customAssignedKeys.has(key) ||
+      settledKeys.has(key) ||
       orchestratorKeySet.has(key) ||
       nestedChildKeys.has(key) ||
       seenSubagentKeys.has(key)
     ) {
       continue;
     }
+    if (!isSubagentThread(thread)) continue;
     if (connected && !connected.has(thread.environmentId)) continue;
     if (isArchivedThread(thread)) continue;
     if (isSettledThread(thread)) continue;

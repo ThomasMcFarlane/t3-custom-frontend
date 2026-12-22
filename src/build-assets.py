@@ -36,6 +36,7 @@ function trialPartitionSidebar(sections, allThreads, environmentIds, now, pendin
     pinned: sections.pinned,
     active: sections.active,
     working: sections.working,
+    settled: sections.settled,
     allThreads,
     connectedEnvironmentIds: environmentIds,
     isSnoozed: thread => Ph(thread, { now }),
@@ -53,7 +54,7 @@ replace_once(
     '{pinnedThreads:M,activeThreads:N,workingThreads:P,snoozedThreads:F,settledThreads:I}=j,L;',
     '''{snoozedThreads:F,settledThreads:I}=j,
     {orchestratorGroups:trialOrchestratorGroups,customGroupThreads:trialCustomGroupThreads,pinned:M,active:N,working:P}=trialPartitionSidebar({
-      pinned:j.pinnedThreads,active:j.activeThreads,working:j.workingThreads,
+      pinned:j.pinnedThreads,active:j.activeThreads,working:j.workingThreads,settled:j.settledThreads,
     },trialAllThreads,a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests),trialSections,l),
     trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,l))})).filter(g=>shownInView(g.key,l)||g.visibleChildren.length>0),
     trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,l))).map(({thread})=>thread);}),L;''',

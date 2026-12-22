@@ -709,3 +709,83 @@ test("partitionSidebarThreads resolves multi-hop lineage with custom getKey", ()
     ["solo-1"],
   );
 });
+
+test("partitionSidebarThreads excludes naturally-settled threads and non-subagent forks from allThreads", () => {
+  const orch = {
+    environmentId: "hq0",
+    id: "orch-1",
+    title: "Frontend Orchestrator",
+    projectId: "p-fe",
+    updatedAt: 5000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const activeSubagent = {
+    environmentId: "hq0",
+    id: "sub-active",
+    title: "Active subagent",
+    projectId: "p-other",
+    updatedAt: 7000,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: { parentThreadId: "orch-1", kind: "subagent" },
+  };
+  const naturallySettledSubagent = {
+    environmentId: "hq0",
+    id: "sub-naturally-settled",
+    title: "Naturally settled subagent",
+    projectId: "p-other",
+    updatedAt: 8000,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: { parentThreadId: "orch-1", kind: "subagent" },
+  };
+  const naturallySettledFork = {
+    environmentId: "hq0",
+    id: "fork-naturally-settled",
+    title: "Naturally settled fork",
+    projectId: "p-other",
+    updatedAt: 8500,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: { parentThreadId: "orch-1", kind: "fork" },
+  };
+  const nonSubagentFork = {
+    environmentId: "hq0",
+    id: "fork-active",
+    title: "Forked thread",
+    projectId: "p-other",
+    updatedAt: 9000,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: { parentThreadId: "orch-1", kind: "fork" },
+  };
+
+  assert.equal(isSubagentThread(nonSubagentFork), false);
+  assert.equal(isSubagentThread(naturallySettledFork), false);
+  assert.equal(isSubagentThread(activeSubagent), true);
+
+  const result = partitionSidebarThreads({
+    active: [orch],
+    settled: [naturallySettledSubagent, naturallySettledFork],
+    allThreads: [
+      orch,
+      activeSubagent,
+      naturallySettledSubagent,
+      naturallySettledFork,
+      nonSubagentFork,
+    ],
+    connectedEnvironmentIds: ["hq0"],
+    orchestratorExpanded: { "hq0:orch-1": true },
+    routeKey: null,
+  });
+
+  assert.equal(result.orchestratorGroups.length, 1);
+  assert.deepEqual(
+    result.orchestratorGroups[0].children.map((c) => ({ key: c.key, isSubagent: Boolean(c.isSubagent) })),
+    [{ key: "hq0:sub-active", isSubagent: true }],
+  );
+  assert.equal(result.claimedKeys.has("hq0:sub-naturally-settled"), false);
+  assert.equal(result.claimedKeys.has("hq0:fork-naturally-settled"), false);
+  assert.equal(result.claimedKeys.has("hq0:fork-active"), false);
+});
