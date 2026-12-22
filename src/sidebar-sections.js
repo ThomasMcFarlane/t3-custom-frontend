@@ -323,9 +323,37 @@ export function toggleOrchestratorGroup(orchestratorKey) {
   return nextExpanded;
 }
 
-// Orchestrator detection and deterministic date descending sorting.
+// Orchestrator detection, Inbox detection, display title formatting, and deterministic date descending sorting.
 export function isOrchestratorThread(thread) {
   return typeof thread?.title === "string" && ORCHESTRATOR_TITLE_RE.test(thread.title.trim());
+}
+
+export function isInboxThread(thread) {
+  return typeof thread?.title === "string" && thread.title.trim().toLowerCase() === "inbox";
+}
+
+export function formatOrchestratorDisplayTitle(title) {
+  if (typeof title !== "string") return title;
+  const trimmed = title.trim();
+  if (!ORCHESTRATOR_TITLE_RE.test(trimmed)) return title;
+  const stripped = trimmed.replace(/\s*\bOrchestrator$/i, "").trim();
+  return stripped || trimmed;
+}
+
+export function applyOrchestratorDisplayTitle(React, element, thread) {
+  if (!isOrchestratorThread(thread) || !element?.props || typeof React?.cloneElement !== "function") {
+    return element;
+  }
+  const originalTitle = thread.title;
+  const displayTitle = formatOrchestratorDisplayTitle(originalTitle);
+  if (displayTitle === originalTitle) return element;
+  const origStartRename = element.props.onStartRename;
+  return React.cloneElement(element, {
+    thread: { ...thread, title: displayTitle },
+    ...(typeof origStartRename === "function"
+      ? { onStartRename: (ref, _title) => origStartRename(ref, originalTitle) }
+      : {}),
+  });
 }
 
 function isArchivedThread(thread) {
@@ -391,16 +419,20 @@ export function sortThreadsOrchestratorFirst(threads) {
 }
 
 // Partition sidebar threads enforcing strict priority invariants:
+// 0. Permanent top Inbox thread (exact case-insensitive title "Inbox") is extracted and
+//    deduplicated from ALL lower sections so it never appears twice.
 // 1. Pending (needs input) ALWAYS stays at the top (excluded from all other groups).
 // 2. Pinned threads ALWAYS stay right below pending (excluded from custom groups & orchestrators).
 // 3. Custom group assignments take priority over default sections & orchestrator grouping.
-// 4. Orchestrator threads group non-pending, non-pinned, non-custom-assigned threads
-//    of the same project (plus lineage children) underneath in date descending order.
+// 4. Orchestrator threads in ANY section (Pinned, Custom Groups, Pending, or Orchestrators shelf)
+//    group non-pending, non-pinned, non-custom-assigned threads of the same project (plus active
+//    unsettled direct subagents) underneath in date descending order.
 // 5. Within every group/section, orchestrator threads sit at the top followed by date descending.
 export function partitionSidebarThreads({
   pinned = [],
   active = [],
   working = [],
+  snoozed = [],
   settled = [],
   allThreads = [],
   connectedEnvironmentIds = null,
@@ -412,9 +444,9 @@ export function partitionSidebarThreads({
   getKey = (thread) => `${thread.environmentId}:${thread.id}`,
 } = {}) {
   const pendingSet = pendingKeys instanceof Set ? pendingKeys : new Set(pendingKeys);
-  const settledKeys = new Set(
-    (Array.isArray(settled) ? settled : []).filter(Boolean).map(getKey),
-  );
+  const settledList = Array.isArray(settled) ? settled : [];
+  const snoozedList = Array.isArray(snoozed) ? snoozed : [];
+  const allList = Array.isArray(allThreads) ? allThreads : [];
   const connected = connectedEnvironmentIds ? new Set(connectedEnvironmentIds) : null;
   const groups = Array.isArray(customGroups?.groups) ? customGroups.groups : [];
   const assignments = customGroups?.assignments && typeof customGroups.assignments === "object"
@@ -422,19 +454,49 @@ export function partitionSidebarThreads({
     : {};
   const validGroupIds = new Set(groups.map((g) => g.id));
 
-  // Tier 2: Pinned threads (excluding pending), sorted orchestrators first then date desc.
+  // Tier 0: Extract permanent top Inbox thread and deduplicate from all lower sections.
+  let inboxThread = null;
+  let inboxKey = null;
+  const inboxCandidates = [];
+  const seenInbox = new Set();
+  for (const list of [pinned, active, working, snoozedList, settledList, allList]) {
+    if (!Array.isArray(list)) continue;
+    for (const thread of list) {
+      if (!thread || !isInboxThread(thread)) continue;
+      if (isArchivedThread(thread)) continue;
+      if (connected && !connected.has(thread.environmentId)) continue;
+      const key = getKey(thread);
+      if (seenInbox.has(key)) continue;
+      seenInbox.add(key);
+      inboxCandidates.push({ key, thread });
+    }
+  }
+  if (inboxCandidates.length > 0) {
+    inboxCandidates.sort((a, b) => threadTimestamp(b.thread) - threadTimestamp(a.thread));
+    inboxThread = inboxCandidates[0].thread;
+    inboxKey = inboxCandidates[0].key;
+  }
+
+  const remainingSnoozed = snoozedList.filter((thread) => thread && getKey(thread) !== inboxKey);
+  const remainingSettled = settledList.filter((thread) => thread && getKey(thread) !== inboxKey);
+  const settledKeys = new Set(remainingSettled.filter(Boolean).map(getKey));
+
+  // Tier 2: Pinned threads (excluding pending and inbox), sorted orchestrators first then date desc.
   const pinnedOut = sortThreadsOrchestratorFirst(
-    pinned.filter((thread) => !pendingSet.has(getKey(thread))),
+    pinned.filter((thread) => {
+      const key = getKey(thread);
+      return key !== inboxKey && !pendingSet.has(key);
+    }),
   );
   const pinnedKeys = new Set(pinnedOut.map(getKey));
 
-  // Collect remaining non-pending, non-pinned active/working threads.
+  // Collect remaining non-pending, non-pinned, non-inbox active/working threads.
   const pool = [];
   const seenPool = new Set();
   for (const [section, list] of [["active", active], ["working", working]]) {
     for (const thread of list) {
       const key = getKey(thread);
-      if (pendingSet.has(key) || pinnedKeys.has(key) || seenPool.has(key)) continue;
+      if (key === inboxKey || pendingSet.has(key) || pinnedKeys.has(key) || seenPool.has(key)) continue;
       seenPool.add(key);
       pool.push({ key, thread, section });
     }
@@ -457,27 +519,64 @@ export function partitionSidebarThreads({
     customGroupThreads.set(groupId, sortThreadsOrchestratorFirst(entries));
   }
 
-  // Tier 4: Orchestrator-grouped thread hierarchy for remaining threads.
+  // Tier 4: Orchestrator-grouped thread hierarchy across ALL sections.
+  // Shelf orchestrators come from ungrouped; elevated orchestrators live in Pinned, Custom Groups, or Pending.
   const orchestratorEntries = [];
   const orchestratorKeySet = new Set();
-  for (const entry of ungrouped) {
+  const allOrchEntries = [];
+  const allOrchKeySet = new Set();
+
+  function registerOrchestrator(entry, inShelf) {
     const { thread, key } = entry;
-    if (!isOrchestratorThread(thread)) continue;
-    if (connected && !connected.has(thread.environmentId)) continue;
-    if (isArchivedThread(thread)) continue;
-    if (isSettledThread(thread)) continue;
-    if (isSnoozed(thread)) continue;
-    orchestratorEntries.push(entry);
-    orchestratorKeySet.add(key);
+    if (!isOrchestratorThread(thread)) return;
+    if (key === inboxKey || allOrchKeySet.has(key)) return;
+    if (connected && !connected.has(thread.environmentId)) return;
+    if (isArchivedThread(thread)) return;
+    if (isSettledThread(thread)) return;
+    if (isSnoozed(thread)) return;
+    allOrchEntries.push(entry);
+    allOrchKeySet.add(key);
+    if (inShelf) {
+      orchestratorEntries.push(entry);
+      orchestratorKeySet.add(key);
+    }
   }
+
+  for (const entry of ungrouped) {
+    registerOrchestrator(entry, true);
+  }
+  for (const thread of pinnedOut) {
+    registerOrchestrator({ key: getKey(thread), thread, section: "pinned" }, false);
+  }
+  for (const [groupId, entries] of customGroupThreads.entries()) {
+    for (const entry of entries) {
+      registerOrchestrator({ ...entry, section: customSectionId(groupId) }, false);
+    }
+  }
+  // Pending orchestrators (from pinned, active, working, or allThreads).
+  if (pendingSet.size > 0) {
+    for (const list of [pinned, active, working, allList]) {
+      if (!Array.isArray(list)) continue;
+      for (const thread of list) {
+        if (!thread) continue;
+        const key = getKey(thread);
+        if (!pendingSet.has(key)) continue;
+        registerOrchestrator({ key, thread, section: "pending" }, false);
+      }
+    }
+  }
+
   orchestratorEntries.sort((a, b) => threadTimestamp(b.thread) - threadTimestamp(a.thread));
+  allOrchEntries.sort((a, b) => threadTimestamp(b.thread) - threadTimestamp(a.thread));
 
   const orchByKey = new Map(orchestratorEntries.map((entry) => [entry.key, entry]));
-  const orchByIdInEnv = new Map(
-    orchestratorEntries.map((entry) => [`${entry.thread.environmentId}:${entry.thread.id}`, entry]),
+  const allOrchByKey = new Map(allOrchEntries.map((entry) => [entry.key, entry]));
+  const allOrchByIdInEnv = new Map(
+    allOrchEntries.map((entry) => [`${entry.thread.environmentId}:${entry.thread.id}`, entry]),
   );
   const primaryOrchByProject = new Map();
-  for (const entry of orchestratorEntries) {
+  // Prefer shelf orchestrators, then elevated orchestrators (each sorted newest-first) for same-project nesting.
+  for (const entry of [...orchestratorEntries, ...allOrchEntries]) {
     const projectId = entry.thread.projectId;
     if (projectId != null && projectId !== "" && !primaryOrchByProject.has(projectId)) {
       primaryOrchByProject.set(projectId, entry);
@@ -487,14 +586,14 @@ export function partitionSidebarThreads({
   const ungroupedByKey = new Map(
     ungrouped.map((entry) => [`${entry.thread.environmentId}:${entry.thread.id}`, entry]),
   );
-  const childrenByOrchKey = new Map(orchestratorEntries.map((entry) => [entry.key, []]));
+  const childrenByOrchKey = new Map(allOrchEntries.map((entry) => [entry.key, []]));
   const nestedChildKeys = new Set();
 
   function findLineageOrchestrator(thread) {
     let cursor = thread;
     for (let depth = 0; depth < 8 && cursor?.lineage?.parentThreadId; depth++) {
       const parentLookupKey = `${cursor.environmentId}:${cursor.lineage.parentThreadId}`;
-      const directOrch = orchByIdInEnv.get(parentLookupKey);
+      const directOrch = allOrchByIdInEnv.get(parentLookupKey);
       if (directOrch) return directOrch;
       const parentEntry = ungroupedByKey.get(parentLookupKey);
       if (!parentEntry) break;
@@ -504,7 +603,7 @@ export function partitionSidebarThreads({
   }
 
   for (const entry of ungrouped) {
-    if (orchestratorKeySet.has(entry.key)) continue;
+    if (allOrchKeySet.has(entry.key)) continue;
     let owner = findLineageOrchestrator(entry.thread);
     if (!owner && entry.thread.projectId != null && entry.thread.projectId !== "") {
       owner = primaryOrchByProject.get(entry.thread.projectId) ?? null;
@@ -518,17 +617,18 @@ export function partitionSidebarThreads({
   }
 
   // Nest active, unsettled direct delegate_task subthreads from threadShellsAtom
-  // one level deep underneath their parent orchestrator row.
+  // one level deep underneath their parent orchestrator row (in any section).
   const seenSubagentKeys = new Set();
-  for (const thread of Array.isArray(allThreads) ? allThreads : []) {
+  for (const thread of allList) {
     if (!thread) continue;
     const key = getKey(thread);
     if (
+      key === inboxKey ||
       pendingSet.has(key) ||
       pinnedKeys.has(key) ||
       customAssignedKeys.has(key) ||
       settledKeys.has(key) ||
-      orchestratorKeySet.has(key) ||
+      allOrchKeySet.has(key) ||
       nestedChildKeys.has(key) ||
       seenSubagentKeys.has(key)
     ) {
@@ -543,7 +643,7 @@ export function partitionSidebarThreads({
     if (!parentLookupKeys.length) continue;
     let owner = null;
     for (const parentKey of parentLookupKeys) {
-      owner = orchByIdInEnv.get(parentKey) ?? orchByKey.get(parentKey) ?? null;
+      owner = allOrchByIdInEnv.get(parentKey) ?? allOrchByKey.get(parentKey) ?? null;
       if (owner) break;
     }
     if (!owner) continue;
@@ -557,7 +657,7 @@ export function partitionSidebarThreads({
     nestedChildKeys.add(key);
   }
 
-  const orchestratorGroups = orchestratorEntries.map((entry) => {
+  function buildOrchestratorGroup(entry) {
     const children = childrenByOrchKey
       .get(entry.key)
       .sort((a, b) => threadTimestamp(b.thread) - threadTimestamp(a.thread));
@@ -573,9 +673,16 @@ export function partitionSidebarThreads({
       visibleChildren,
       expanded,
     };
-  });
+  }
+
+  const orchestratorGroupsByKey = new Map();
+  for (const entry of allOrchEntries) {
+    orchestratorGroupsByKey.set(entry.key, buildOrchestratorGroup(entry));
+  }
+  const orchestratorGroups = orchestratorEntries.map((entry) => orchestratorGroupsByKey.get(entry.key));
 
   const claimedKeys = new Set([
+    ...(inboxKey ? [inboxKey] : []),
     ...pendingSet,
     ...pinnedKeys,
     ...customAssignedKeys,
@@ -591,12 +698,17 @@ export function partitionSidebarThreads({
   );
 
   return {
+    inboxThread,
+    inboxKey,
     pinned: pinnedOut,
     customGroupThreads,
     orchestratorGroups,
+    orchestratorGroupsByKey,
     orchestrators: orchByKey,
     active: remainingActive,
     working: remainingWorking,
+    snoozed: remainingSnoozed,
+    settled: remainingSettled,
     claimedKeys,
   };
 }
@@ -733,6 +845,73 @@ export function customGroupEmptyRow(jsx, groupId) {
   }, `custom-empty:${groupId}`);
 }
 
+function isInboxStatusActive(thread, hasPending) {
+  if (hasPending) return true;
+  if (thread?.unread === true || thread?.hasUnread === true) return true;
+  const status = thread?.status ?? thread?.sessionStatus ?? thread?.source?.status ?? "";
+  if (typeof status === "string" && /^(working|running|active|streaming|pending|busy)$/i.test(status)) {
+    return true;
+  }
+  if (thread?.isWorking === true || thread?.isRunning === true || thread?.source?.pendingRuntimeRequest) {
+    return true;
+  }
+  return false;
+}
+
+// Permanent minimal single-line Inbox row pinned at the very top of the sidebar under Search.
+export function inboxTopRow(jsx, thread, {
+  key,
+  current = false,
+  hasPending = false,
+  onActivate = () => {},
+} = {}) {
+  const showDot = isInboxStatusActive(thread, hasPending);
+  return jsx("li", {
+    className: "list-none t3-inbox-row",
+    "data-t3-inbox-row": "true",
+    "data-t3-thread-key": key,
+    "data-thread-selection-safe": true,
+    children: jsx("button", {
+      type: "button",
+      className: current ? "t3-inbox-btn t3-inbox-btn-active" : "t3-inbox-btn",
+      "data-sidebar-row": `inbox:${key}`,
+      "aria-current": current ? "page" : undefined,
+      title: "Inbox",
+      onClick: (event) => {
+        event.currentTarget?.blur?.();
+        onActivate(thread);
+      },
+      children: [
+        jsx("svg", {
+          className: "t3-inbox-icon",
+          viewBox: "0 0 24 24",
+          width: 15,
+          height: 15,
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: 1.8,
+          strokeLinecap: "round",
+          strokeLinejoin: "round",
+          "aria-hidden": true,
+          children: [
+            jsx("polyline", { points: "22 12 16 12 14 15 10 15 8 12 2 12" }, "tray"),
+            jsx("path", {
+              d: "M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z",
+            }, "box"),
+          ],
+        }, "icon"),
+        jsx("span", { className: "t3-inbox-label", children: "Inbox" }, "label"),
+        showDot
+          ? jsx("span", {
+              className: hasPending ? "t3-inbox-status-dot t3-inbox-status-pending" : "t3-inbox-status-dot",
+              "aria-label": hasPending ? "Needs input" : "Active",
+            }, "dot")
+          : null,
+      ],
+    }, "btn"),
+  }, "trial-inbox-row");
+}
+
 // Single-line resting card layout for orchestrator parent rows:
 // project icon + truncated title + compact status icon only (no model badge or extra rows).
 export const orchestratorCardLayout = {
@@ -746,41 +925,80 @@ export const orchestratorCardLayout = {
   keepLines: [],
 };
 
-export function orchestratorParentRow(jsx, orchestratorKey, child, { expanded, childCount = 0 } = {}) {
+export function orchestratorParentRow(jsx, orchestratorKey, child, {
+  expanded = false,
+  childCount = 0,
+  originalTitle = undefined,
+  customGroupId = null,
+} = {}) {
   const count = Number(childCount) > 0 ? Number(childCount) : 0;
   const hasChildren = count > 0;
   const unit = count === 1 ? "child thread" : "child threads";
   const label = expanded ? `Collapse ${count} ${unit}` : `Expand ${count} ${unit}`;
-  const content = hasChildren
-    ? [
-        jsx("button", {
-          type: "button",
-          className: "t3-orchestrator-toggle",
-          "aria-expanded": expanded,
-          "aria-label": label,
-          title: label,
-          onClick: (event) => {
-            event.stopPropagation();
-            toggleOrchestratorGroup(orchestratorKey);
-          },
-          children: jsx(
-            "span",
-            { className: "t3-orchestrator-chevron", "aria-hidden": true, children: expanded ? "▾" : "▸" },
-            "chev",
-          ),
-        }, "toggle"),
-        jsx("div", { className: "t3-orchestrator-main", children: child }, "main"),
-      ]
-    : jsx("div", { className: "t3-orchestrator-main", children: child }, "main");
+  const mainNode = jsx("div", {
+    className: "t3-orchestrator-main",
+    title: originalTitle || undefined,
+    children: child,
+  }, "main");
+  const toggleBtn = hasChildren
+    ? jsx("button", {
+        type: "button",
+        className: "t3-orchestrator-toggle",
+        "aria-expanded": expanded,
+        "aria-label": label,
+        title: label,
+        onClick: (event) => {
+          event.stopPropagation();
+          event.currentTarget?.blur?.();
+          toggleOrchestratorGroup(orchestratorKey);
+        },
+        children: jsx("svg", {
+          className: expanded ? "t3-orchestrator-chevron t3-orchestrator-chevron-expanded" : "t3-orchestrator-chevron",
+          "data-expanded": expanded ? "true" : "false",
+          viewBox: "0 0 16 16",
+          width: 12,
+          height: 12,
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: 1.75,
+          strokeLinecap: "round",
+          strokeLinejoin: "round",
+          "aria-hidden": true,
+          children: jsx("path", { d: "M6 4l4 4-4 4" }, "path"),
+        }, "chev"),
+      }, "toggle")
+    : null;
+  const unassignBtn = customGroupId
+    ? jsx("button", {
+        type: "button",
+        className: "t3-section-action-btn t3-custom-thread-unassign",
+        title: "Remove from custom group",
+        "aria-label": "Remove from custom group",
+        "data-t3-unassign-thread": orchestratorKey,
+        onClick: (event) => {
+          event.stopPropagation();
+          event.currentTarget?.blur?.();
+          unassignThreadFromCustomGroup(orchestratorKey);
+        },
+        children: "×",
+      }, "unassign")
+    : null;
+  const parts = [toggleBtn, mainNode, unassignBtn].filter(Boolean);
+  const content = parts.length === 1 ? parts[0] : parts;
+  const rowClasses = [
+    "list-none",
+    "t3-orchestrator-row",
+    hasChildren ? "t3-orchestrator-has-children" : "",
+    customGroupId ? "t3-custom-thread-row" : "",
+  ].filter(Boolean).join(" ");
   return jsx("li", {
-    className: hasChildren
-      ? "list-none t3-orchestrator-row t3-orchestrator-has-children"
-      : "list-none t3-orchestrator-row",
+    className: rowClasses,
     "data-t3-orchestrator-key": orchestratorKey,
     "data-t3-orchestrator-expanded": expanded ? "true" : "false",
     "data-t3-has-children": hasChildren ? "true" : "false",
+    ...(customGroupId ? { "data-t3-custom-group-id": customGroupId, ...makeThreadDropHandlers(customGroupId) } : {}),
     children: threadDragWrap(jsx, orchestratorKey, content),
-  }, `orch-parent:${orchestratorKey}`);
+  }, customGroupId ? `orch-parent:${customGroupId}:${orchestratorKey}` : `orch-parent:${orchestratorKey}`);
 }
 
 export function orchestratorChildrenGroup(jsx, orchestratorKey, children) {
@@ -816,49 +1034,159 @@ export function orchestratorChildRow(jsx, orchestratorKey, childKey, child, { is
   }, `orch-child:${orchestratorKey}:${childKey}`);
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+export function createFooterNewGroupButton(doc, onClick) {
+  const li = doc.createElement("li");
+  li.className = "list-none shrink-0 t3-footer-new-group-item";
+  li.setAttribute("data-t3-footer-new-group", "true");
+
+  const btn = doc.createElement("button");
+  btn.type = "button";
+  btn.className = "t3-footer-new-group-btn";
+  btn.title = "New group";
+  btn.setAttribute("aria-label", "New group");
+  btn.setAttribute("data-t3-add-custom-group", "true");
+
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "16");
+  svg.setAttribute("height", "16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.8");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  const folder = doc.createElementNS(SVG_NS, "path");
+  folder.setAttribute("d", "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z");
+  const vLine = doc.createElementNS(SVG_NS, "path");
+  vLine.setAttribute("d", "M12 10v6");
+  const hLine = doc.createElementNS(SVG_NS, "path");
+  hLine.setAttribute("d", "M9 13h6");
+  svg.appendChild(folder);
+  svg.appendChild(vLine);
+  svg.appendChild(hLine);
+
+  btn.appendChild(svg);
+  btn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    btn.blur();
+    onClick();
+  });
+
+  li.appendChild(btn);
+  return li;
+}
+
 export function CustomGroupCreator({ React, jsx }) {
   const [creating, setCreating] = React.useState(false);
   const [draft, setDraft] = React.useState("");
-  const submit = () => {
-    if (draft.trim()) createCustomGroup(draft);
+  const anchorRef = React.useRef(null);
+
+  React.useEffect(() => {
+    if (typeof document === "undefined") return;
+    let mountedEl = null;
+    let observer = null;
+
+    const findFooterMenu = () => {
+      const scope = anchorRef.current?.closest?.('[data-slot="sidebar"], [data-app-sidebar], aside') ?? document;
+      return scope.querySelector('[data-slot="sidebar-footer"] [data-sidebar="menu"], [data-sidebar="footer"] [data-sidebar="menu"]');
+    };
+
+    const mountButton = () => {
+      const menu = findFooterMenu();
+      if (!menu) return false;
+      if (menu.querySelector('[data-t3-footer-new-group="true"]')) return true;
+      mountedEl = createFooterNewGroupButton(document, () => setCreating(true));
+      menu.appendChild(mountedEl);
+      return true;
+    };
+
+    if (!mountButton() && typeof MutationObserver !== "undefined") {
+      observer = new MutationObserver(() => {
+        if (mountButton()) {
+          observer?.disconnect();
+          observer = null;
+        }
+      });
+      observer.observe(document.body ?? document.documentElement, { childList: true, subtree: true });
+    }
+
+    return () => {
+      observer?.disconnect();
+      if (mountedEl?.parentNode) mountedEl.parentNode.removeChild(mountedEl);
+    };
+  }, []);
+
+  const close = () => {
     setDraft("");
     setCreating(false);
   };
+
+  const submit = () => {
+    if (draft.trim()) createCustomGroup(draft);
+    close();
+  };
+
   return jsx("li", {
-    className: "list-none t3-custom-group-creator",
+    ref: anchorRef,
+    className: "list-none t3-custom-group-creator-anchor",
     "data-thread-selection-safe": true,
+    "aria-hidden": !creating || undefined,
     children: creating
-      ? jsx("form", {
-          className: "t3-custom-group-form",
-          onSubmit: (event) => {
-            event.preventDefault();
-            submit();
+      ? jsx("div", {
+          className: "t3-custom-group-modal-backdrop",
+          onClick: (event) => {
+            if (event.target === event.currentTarget) close();
           },
-          children: [
-            jsx("input", {
-              type: "text",
-              className: "t3-custom-group-input",
-              placeholder: "Group name…",
-              value: draft,
-              autoFocus: true,
-              onChange: (event) => setDraft(event.target.value),
-              onKeyDown: (event) => {
-                if (event.key === "Escape") {
-                  setDraft("");
-                  setCreating(false);
-                }
+          children: jsx("div", {
+            className: "t3-custom-group-modal",
+            role: "dialog",
+            "aria-modal": true,
+            "aria-label": "New group",
+            children: jsx("form", {
+              className: "t3-custom-group-form",
+              onSubmit: (event) => {
+                event.preventDefault();
+                submit();
               },
-              onBlur: submit,
-            }, "input"),
-          ],
+              children: [
+                jsx("div", { className: "t3-custom-group-modal-title", children: "New group" }, "title"),
+                jsx("input", {
+                  type: "text",
+                  className: "t3-custom-group-input",
+                  placeholder: "Group name…",
+                  value: draft,
+                  autoFocus: true,
+                  onChange: (event) => setDraft(event.target.value),
+                  onKeyDown: (event) => {
+                    if (event.key === "Escape") close();
+                  },
+                }, "input"),
+                jsx("div", {
+                  className: "t3-custom-group-modal-actions",
+                  children: [
+                    jsx("button", {
+                      type: "button",
+                      className: "t3-custom-group-modal-btn",
+                      onClick: close,
+                      children: "Cancel",
+                    }, "cancel"),
+                    jsx("button", {
+                      type: "submit",
+                      className: "t3-custom-group-modal-btn t3-custom-group-modal-btn-primary",
+                      disabled: !draft.trim(),
+                      children: "Create",
+                    }, "create"),
+                  ],
+                }, "actions"),
+              ],
+            }),
+          }),
         })
-      : jsx("button", {
-          type: "button",
-          className: "t3-custom-group-add-btn",
-          "data-t3-add-custom-group": "true",
-          onClick: () => setCreating(true),
-          children: "+ New group",
-        }),
+      : null,
   });
 }
 
@@ -1086,12 +1414,17 @@ export function orderSidebarSections(
 ) {
   const effectiveOrder = getEffectiveSectionOrder(order, pinnedGroups, customGroups);
   const pinnedSet = new Set(normalisePinnedGroups(pinnedGroups, customGroups));
+  let inboxEl = null;
   const lead = [];
   const trail = [];
   const sections = new Map(effectiveOrder.map((id) => [id, []]));
   let current = null;
-  for (const element of children.flat()) {
+  for (const element of children.flat(Infinity)) {
     if (!element) continue;
+    if (element.key === "trial-inbox-row") {
+      inboxEl = element;
+      continue;
+    }
     if (element.key === "t3-custom-group-creator") {
       trail.push(element);
       continue;
@@ -1105,8 +1438,9 @@ export function orderSidebarSections(
     else if (current) sections.get(current).push(element);
     else lead.push(element);
   }
-  const result = [...lead];
+  const result = inboxEl ? [inboxEl, ...lead] : [...lead];
   let stickyTopIndex = 0;
+  let renderedSectionCount = 0;
   for (const id of effectiveOrder) {
     const items = sections.get(id);
     if (!items?.length) continue;
@@ -1116,11 +1450,14 @@ export function orderSidebarSections(
       result.push(header, ...wrappedRows);
       continue;
     }
+    const isFirstSection = renderedSectionCount === 0;
+    renderedSectionCount += 1;
     const isPinned = pinnedSet.has(id);
     const isTopSticky = LOCKED_TOP_SECTIONS.includes(id) || isPinned;
     const className = [
       withoutAuto(header.props.className),
       "t3-section-header",
+      isFirstSection ? "t3-section-first" : "",
       isTopSticky ? "t3-section-sticky" : "",
       isPinned ? "t3-section-pinned" : "",
       isTopSticky ? `t3-sticky-top-${stickyTopIndex}` : "",
@@ -1128,9 +1465,12 @@ export function orderSidebarSections(
     const nextStyle = { ...(header.props.style ?? {}) };
     if (isTopSticky) {
       nextStyle["--t3-sticky-top-index"] = stickyTopIndex;
+      if (inboxEl) nextStyle["--t3-inbox-offset"] = "var(--t3-inbox-height, 2.25rem)";
+      else delete nextStyle["--t3-inbox-offset"];
       stickyTopIndex += 1;
     } else {
       delete nextStyle["--t3-sticky-top-index"];
+      delete nextStyle["--t3-inbox-offset"];
     }
     const extraProps = {
       className,
