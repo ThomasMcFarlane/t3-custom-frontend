@@ -29,7 +29,9 @@ import {
   getSidebarState,
   isGroupPinned,
   isOrchestratorThread,
+  isSubagentThread,
   moveSection,
+  orchestratorChildRow,
   orchestratorGroupsKey,
   orchestratorParentRow,
   orderSidebarSections,
@@ -447,10 +449,8 @@ test("orchestrator hierarchy detects suffix, persists expand/collapse, and prese
 
   withMemoryStorage((store) => {
     const orchKey = "e1:o1";
-    assert.equal(toggleOrchestratorGroup(orchKey), false);
-    assert.deepEqual(JSON.parse(store.get(orchestratorGroupsKey)), { "e1:o1": false });
-
-    const partitioned = partitionSidebarThreads({
+    // Orchestrator groups are collapsed by default.
+    const defaultPartitioned = partitionSidebarThreads({
       active: [
         { environmentId: "e1", id: "o1", title: "Core Orchestrator", projectId: "p1", updatedAt: 3000, archivedAt: null },
         { environmentId: "e1", id: "c1", title: "Child 1", projectId: "p1", updatedAt: 2000, archivedAt: null },
@@ -461,13 +461,19 @@ test("orchestrator hierarchy detects suffix, persists expand/collapse, and prese
       routeKey: "e1:c2",
     });
 
-    assert.equal(partitioned.orchestratorGroups[0].expanded, false);
-    assert.equal(partitioned.orchestratorGroups[0].children.length, 2);
-    // Active chat stays visible even when the orchestrator is collapsed.
+    assert.equal(defaultPartitioned.orchestratorGroups[0].expanded, false);
+    assert.equal(defaultPartitioned.orchestratorGroups[0].children.length, 2);
+    // Active chat stays visible even when the orchestrator is collapsed by default.
     assert.deepEqual(
-      partitioned.orchestratorGroups[0].visibleChildren.map((c) => c.key),
+      defaultPartitioned.orchestratorGroups[0].visibleChildren.map((c) => c.key),
       ["e1:c2"],
     );
+
+    // First toggle expands from default collapsed -> true, second collapses -> false.
+    assert.equal(toggleOrchestratorGroup(orchKey), true);
+    assert.deepEqual(JSON.parse(store.get(orchestratorGroupsKey)), { "e1:o1": true });
+    assert.equal(toggleOrchestratorGroup(orchKey), false);
+    assert.deepEqual(JSON.parse(store.get(orchestratorGroupsKey)), { "e1:o1": false });
 
     // Parent row renders toggle + child count badge.
     const jsx = (type, props, key) => ({ type, props, key });
@@ -481,6 +487,169 @@ test("orchestrator hierarchy detects suffix, persists expand/collapse, and prese
     toggleBtn.props.onClick({ stopPropagation: () => {} });
     assert.equal(getSidebarState().orchestratorExpanded[orchKey], true);
   });
+});
+
+test("partitionSidebarThreads nests active unsettled delegate_task subagents one level deep and enforces Pending priority", () => {
+  const orch = {
+    environmentId: "hq0",
+    id: "orch-1",
+    title: "Frontend Orchestrator",
+    projectId: "p-fe",
+    updatedAt: 5000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const projectChild = {
+    environmentId: "hq0",
+    id: "proj-child-1",
+    title: "Regular Project Thread",
+    projectId: "p-fe",
+    updatedAt: 4000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const sameEnvSubagent = {
+    environmentId: "hq0",
+    id: "sub-same",
+    title: "Implement sidebar subagents",
+    projectId: "p-other",
+    updatedAt: 7000,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: { parentThreadId: "orch-1", kind: "subagent" },
+  };
+  const crossEnvSubagent = {
+    environmentId: "eu3",
+    id: "sub-cross",
+    title: "Cross-env build worker",
+    projectId: "p-remote",
+    updatedAt: 6000,
+    archivedAt: null,
+    settledOverride: null,
+    delegatedFrom: { environmentId: "hq0", threadId: "orch-1" },
+  };
+  const archivedSubagent = {
+    environmentId: "hq0",
+    id: "sub-archived",
+    title: "Archived subagent",
+    updatedAt: 9000,
+    archivedAt: "2026-12-22T10:00:00Z",
+    settledOverride: null,
+    lineage: { parentThreadId: "orch-1", kind: "subagent" },
+  };
+  const sourceArchivedSubagent = {
+    environmentId: "hq0",
+    id: "sub-src-archived",
+    title: "Source-archived subagent",
+    updatedAt: 8500,
+    source: { archivedAt: "2026-12-22T10:00:00Z", lineage: { parentThreadId: "orch-1" } },
+  };
+  const settledSubagent = {
+    environmentId: "hq0",
+    id: "sub-settled",
+    title: "Settled subagent",
+    updatedAt: 8000,
+    archivedAt: null,
+    settledOverride: "settled",
+    lineage: { parentThreadId: "orch-1", kind: "subagent" },
+  };
+  const pendingSubagent = {
+    environmentId: "hq0",
+    id: "sub-pending",
+    title: "Subagent needing input",
+    updatedAt: 9500,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: { parentThreadId: "orch-1", kind: "subagent" },
+  };
+  const grandchildSubagent = {
+    environmentId: "hq0",
+    id: "sub-grandchild",
+    title: "Nested grandchild subagent",
+    updatedAt: 7500,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: { parentThreadId: "sub-same", kind: "subagent" },
+  };
+  const disconnectedSubagent = {
+    environmentId: "offline-env",
+    id: "sub-offline",
+    title: "Offline subagent",
+    updatedAt: 7200,
+    archivedAt: null,
+    settledOverride: null,
+    delegatedFrom: { environmentId: "hq0", threadId: "orch-1" },
+  };
+
+  assert.equal(isSubagentThread(sameEnvSubagent), true);
+  assert.equal(isSubagentThread(crossEnvSubagent), true);
+  assert.equal(isSubagentThread(projectChild), false);
+
+  const allThreads = [
+    orch,
+    projectChild,
+    sameEnvSubagent,
+    crossEnvSubagent,
+    archivedSubagent,
+    sourceArchivedSubagent,
+    settledSubagent,
+    pendingSubagent,
+    grandchildSubagent,
+    disconnectedSubagent,
+  ];
+
+  // Default collapsed: only the open subagent (matching routeKey) is revealed in visibleChildren.
+  const collapsed = partitionSidebarThreads({
+    active: [orch, projectChild],
+    allThreads,
+    connectedEnvironmentIds: ["hq0", "eu3"],
+    pendingKeys: new Set(["hq0:sub-pending"]),
+    orchestratorExpanded: {},
+    routeKey: "eu3:sub-cross",
+  });
+
+  assert.equal(collapsed.orchestratorGroups.length, 1);
+  const group = collapsed.orchestratorGroups[0];
+  assert.equal(group.expanded, false);
+  // Active unsettled direct subagents + project child sorted by date desc;
+  // archived, settled, pending, grandchild, and disconnected subagents excluded.
+  assert.deepEqual(
+    group.children.map((c) => ({ key: c.key, isSubagent: Boolean(c.isSubagent) })),
+    [
+      { key: "hq0:sub-same", isSubagent: true },
+      { key: "eu3:sub-cross", isSubagent: true },
+      { key: "hq0:proj-child-1", isSubagent: false },
+    ],
+  );
+  // Only the active route subagent is revealed while collapsed.
+  assert.deepEqual(
+    group.visibleChildren.map((c) => c.key),
+    ["eu3:sub-cross"],
+  );
+
+  // When explicitly expanded, all children and active subagents are visible.
+  const expanded = partitionSidebarThreads({
+    active: [orch, projectChild],
+    allThreads,
+    connectedEnvironmentIds: ["hq0", "eu3"],
+    pendingKeys: new Set(["hq0:sub-pending"]),
+    orchestratorExpanded: { "hq0:orch-1": true },
+    routeKey: null,
+  });
+  assert.equal(expanded.orchestratorGroups[0].expanded, true);
+  assert.deepEqual(
+    expanded.orchestratorGroups[0].visibleChildren.map((c) => c.key),
+    ["hq0:sub-same", "eu3:sub-cross", "hq0:proj-child-1"],
+  );
+
+  // Subagent child row renders the subagent badge and data attribute.
+  const jsx = (type, props, key) => ({ type, props, key });
+  const subRow = orchestratorChildRow(jsx, "hq0:orch-1", "hq0:sub-same", "native-row", { isSubagent: true });
+  assert.equal(subRow.props["data-t3-subagent"], "true");
+  assert.match(subRow.props.className, /t3-orchestrator-subagent/);
+  assert.equal(subRow.props.children.props.children[0].props.className, "t3-subagent-badge");
+  const regularRow = orchestratorChildRow(jsx, "hq0:orch-1", "hq0:proj-child-1", "native-row");
+  assert.equal(regularRow.props["data-t3-subagent"], undefined);
 });
 
 test("partitionSidebarThreads resolves multi-hop lineage with custom getKey", () => {
