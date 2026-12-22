@@ -188,6 +188,7 @@ def apply_splits(dist: Path, write_changed) -> None:
         "composer-widget-slot.css",
         "momento-bridge.mjs",
         "t3-composer-bridge.mjs",
+        "widget-attention.mjs",
     ):
         shutil.copyfile(Path(__file__).with_name(name), assets / name)
     index = dist / "index.html"

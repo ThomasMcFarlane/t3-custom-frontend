@@ -3,13 +3,18 @@
 // and React block renderer.
 
 import { getPinnedWidgetStore, parseAllowedWidgetUrl } from "./composer-widget-slot.mjs";
+import {
+  getAttentionFeedRegistry,
+  normaliseAttentionSourceId,
+  parseAllowedAttentionFeedUrl,
+} from "./widget-attention.mjs";
 
 const FENCE_OPEN_RE = /^\s*(?:(`{3,})[^`]*$|(~{3,}))/;
 const REPLY_ID_ONLY_RE = /^\s*\[\[reply:\s*id=([^\s"\]]+)\s*\]\]\s*$/;
 const REPLY_QUOTE_ONLY_RE = /^\s*\[\[reply:\s*"((?:\\.|[^"\\])+)"\s*\]\]\s*$/;
 const REPLY_ID_AND_QUOTE_RE = /^\s*\[\[reply:\s*id=([^\s"\]]+)\s+"((?:\\.|[^"\\])+)"\s*\]\]\s*$/;
 const INCOMPLETE_REPLY_RE = /^\s*\[\[reply:/;
-const WIDGET_DIRECTIVE_START_RE = /^\[\[(pin-widget|unpin-widget):/;
+const WIDGET_DIRECTIVE_START_RE = /^\[\[(pin-widget|unpin-widget|register-attention-feed|unregister-attention-feed):/;
 const WIDGET_ATTR_RE = /\s*([A-Za-z_][\w-]*)\s*=\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s"'\]=]+))/y;
 
 const HIGHLIGHT_ATTR = "data-trial-reply-highlight";
@@ -123,8 +128,51 @@ function buildWidgetDirective(kind, attrs) {
   return null;
 }
 
+function parseAttentionFeedDirective(kind, body) {
+  const trimmed = body.trim();
+  if (!trimmed) return null;
+
+  if (kind === "unregister-attention-feed") {
+    const attrs = parseWidgetDirectiveAttributes(trimmed);
+    const rawId = attrs && (attrs.id ?? attrs.feedid) ? (attrs.id ?? attrs.feedid) : trimmed;
+    const id = normaliseAttentionSourceId(rawId);
+    if (!id) return null;
+    return {
+      action: "unregister_attention_feed",
+      payload: { id },
+    };
+  }
+
+  // register-attention-feed supports both `id|url` and `id="..." url="..."` forms.
+  let rawId = null;
+  let rawUrl = null;
+  const pipeIndex = trimmed.indexOf("|");
+  if (pipeIndex > 0) {
+    rawId = trimmed.slice(0, pipeIndex).trim();
+    rawUrl = trimmed.slice(pipeIndex + 1).trim();
+  } else {
+    const attrs = parseWidgetDirectiveAttributes(trimmed);
+    if (attrs) {
+      rawId = attrs.id ?? attrs.feedid ?? null;
+      rawUrl = attrs.url ?? null;
+    }
+  }
+  const id = normaliseAttentionSourceId(rawId);
+  const parsedUrl = parseAllowedAttentionFeedUrl(rawUrl);
+  if (!id || !parsedUrl) return null;
+  return {
+    action: "register_attention_feed",
+    payload: { id, url: parsedUrl.url },
+  };
+}
+
 function stripWidgetDirectivesFromLine(line, { isStreaming = false, isLastLine = false } = {}) {
-  if (line.indexOf("[[pin-widget:") < 0 && line.indexOf("[[unpin-widget:") < 0) {
+  if (
+    line.indexOf("[[pin-widget:") < 0 &&
+    line.indexOf("[[unpin-widget:") < 0 &&
+    line.indexOf("[[register-attention-feed:") < 0 &&
+    line.indexOf("[[unregister-attention-feed:") < 0
+  ) {
     return { line, directives: [], stripped: false, removedWholeLine: false };
   }
 
@@ -157,6 +205,13 @@ function stripWidgetDirectivesFromLine(line, { isStreaming = false, isLastLine =
         const closeIndex = findDirectiveClosingIndex(line, bodyStart);
         if (closeIndex >= 0) {
           const body = line.slice(bodyStart, closeIndex);
+          if (kind === "register-attention-feed" || kind === "unregister-attention-feed") {
+            const directive = parseAttentionFeedDirective(kind, body);
+            if (directive) directives.push(directive);
+            stripped = true;
+            pos = closeIndex + 2;
+            continue;
+          }
           const attrs = parseWidgetDirectiveAttributes(body);
           if (attrs !== null) {
             const directive = buildWidgetDirective(kind, attrs);
@@ -191,15 +246,21 @@ function stripWidgetDirectivesFromLine(line, { isStreaming = false, isLastLine =
 }
 
 /**
- * Extract `[[pin-widget:...]]` and `[[unpin-widget:...]]` directives outside
- * fenced and inline code blocks and return both the cleaned markdown and the
- * ordered list of validated directives.
+ * Extract `[[pin-widget:...]]`, `[[unpin-widget:...]]`,
+ * `[[register-attention-feed:...]]`, and `[[unregister-attention-feed:...]]`
+ * directives outside fenced and inline code blocks and return both the cleaned
+ * markdown and the ordered list of validated directives.
  */
 export function extractWidgetDirectives(text, { isStreaming = false, messageId = null } = {}) {
   if (typeof text !== "string" || text.length === 0) {
     return { text: typeof text === "string" ? text : "", directives: [], stripped: false };
   }
-  if (text.indexOf("[[pin-widget:") < 0 && text.indexOf("[[unpin-widget:") < 0) {
+  if (
+    text.indexOf("[[pin-widget:") < 0 &&
+    text.indexOf("[[unpin-widget:") < 0 &&
+    text.indexOf("[[register-attention-feed:") < 0 &&
+    text.indexOf("[[unregister-attention-feed:") < 0
+  ) {
     return { text, directives: [], stripped: false };
   }
 
@@ -233,7 +294,7 @@ export function extractWidgetDirectives(text, { isStreaming = false, messageId =
     if (result.stripped) {
       stripped = true;
       for (const directive of result.directives) {
-        const targetId = directive.payload.widgetId ?? "*";
+        const targetId = directive.payload.widgetId ?? directive.payload.id ?? "*";
         const key = `${messageId ?? "msg"}:${directiveIndex}:${directive.action}:${targetId}`;
         directiveIndex += 1;
         directives.push({ ...directive, key });
@@ -882,20 +943,30 @@ export function AssistantReplyBlocks({
   listRef = null,
   chatKey = null,
   pinnedStore = getPinnedWidgetStore(),
+  attentionFeedRegistry = getAttentionFeedRegistry(),
   renderMarkdown,
 }) {
   const cleaned = extractWidgetDirectives(text, { isStreaming, messageId });
   const visibleText = cleaned.text;
 
-  if (typeof chatKey === "string" && chatKey.trim() && pinnedStore?.applyDirectives) {
+  if (typeof chatKey === "string" && chatKey.trim()) {
     const timelineDirectives = collectTimelineWidgetDirectives(timelineEntries);
     const directivesToApply = timelineDirectives.length > 0
       ? timelineDirectives
       : (!isStreaming ? cleaned.directives : []);
     if (directivesToApply.length > 0) {
       const targetChatKey = chatKey.trim();
+      const pinDirectives = directivesToApply.filter((d) => d.action === "pin" || d.action === "unpin");
+      const feedDirectives = directivesToApply.filter(
+        (d) => d.action === "register_attention_feed" || d.action === "unregister_attention_feed",
+      );
       queueMicrotask(() => {
-        pinnedStore.applyDirectives(targetChatKey, directivesToApply);
+        if (pinDirectives.length > 0) {
+          pinnedStore?.applyDirectives?.(targetChatKey, pinDirectives);
+        }
+        if (feedDirectives.length > 0) {
+          attentionFeedRegistry?.applyDirectives?.(targetChatKey, feedDirectives);
+        }
       });
     }
   }

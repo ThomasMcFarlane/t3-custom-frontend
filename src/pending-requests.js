@@ -1,3 +1,8 @@
+import {
+  getWidgetAttentionStore,
+  setHostThreadIdResolver,
+} from "./widget-attention.mjs";
+
 const labels = {
   approval: "Approval",
   question: "Question",
@@ -5,6 +10,7 @@ const labels = {
   link_request: "Link request",
   feedback_request: "Feedback request",
   handoff_request: "Move request",
+  widget_attention: "Needs input",
 };
 
 const internalKinds = new Set(["auth_refresh", "dynamic_tool_call"]);
@@ -169,23 +175,57 @@ function scopedRequest(request, ref, title) {
 // The unfiltered shell feed includes children and hidden projects.
 // Only shells with a request or threads with a known outstanding request need detail streams.
 let publishOpenCards = () => {};
+const activeAttentionUnsubscribes = new WeakMap();
 
-export function createTrialPendingAtom(makeAtom, registry, shellsAtom, connectedIdsAtom, detailAtom, knownIdsAtom) {
+export function createTrialPendingAtom(
+  makeAtom,
+  registry,
+  shellsAtom,
+  connectedIdsAtom,
+  detailAtom,
+  knownIdsAtom,
+  attentionStore = getWidgetAttentionStore(),
+) {
   const openCards = new Map();
   const openCardsAtom = makeAtom(empty);
+  const widgetAttentionAtom = makeAtom(attentionStore?.getSnapshot?.() ?? empty);
+  let unsubscribeAttention = null;
+  const dispose = () => {
+    if (!unsubscribeAttention) return;
+    const unsub = unsubscribeAttention;
+    unsubscribeAttention = null;
+    if (attentionStore && activeAttentionUnsubscribes.get(attentionStore) === dispose) {
+      activeAttentionUnsubscribes.delete(attentionStore);
+    }
+    unsub();
+  };
+  if (attentionStore && typeof attentionStore.subscribe === "function") {
+    activeAttentionUnsubscribes.get(attentionStore)?.();
+    unsubscribeAttention = attentionStore.subscribe(() => {
+      registry.set(widgetAttentionAtom, attentionStore.getSnapshot());
+    });
+    activeAttentionUnsubscribes.set(attentionStore, dispose);
+  }
+  const latestShellKeyByThreadId = new Map();
+  setHostThreadIdResolver((threadId) => {
+    if (typeof threadId !== "string" || !threadId.trim()) return null;
+    return latestShellKeyByThreadId.get(threadId.trim()) ?? null;
+  });
   publishOpenCards = (token, cards) => {
     if (cards) openCards.set(token, cards);
     else openCards.delete(token);
     registry.set(openCardsAtom, [...openCards.values()].flat());
   };
   let previous = [];
-  return makeAtom(get => {
+  const pendingAtom = makeAtom(get => {
     const connected = new Set(get(connectedIdsAtom));
     const known = new Set(get(knownIdsAtom));
     const visibleCards = get(openCardsAtom).filter(card => connected.has(card.ref.environmentId));
+    const attentionEntries = get(widgetAttentionAtom) ?? empty;
     const requests = new Map();
     const watched = new Map();
     for (const request of previous) {
+      if (request.kind === "widget_attention") continue;
       const { ref, title, threadKey } = request;
       // A reconnecting environment keeps its last known requests until its data returns.
       if (!connected.has(ref.environmentId)) {
@@ -197,10 +237,16 @@ export function createTrialPendingAtom(makeAtom, registry, shellsAtom, connected
     }
     // Archived threads stay out of Pending: T3 cannot open them until they are unarchived.
     const archived = new Set();
+    const shellByKey = new Map();
+    latestShellKeyByThreadId.clear();
     let metadataChanged = false;
     for (const thread of get(shellsAtom)) {
       const ref = { environmentId: thread.environmentId, threadId: thread.id };
       const key = keyFor(ref);
+      shellByKey.set(key, thread);
+      if (thread.id && !latestShellKeyByThreadId.has(thread.id)) {
+        latestShellKeyByThreadId.set(thread.id, key);
+      }
       if (publishThreadMetadata(key, extractThreadMetadata(thread))) {
         metadataChanged = true;
       }
@@ -216,7 +262,10 @@ export function createTrialPendingAtom(makeAtom, registry, shellsAtom, connected
     if (metadataChanged) notifyThreadMetadataChanged();
     for (const key of archived) watched.delete(key);
     const cardsByThread = Map.groupBy(visibleCards, card => card.threadKey);
-    const previousByThread = Map.groupBy(previous, request => request.threadKey);
+    const previousByThread = Map.groupBy(
+      previous.filter(request => request.kind !== "widget_attention"),
+      request => request.threadKey,
+    );
     for (const [key, thread] of watched) {
       const projection = get(detailAtom(thread.ref))?.projection;
       if (!projection) {
@@ -232,15 +281,60 @@ export function createTrialPendingAtom(makeAtom, registry, shellsAtom, connected
         requests.set(scoped.key, scoped);
       }
     }
+    const metadataMap = getThreadMetadataMap();
+    for (const entry of attentionEntries) {
+      if (!entry || entry.state !== "needs_input") continue;
+      let ref = null;
+      if (entry.environmentId && entry.threadId) {
+        ref = { environmentId: entry.environmentId, threadId: entry.threadId };
+      } else if (entry.threadId) {
+        const resolvedKey = latestShellKeyByThreadId.get(entry.threadId);
+        if (resolvedKey) {
+          const sep = resolvedKey.indexOf(":");
+          if (sep > 0 && sep < resolvedKey.length - 1) {
+            ref = {
+              environmentId: resolvedKey.slice(0, sep),
+              threadId: resolvedKey.slice(sep + 1),
+            };
+          }
+        }
+      }
+      if (!ref) continue;
+      const key = keyFor(ref);
+      if (archived.has(key)) continue;
+      const shell = shellByKey.get(key);
+      const title = shell?.title ?? metadataMap.get(key)?.title ?? entry.label ?? ref.threadId;
+      const scoped = scopedRequest({
+        id: `widget-attention:${entry.sourceId}`,
+        kind: "widget_attention",
+        label: entry.label ?? null,
+        count: entry.count ?? 1,
+        createdAt: entry.updatedAt || 0,
+      }, ref, title);
+      requests.set(scoped.key, scoped);
+    }
     const next = [...requests.values()].sort(sortRequests);
     if (next.length === previous.length && next.every((request, index) => {
       const old = previous[index];
-      return old.key === request.key && old.title === request.title && old.kind === request.kind;
+      return old.key === request.key
+        && old.title === request.title
+        && old.kind === request.kind
+        && old.label === request.label
+        && old.count === request.count;
     })) return previous;
     previous = next;
     latestRequests = next;
     return next;
   });
+  if (
+    pendingAtom
+    && (typeof pendingAtom === "object" || typeof pendingAtom === "function")
+    && Object.isExtensible(pendingAtom)
+    && !("dispose" in pendingAtom)
+  ) {
+    pendingAtom.dispose = dispose;
+  }
+  return pendingAtom;
 }
 
 // Opening a chat discovers cards absent from the shell. Keep watching while they are pending.
@@ -308,7 +402,7 @@ function entryMatches(entry, request) {
 
 export function revealTrialTimelineRequest(React, request, threadKey, rows, hasFallback, listRef, viewportRef, toggleGroup) {
   const revealed = React.useRef(null);
-  const index = request && request.kind !== "question" ? rows.findIndex(row =>
+  const index = request && request.kind !== "question" && request.kind !== "widget_attention" ? rows.findIndex(row =>
     row.projectedItem?.item.id === request.id ||
     (row.kind === "work" && row.groupedEntries.some(entry => entryMatches(entry, request))) ||
     (row.kind === "work-live" && entryMatches(row.entry, request))) : -1;
@@ -318,7 +412,7 @@ export function revealTrialTimelineRequest(React, request, threadKey, rows, hasF
         row.groupedEntries.some(entry => entryMatches(entry, request)))
     : undefined;
   React.useEffect(() => {
-    if (!request || revealed.current === request || (index < 0 && !hasFallback && !group)) return;
+    if (!request || request.kind === "widget_attention" || revealed.current === request || (index < 0 && !hasFallback && !group)) return;
     if (group) {
       toggleGroup(group.groupId, group.id);
       return;
@@ -372,7 +466,15 @@ export function selectPendingThread(thread) {
 }
 
 function requestSummary(requests) {
-  const kinds = [...new Set(requests.map((request) => labels[request.kind] ?? "Input request"))];
+  if (requests.length === 1 && requests[0].kind === "widget_attention") {
+    const req = requests[0];
+    if (req.label) return req.label;
+    return req.count > 1 ? `${labels.widget_attention} (${req.count})` : labels.widget_attention;
+  }
+  const kinds = [...new Set(requests.map((request) =>
+    (request.kind === "widget_attention" && request.label)
+      ? request.label
+      : (labels[request.kind] ?? "Input request")))];
   return requests.length > 1 ? `${requests.length} requests` : kinds[0];
 }
 

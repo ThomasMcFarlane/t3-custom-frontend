@@ -32,7 +32,7 @@ window.parent.postMessage({
   collapsed: false,
 }, "*");
 
-// Pin or update an http(s) URL embed widget
+// Pin or update an http(s) URL embed widget (optionally registering a background attention feed)
 window.parent.postMessage({
   protocol: "t3.widget.v1",
   type: "t3:pin_widget",
@@ -40,6 +40,10 @@ window.parent.postMessage({
   title: "Status",
   url: "https://widgets.example.com/embed/status",
   height: 44,
+  attentionFeed: {
+    id: "status-feed",
+    url: "https://widgets.example.com/embed/attention-feed",
+  },
 }, "*");
 
 // Unpin by id/widgetId (omit to unpin all widgets in the owning pane)
@@ -61,6 +65,8 @@ inline code blocks:
 ```text
 [[pin-widget:id="status-bar" url="https://widgets.example.com/embed/status" title="Status"]]
 [[unpin-widget:id="status-bar"]]
+[[register-attention-feed:status-feed|https://widgets.example.com/embed/attention-feed]]
+[[unregister-attention-feed:status-feed]]
 ```
 
 - Raw directive syntax is stripped from rendered assistant markdown (including
@@ -132,25 +138,131 @@ window.parent.postMessage({
 
 ## Composer Bridge (`t3:draft_message` / `t3:send_message`)
 
-Both trusted `html_render` iframes and pinned URL embed iframes can populate or
-submit the owning pane's composer:
+Both trusted `html_render` iframes and pinned `t3.widget.v1` URL embed iframes
+can populate or submit a composer.
 
 ```js
 window.parent.postMessage({
+  protocol: "t3.widget.v1", // required for EmbedWidgetFrame handler; optional for html_render frames
   type: "t3:draft_message", // or "t3:send_message"
   text: "Approved items 1 and 3.",
   mode: "replace",          // or "append"
   requestId: "req-1",       // optional; deduplicates send requests
+  // Optional cross-thread target (defaults to owning pane when omitted):
+  chatKey: "env-1:thread-42",
+  // Or environmentId + threadId, or href: "t3-thread://v2/env-1/thread-42"
 }, "*");
 ```
 
 The host replies with:
 
 ```js
-{ type: "t3:composer_result", requestId: "req-1", ok: true, action: "draft" }
+{
+  protocol: "t3.widget.v1",
+  type: "t3:composer_result",
+  requestId: "req-1",
+  ok: true,
+  action: "send", // or "draft"
+}
 ```
 
-Error codes include `composer_not_found` and `duplicate_request`.
+- When the target matches the owning pane or an already-visible split pane,
+  delivery runs synchronously against that pane's composer.
+- When targeting another thread that is not currently visible, the host
+  navigates in-app (`openThread`) and delivers the queued message once that
+  thread's composer mounts (with a timeout and a `t3:composer_result` ack).
+- Error codes include `composer_not_found` and `duplicate_request`.
+
+## Widget Attention & `Pending` Sidebar Integration (`t3:widget_attention`)
+
+The host maintains a host-agnostic, reactive, `localStorage`-persisted
+attention store (`t3code:widget-attention:v1`) that surfaces any thread with
+`state: "needs_input"` in the sidebar `Pending` section, even when that thread
+is closed or unmounted.
+
+### Single-Chat Form (Mounted `EmbedWidgetFrame`)
+
+A mounted `t3.widget.v1` embed iframe reports attention for its owning chat
+(or an explicit target):
+
+```js
+window.parent.postMessage({
+  protocol: "t3.widget.v1",
+  type: "t3:widget_attention",
+  state: "needs_input", // or "none"
+  count: 1,             // optional, defaults to 1
+  label: "Question",    // optional display label
+}, "*");
+```
+
+Unpinning a widget automatically clears its attention entry for that chat.
+
+### Multi-Chat / Snapshot Form (Hidden Background Attention Feed)
+
+A registered background attention-feed iframe reports attention across multiple
+chats at once:
+
+```js
+window.parent.postMessage({
+  protocol: "t3.widget.v1",
+  type: "t3:widget_attention",
+  mode: "replace", // default "replace"; "patch" updates only listed targets
+  items: [
+    { chatKey: "env-1:thread-1", state: "needs_input", count: 1, label: "Input needed" },
+    { environmentId: "env-1", threadId: "thread-2", state: "needs_input" },
+    { href: "t3-thread://v2/env-1/thread-3", state: "needs_input" },
+    { threadId: "thread-4", state: "needs_input" }, // resolved via host thread list
+  ],
+}, "*");
+```
+
+Posting `items: []` with `mode: "replace"` clears all attention entries owned
+by that feed. When `state: "none"` arrives or a chat is omitted from a
+`replace` snapshot, the thread leaves `Pending` immediately and returns to its
+normal sidebar section.
+
+### Target Formats
+
+Both `t3:widget_attention` items and cross-thread `t3:send_message` /
+`t3:draft_message` payloads accept:
+
+- `chatKey`: `"<environmentId>:<threadId>"`
+- `environmentId` and `threadId`
+- `href` or `threadLink`: `"t3-thread://v2/<environmentId>/<threadId>"`
+- bare `threadId` (resolved by the host adapter against live thread shells)
+
+## Background Attention Feeds (`t3:register_attention_feed` / `t3:unregister_attention_feed`)
+
+Trusted `html_render` frames and mounted `t3.widget.v1` embed iframes can
+register or unregister hidden background attention feeds persisted in
+`localStorage` (`t3code:attention-feeds:v1`):
+
+```js
+window.parent.postMessage({
+  protocol: "t3.widget.v1",
+  type: "t3:register_attention_feed",
+  id: "my-feed",
+  url: "https://widgets.example.com/embed/attention-feed",
+}, "*");
+
+window.parent.postMessage({
+  protocol: "t3.widget.v1",
+  type: "t3:unregister_attention_feed",
+  id: "my-feed",
+}, "*");
+```
+
+- Feed URLs are validated to `https:`, loopback `http://localhost` /
+  `http://127.0.0.1` / `http://[::1]`, or same-origin `http:`. Unsafe schemes
+  (`javascript:`, `data:`, etc.) are rejected.
+- `<AttentionFeedHost />` mounts inside the always-mounted SPA shell and
+  renders one hidden `0x0` (`aria-hidden="true"`, `tabIndex=-1`,
+  `pointer-events: none`) `<iframe>` per registered feed.
+- On iframe load and on `t3:widget_ready`, the host sends
+  `{ protocol: "t3.widget.v1", type: "t3:attention_feed_context", feedId, origin }`
+  to the feed iframe with its exact `feed.origin`.
+- Unregistering a feed removes its hidden iframe and clears all attention
+  entries owned by that feed.
 
 ## In-App Thread Navigation (`t3:open_thread` / `t3:open_thread_result`)
 

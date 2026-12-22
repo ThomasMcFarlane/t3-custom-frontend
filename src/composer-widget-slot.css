@@ -26,6 +26,7 @@
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
+  overflow-x: clip;
   border-radius: 10px;
   box-sizing: border-box;
 }
@@ -70,7 +71,8 @@
   border: 0;
   background: transparent;
   max-height: min(45dvh, 360px);
-  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: auto;
   transition: height 140ms ease;
 }
 
@@ -162,4 +164,17 @@
   border: 0;
   background: transparent;
   max-height: min(45dvh, 360px);
+  overflow-x: clip;
+}
+
+@media (max-width: 480px) {
+  .t3-composer-widget-slot {
+    gap: 4px;
+    margin-bottom: 4px;
+  }
+
+  .t3-composer-embed-frame,
+  .t3-composer-pinned-frame {
+    max-height: min(40dvh, 320px);
+  }
 }

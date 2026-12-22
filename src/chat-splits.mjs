@@ -1,5 +1,10 @@
 import { installMomentoBridge } from "./momento-bridge.mjs";
 import { installComposerBridge, setHostOpenThreadHandler } from "./t3-composer-bridge.mjs";
+import {
+  AttentionFeedHost,
+  getAttentionFeedRegistry,
+  getHostThreadIdResolver,
+} from "./widget-attention.mjs";
 
 const storageKey = "t3code:hosted-chat-splits:v1";
 const maxSavedTreeDepth = 256;
@@ -641,21 +646,34 @@ export function createSplitWorkspace({
         ok: false,
         error: "open_thread handler is not available",
       };
+      const feedRegistry = getAttentionFeedRegistry();
+      feedRegistry.start();
       const disposeOpenThread = setHostOpenThreadHandler(openThread);
-      const disposeComposer = installComposerBridge();
+      const disposeComposer = installComposerBridge({
+        openThread,
+        resolveThreadId: (threadId) => getHostThreadIdResolver()?.(threadId) ?? null,
+      });
       const disposeMomento = installMomentoBridge(undefined, {
         getThreadId: () => parseThreadKey(activeThreadKeyRef.current)?.threadId ?? null,
         handleTopLevelComposer: false,
         openThread,
       });
       return () => {
+        feedRegistry.stop();
         disposeOpenThread();
         disposeComposer();
         disposeMomento();
       };
     }, []);
 
-    if (!layout.tree) return fallback;
+    const attentionFeedHost = jsx(AttentionFeedHost, {
+      React,
+      jsx,
+    }, "attention-feed-host");
+
+    if (!layout.tree) {
+      return [attentionFeedHost, fallback];
+    }
 
     // Keep chats as flat, keyed siblings so moving a pane preserves its mounted view.
     const leaves = [];
@@ -670,6 +688,7 @@ export function createSplitWorkspace({
     const activeKey = show && !modalOpen && routeKey === layout.active ? layout.active : null;
     const anyMaximised = layout.maximised && canMaximise;
     return [
+      attentionFeedHost,
       jsx(SidebarInset, {
         // The frame shows the same surface as the sidebar: surface-grain over the app background.
         className: "t3-split-workspace surface-grain",
