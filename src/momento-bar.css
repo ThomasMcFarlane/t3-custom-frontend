@@ -24,6 +24,14 @@
   z-index: 10;
 }
 
+.t3-momento-bar--chat {
+  margin-bottom: 6px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding-bottom: 0;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+
 .dark .t3-momento-bar {
   background-color: var(--card, #0a0a0a);
 }
@@ -537,6 +545,11 @@ html[data-theme-id] .t3-momento-bar {
 
 /* Mobile viewport adaptations (360-390px wide and coarse touch pointers). */
 @media (max-width: 640px) {
+  .t3-momento-bar--chat {
+    margin-bottom: 4px;
+    border-radius: 10px;
+  }
+
   .t3-sticky-strip {
     flex-wrap: wrap;
     gap: 6px;

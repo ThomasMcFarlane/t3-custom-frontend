@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  buildChatMomentoContext,
   linkedSegments,
   parseThreadKey,
   placeChat,
@@ -885,4 +886,24 @@ test("partitionSidebarThreads excludes naturally-settled threads and non-subagen
   assert.equal(result.claimedKeys.has("hq0:sub-naturally-settled"), false);
   assert.equal(result.claimedKeys.has("hq0:fork-naturally-settled"), false);
   assert.equal(result.claimedKeys.has("hq0:fork-active"), false);
+});
+
+test("buildChatMomentoContext merges per-chat direct context with thread metadata", () => {
+  const prevMeta = globalThis.__t3ThreadMetadata;
+  try {
+    globalThis.__t3ThreadMetadata = new Map([
+      ["hq0:t-1", { title: "Meta Title", workspaceRoot: "/repos/org/from-meta" }],
+    ]);
+    const merged = buildChatMomentoContext("hq0:t-1", {
+      projectName: "t3-custom-frontend",
+      workspaceRoot: "/repos/ThomasMcFarlane/t3-custom-frontend",
+    });
+    assert.equal(merged.projectName, "t3-custom-frontend");
+    assert.equal(merged.workspaceRoot, "/repos/ThomasMcFarlane/t3-custom-frontend");
+    assert.equal(merged.threadTitle, "Meta Title");
+
+    assert.equal(buildChatMomentoContext("hq0:unknown", null), null);
+  } finally {
+    globalThis.__t3ThreadMetadata = prevMeta;
+  }
 });

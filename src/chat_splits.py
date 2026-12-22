@@ -135,13 +135,24 @@ def patch_chat(code: str) -> str:
         'if(e.splitKey&&(!e.enabled||!ownsSplitEvent(e.splitKey,t.target)))return;'
         'if(t.key!==`Escape`||!n&&!e.enabled',
     )
+    # Mount the per-chat Momento bar right above the composer inside each chat panel's
+    # composer stack (`Xv`), scoped to this chat's thread & project metadata.
+    code = replace_once(
+        code,
+        'children:[Mv,qv,Yv]}),t[779]=Tu,t[780]=jv,t[781]=Mv,t[782]=qv,t[783]=Xv):Xv=t[783];',
+        'children:[Mv,renderChatMomentoBar(Z,$.jsx,{chatKey:O,directContext:{'
+        'projectName:po?.title??null,workspaceRoot:po?.workspaceRoot??null,'
+        'worktreePath:qr?.worktreePath??null,cwd:ys??null,'
+        'threadTitle:qr?.title??null,repo:po?.repositoryIdentity?.slug??null'
+        '}}),qv,Yv]}),t[779]=Tu,t[780]=jv,t[781]=Mv,t[782]=qv,t[783]=Xv):Xv=t[783];',
+    )
     # tP is the thread breadcrumb. n and r are the environment and thread ids,
     # o marks a server thread and Z is React. The pane controls sit left of the project icon.
     code = replace_once(
         code, 't[101]=we):we=t[101],we});function nP(e)',
         't[101]=we):we=t[101],o?splitBreadcrumb(Z,$.jsx,we,n+":"+r):we});function nP(e)',
     )
-    return 'import {ownsSplitEvent,splitBreadcrumb} from "./chat-splits.mjs";\n' + code
+    return 'import {ownsSplitEvent,renderChatMomentoBar,splitBreadcrumb} from "./chat-splits.mjs";\n' + code
 
 
 def apply_splits(dist: Path, write_changed) -> None:

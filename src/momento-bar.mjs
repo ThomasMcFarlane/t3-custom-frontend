@@ -1,4 +1,9 @@
-import { DEFAULT_MOMENTO_BASE_URL, getMomentoStore } from "./momento-live.mjs";
+import {
+  DEFAULT_MOMENTO_BASE_URL,
+  getMomentoStore,
+  normaliseSnapshot,
+  resolveActiveMomentoProject,
+} from "./momento-live.mjs";
 
 export const STICKY_WIDGET_REGISTER_EVENT = "t3-sticky-widget-register";
 export const STICKY_WIDGET_UNREGISTER_EVENT = "t3-sticky-widget-unregister";
@@ -812,8 +817,25 @@ function createMomentoWidget({ React, jsx, store }) {
 }
 
 /**
- * Create the general OpenUI-driven sticky bottom dock mounted below `.t3-split-root`.
- * Hosts Momento Live by default and accepts any registered OpenUI widgets.
+ * Resolve the effective Momento project for a specific chat context.
+ * Returns `null` when the chat has no matching Momento project (so the bar stays hidden).
+ */
+export function resolveChatMomentoProject(chatContext, store, state) {
+  if (!chatContext || typeof chatContext !== "object") return null;
+  if (typeof store?.resolveProjectForContext === "function") {
+    return store.resolveProjectForContext(chatContext);
+  }
+  const knownProjects = Array.isArray(state?.knownProjects) ? state.knownProjects : [];
+  const knownProjectsLoaded = typeof store?.isKnownProjectsLoaded === "function"
+    ? store.isKnownProjectsLoaded()
+    : knownProjects.length > 0;
+  return resolveActiveMomentoProject(chatContext, knownProjects, { knownProjectsLoaded });
+}
+
+/**
+ * Create the per-chat OpenUI-driven sticky dock mounted right above each chat's composer.
+ * Hosts Momento Live contextually for the chat's resolved project, and renders nothing (`null`)
+ * for chats without a Momento project (e.g. projectless / Inbox / untracked repos).
  */
 export function createMomentoBar({
   React,
@@ -827,15 +849,50 @@ export function createMomentoBar({
     registry.register(momentoWidget, { allowReserved: true });
   }
 
-  return function StickyOpenUiDock() {
+  const noopSubscribe = () => () => {};
+
+  return function StickyOpenUiDock({ chatContext = null, chatKey = null } = {}) {
     const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
     const widgets = useSyncExternalStore(registry.subscribe, registry.list, registry.list);
     const [activeWidgetId, setActiveWidgetId] = useState("momento");
+    const [localExpanded, setLocalExpanded] = useState(false);
 
+    // Acquire the shared Momento store stream (ref-counted across split panes).
     useEffect(() => {
+      if (typeof store.acquireStream === "function") {
+        return store.acquireStream();
+      }
       store.start();
       return () => store.stop();
     }, []);
+
+    // Resolve this specific chat's Momento project from its thread/project metadata.
+    // In per-chat mode (`chatContext` provided), chats with no matching Momento project
+    // render nothing (`null`) so non-Momento / Inbox chats remain uncluttered.
+    const isScopedChat = Boolean(chatContext && typeof chatContext === "object");
+    const scopedProject = isScopedChat
+      ? resolveChatMomentoProject(chatContext, store, state)
+      : state.project ?? null;
+
+    // Subscribe to this pane's project snapshot independently so split panes showing
+    // different projects display their own live status without clobbering each other.
+    useEffect(() => {
+      if (!isScopedChat || !scopedProject || typeof store.acquireProject !== "function") {
+        return undefined;
+      }
+      return store.acquireProject(scopedProject);
+    }, [isScopedChat, scopedProject]);
+
+    const subscribeScoped = isScopedChat && scopedProject && typeof store.subscribeProject === "function"
+      ? (listener) => store.subscribeProject(scopedProject, listener)
+      : noopSubscribe;
+    const getScopedSnapshot = () => {
+      if (!isScopedChat || !scopedProject || typeof store.getProjectSnapshot !== "function") {
+        return null;
+      }
+      return store.getProjectSnapshot(scopedProject);
+    };
+    const projectSub = useSyncExternalStore(subscribeScoped, getScopedSnapshot, getScopedSnapshot);
 
     // Expose runtime registration hook for future OpenUI widgets (such as gh-watcher).
     useEffect(() => {
@@ -865,14 +922,34 @@ export function createMomentoBar({
       };
     }, []);
 
-    const activeWidget = widgets.find((w) => w.id === activeWidgetId) ?? widgets[0] ?? null;
+    // Per-chat contextual visibility: hide the Momento bar completely when this chat
+    // has no resolved Momento project (and no external non-Momento widget is registered).
+    const externalWidgets = widgets.filter((w) => w.id !== "momento");
+    if (isScopedChat && !scopedProject && externalWidgets.length === 0) {
+      return null;
+    }
+
+    const availableWidgets = isScopedChat && !scopedProject ? externalWidgets : widgets;
+    const activeWidget = availableWidgets.find((w) => w.id === activeWidgetId) ?? availableWidgets[0] ?? null;
     if (!activeWidget) return null;
 
-    const expanded = Boolean(state.expanded);
-    const toggleExpanded = () => store.setExpanded(!expanded);
+    const effectiveState = isScopedChat && scopedProject
+      ? {
+          ...state,
+          project: scopedProject,
+          detectedProject: scopedProject,
+          snapshot: projectSub?.snapshot ?? normaliseSnapshot(null, scopedProject),
+          lastError: projectSub?.lastError ?? state.lastError,
+        }
+      : state;
+
+    const expanded = isScopedChat ? localExpanded : Boolean(state.expanded);
+    const toggleExpanded = isScopedChat
+      ? () => setLocalExpanded((prev) => !prev)
+      : () => store.setExpanded(!expanded);
 
     function renderStripContent(widget) {
-      if (widget.renderStrip) return widget.renderStrip({ state, expanded, onToggle: toggleExpanded });
+      if (widget.renderStrip) return widget.renderStrip({ state: effectiveState, expanded, onToggle: toggleExpanded });
       const spec = typeof widget.openUi === "function" ? widget.openUi() : widget.openUi;
       return jsx("div", {
         className: "t3-sticky-strip-content",
@@ -888,7 +965,7 @@ export function createMomentoBar({
     }
 
     function renderDrawerContent(widget) {
-      if (widget.renderDrawer) return widget.renderDrawer({ state });
+      if (widget.renderDrawer) return widget.renderDrawer({ state: effectiveState });
       if (widget.kind === "openui-frame" && widget.html) {
         return jsx("iframe", {
           className: "t3-sticky-openui-frame",
@@ -903,9 +980,11 @@ export function createMomentoBar({
     }
 
     return jsx("aside", {
-      className: "t3-momento-bar",
+      className: isScopedChat ? "t3-momento-bar t3-momento-bar--chat" : "t3-momento-bar",
       "aria-label": "Live status dock",
       "data-momento-expanded": expanded || undefined,
+      "data-momento-project": scopedProject ?? undefined,
+      "data-momento-chat-key": chatKey ?? undefined,
       "data-active-widget": activeWidget.id,
       children: [
         expanded && jsx("div", {
@@ -917,11 +996,11 @@ export function createMomentoBar({
         jsx("div", {
           className: "t3-sticky-strip",
           children: [
-            widgets.length > 1 && jsx("div", {
+            availableWidgets.length > 1 && jsx("div", {
               className: "t3-sticky-widget-switcher",
               role: "tablist",
               "aria-label": "Sticky widgets",
-              children: widgets.map((widget) =>
+              children: availableWidgets.map((widget) =>
                 jsx("button", {
                   type: "button",
                   role: "tab",

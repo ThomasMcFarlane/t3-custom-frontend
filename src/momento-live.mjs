@@ -1526,6 +1526,7 @@ export function createMomentoStore({
 
   const listeners = new Set();
   const eventListeners = new Set();
+  const projectSubscriptions = new Map();
   let streamAbort = null;
   let snapshotAbort = null;
   let iconAbort = null;
@@ -1538,6 +1539,7 @@ export function createMomentoStore({
   let tokenRefreshPromise = null;
   let reconnectAttempt = 0;
   let active = false;
+  let activeConsumers = 0;
   let visibilityBound = false;
 
   function emit() {
@@ -1565,6 +1567,12 @@ export function createMomentoStore({
       clearScheduledTimeout?.(refreshTimer);
       refreshTimer = null;
     }
+    for (const sub of projectSubscriptions.values()) {
+      if (sub.refreshTimer !== null) {
+        clearScheduledTimeout?.(sub.refreshTimer);
+        sub.refreshTimer = null;
+      }
+    }
   }
 
   function clearAllTimers() {
@@ -1577,6 +1585,239 @@ export function createMomentoStore({
       streamAbort.abort();
       streamAbort = null;
     }
+  }
+
+  function abortAllProjectSnapshots() {
+    for (const sub of projectSubscriptions.values()) {
+      sub.snapshotSeq += 1;
+      if (sub.snapshotAbort) {
+        sub.snapshotAbort.abort();
+        sub.snapshotAbort = null;
+      }
+      if (sub.refreshTimer !== null) {
+        clearScheduledTimeout?.(sub.refreshTimer);
+        sub.refreshTimer = null;
+      }
+    }
+  }
+
+  function resetAllProjectSnapshots() {
+    abortAllProjectSnapshots();
+    for (const [projectKey, sub] of projectSubscriptions.entries()) {
+      sub.snapshot = normaliseSnapshot(null, projectKey);
+      sub.lastError = null;
+      sub.loaded = false;
+      emitProjectSub(sub);
+    }
+  }
+
+  function emitProjectSub(sub) {
+    for (const listener of sub.listeners) listener();
+  }
+
+  function buildProjectSnapshotUrl(projectKey) {
+    const parsed = parseProjectKey(projectKey);
+    if (!parsed) return null;
+    return `${state.baseUrl}/api/v1/projects/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/orchestrator-status`;
+  }
+
+  function getOrCreateProjectSubscription(projectKey) {
+    const parsed = parseProjectKey(projectKey);
+    if (!parsed) return null;
+    const key = parsed.key;
+    let sub = projectSubscriptions.get(key);
+    if (!sub) {
+      sub = {
+        key,
+        refCount: 0,
+        listeners: new Set(),
+        snapshot: normaliseSnapshot(null, key),
+        loaded: false,
+        lastError: null,
+        snapshotAbort: null,
+        snapshotSeq: 0,
+        refreshTimer: null,
+      };
+      projectSubscriptions.set(key, sub);
+    }
+    return sub;
+  }
+
+  async function refreshProjectSnapshot(projectKey, retriedAuth = false) {
+    const sub = projectSubscriptions.get(projectKey);
+    if (!sub) return null;
+    const tok = currentToken();
+    const url = buildProjectSnapshotUrl(projectKey);
+    if (!state.baseUrl || !tok || !url || typeof fetchImpl !== "function") return null;
+
+    sub.snapshotSeq += 1;
+    if (sub.snapshotAbort) {
+      sub.snapshotAbort.abort();
+      sub.snapshotAbort = null;
+    }
+    const seq = sub.snapshotSeq;
+    const controller = new AbortController();
+    sub.snapshotAbort = controller;
+
+    try {
+      const response = await fetchImpl(url, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${tok}`,
+          Accept: "application/json",
+          "Momento-Schema-Version": "3",
+        },
+        signal: controller.signal,
+      });
+      const data = await readJsonResponse(response);
+      if (seq !== sub.snapshotSeq || controller.signal.aborted) return null;
+      const snapshot = normaliseSnapshot(data, projectKey);
+      sub.snapshot = snapshot;
+      sub.loaded = true;
+      sub.lastError = null;
+      emitProjectSub(sub);
+      if (snapshot.project) {
+        void syncProjectIcons([
+          {
+            key: snapshot.project,
+            iconUrl: snapshot.iconUrl ?? null,
+            iconEtag: snapshot.iconEtag ?? null,
+          },
+        ]);
+      }
+      return snapshot;
+    } catch (error) {
+      if (seq !== sub.snapshotSeq || controller.signal.aborted) return null;
+      if (error?.status === 401 && authMode === "auto" && !retriedAuth) {
+        const refreshed = await refreshAutoToken();
+        if (refreshed && seq === sub.snapshotSeq && !controller.signal.aborted) {
+          return refreshProjectSnapshot(projectKey, true);
+        }
+        return null;
+      }
+      if (error?.status === 401 || error?.status === 403) {
+        clearAllTimers();
+        abortStream();
+        abortSnapshot();
+        abortAllProjectSnapshots();
+        reconnectAttempt = 0;
+        update({
+          connectionState: "auth_error",
+          lastError: `Authentication failed (HTTP ${error.status}). Check your Momento widget token.`,
+        });
+        return null;
+      }
+      sub.lastError = error instanceof Error ? error.message : String(error);
+      emitProjectSub(sub);
+      return null;
+    } finally {
+      if (sub.snapshotAbort === controller) {
+        sub.snapshotAbort = null;
+      }
+    }
+  }
+
+  function scheduleProjectEventRefresh(projectKey) {
+    const sub = projectSubscriptions.get(projectKey);
+    if (!sub || sub.refCount <= 0 || sub.refreshTimer !== null) return;
+    sub.refreshTimer = scheduleTimeout?.(() => {
+      sub.refreshTimer = null;
+      void refreshProjectSnapshot(projectKey);
+    }, refreshDebounceMs) ?? null;
+  }
+
+  function refreshAllSubscribedProjects() {
+    for (const [projectKey, sub] of projectSubscriptions.entries()) {
+      if (sub.refCount > 0) {
+        void refreshProjectSnapshot(projectKey);
+      }
+    }
+  }
+
+  function extractEventProjectKey(frame) {
+    const data = frame?.data;
+    if (!data || typeof data !== "object") return null;
+    const raw = data.project ?? data.project_key ?? data.projectKey ?? data.issue?.project ?? null;
+    return typeof raw === "string" ? parseProjectKey(raw)?.key ?? null : null;
+  }
+
+  function acquireProject(projectKey) {
+    const sub = getOrCreateProjectSubscription(projectKey);
+    if (!sub) return () => {};
+    sub.refCount += 1;
+    const shouldRefresh = sub.refCount === 1 && active && Boolean(currentToken());
+    const needsStreamUpgrade =
+      active &&
+      Boolean(currentToken()) &&
+      projectSubscriptions.size > 0 &&
+      state.project !== null &&
+      Array.from(projectSubscriptions.keys()).some((k) => k !== state.project);
+
+    if (needsStreamUpgrade && streamAbort) {
+      // Switch to an unfiltered multi-project SSE stream so all subscribed panes receive live events.
+      void openStream();
+    } else if (shouldRefresh) {
+      void refreshProjectSnapshot(sub.key);
+    }
+
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      sub.refCount = Math.max(0, sub.refCount - 1);
+      if (sub.refCount === 0 && sub.listeners.size === 0) {
+        if (sub.refreshTimer !== null) {
+          clearScheduledTimeout?.(sub.refreshTimer);
+          sub.refreshTimer = null;
+        }
+        if (sub.snapshotAbort) {
+          sub.snapshotAbort.abort();
+          sub.snapshotAbort = null;
+        }
+        projectSubscriptions.delete(sub.key);
+      }
+    };
+  }
+
+  function subscribeProject(projectKey, listener) {
+    const sub = getOrCreateProjectSubscription(projectKey);
+    if (!sub) return () => {};
+    sub.listeners.add(listener);
+    return () => {
+      sub.listeners.delete(listener);
+      if (sub.refCount === 0 && sub.listeners.size === 0) {
+        projectSubscriptions.delete(sub.key);
+      }
+    };
+  }
+
+  function getProjectSnapshot(projectKey) {
+    const parsed = parseProjectKey(projectKey);
+    if (!parsed) return null;
+    const sub = projectSubscriptions.get(parsed.key);
+    if (sub) {
+      return {
+        project: sub.key,
+        snapshot: sub.snapshot,
+        loaded: sub.loaded,
+        lastError: sub.lastError,
+      };
+    }
+    if (state.project === parsed.key) {
+      return {
+        project: parsed.key,
+        snapshot: state.snapshot,
+        loaded: true,
+        lastError: state.lastError,
+      };
+    }
+    return null;
+  }
+
+  function resolveProjectForContext(context) {
+    return resolveActiveMomentoProject(context, knownProjects, {
+      knownProjectsLoaded,
+    });
   }
 
   function abortSnapshot() {
@@ -1942,7 +2183,19 @@ export function createMomentoStore({
   }
 
   function buildStreamUrl() {
-    const parsed = parseProjectKey(state.project);
+    // When multiple distinct projects are subscribed (e.g. split panes), open a single
+    // unfiltered stream so every pane receives live SSE updates without clobbering each other.
+    const activeSubKeys = [];
+    for (const [key, sub] of projectSubscriptions.entries()) {
+      if (sub.refCount > 0) activeSubKeys.push(key);
+    }
+    if (activeSubKeys.length > 1) {
+      return `${state.baseUrl}/api/v1/events/stream`;
+    }
+    if (activeSubKeys.length === 1 && state.project && activeSubKeys[0] !== state.project) {
+      return `${state.baseUrl}/api/v1/events/stream`;
+    }
+    const parsed = parseProjectKey(activeSubKeys[0] ?? state.project);
     const params = new URLSearchParams();
     if (parsed) params.set("project", parsed.key);
     const query = params.toString();
@@ -2099,6 +2352,7 @@ export function createMomentoStore({
       reconnectAttempt = 0;
       update({ connectionState: "connected", lastError: null });
       void refreshSnapshot();
+      refreshAllSubscribedProjects();
 
       const reader = response.body?.getReader?.();
       if (!reader) {
@@ -2125,6 +2379,14 @@ export function createMomentoStore({
           }
         }
         scheduleEventRefresh();
+        const eventProject = extractEventProjectKey(frame);
+        if (eventProject) {
+          scheduleProjectEventRefresh(eventProject);
+        } else {
+          for (const [projectKey, sub] of projectSubscriptions.entries()) {
+            if (sub.refCount > 0) scheduleProjectEventRefresh(projectKey);
+          }
+        }
       });
 
       while (!controller.signal.aborted) {
@@ -2214,6 +2476,22 @@ export function createMomentoStore({
     void openStream();
   }
 
+  function acquireStream() {
+    activeConsumers += 1;
+    if (activeConsumers === 1 && !active) {
+      start();
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      activeConsumers = Math.max(0, activeConsumers - 1);
+      if (activeConsumers === 0 && active) {
+        stop();
+      }
+    };
+  }
+
   function start() {
     active = true;
     bindVisibility();
@@ -2249,6 +2527,7 @@ export function createMomentoStore({
     abortProjectsFetch();
     abortStream();
     abortSnapshot();
+    abortAllProjectSnapshots();
     resetProjectIcons();
     update({
       projectIcons: {},
@@ -2322,6 +2601,7 @@ export function createMomentoStore({
     abortProjectsFetch();
     abortStream();
     abortSnapshot();
+    resetAllProjectSnapshots();
     resetProjectIcons();
     reconnectAttempt = 0;
     knownProjectsLoaded = false;
@@ -2379,6 +2659,7 @@ export function createMomentoStore({
     abortProjectsFetch();
     abortStream();
     abortSnapshot();
+    resetAllProjectSnapshots();
     resetProjectIcons();
     reconnectAttempt = 0;
     update({
@@ -2485,6 +2766,7 @@ export function createMomentoStore({
       });
       // Refresh snapshot immediately so local UI updates even before the SSE echo arrives.
       void refreshSnapshot();
+      refreshAllSubscribedProjects();
       return { ok: true, result };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -2508,6 +2790,7 @@ export function createMomentoStore({
     },
     start,
     stop,
+    acquireStream,
     retry,
     configure,
     resetToAuto,
@@ -2517,6 +2800,12 @@ export function createMomentoStore({
     setActiveContext,
     setExpanded,
     refreshSnapshot,
+    refreshProjectSnapshot,
+    acquireProject,
+    subscribeProject,
+    getProjectSnapshot,
+    resolveProjectForContext,
+    isKnownProjectsLoaded: () => knownProjectsLoaded,
     refreshProjectIcons,
     fetchKnownProjects,
     mutate,

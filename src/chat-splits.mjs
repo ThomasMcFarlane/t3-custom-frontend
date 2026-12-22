@@ -376,18 +376,67 @@ function recordBreadcrumbText(chatKey, element) {
   });
 }
 
-function buildActiveThreadContext(chatKey) {
-  if (!chatKey) return null;
-  const meta = globalThis.__t3ThreadMetadata instanceof Map
+export function buildChatMomentoContext(chatKey, directContext = null) {
+  const meta = chatKey && globalThis.__t3ThreadMetadata instanceof Map
     ? globalThis.__t3ThreadMetadata.get(chatKey) ?? null
     : null;
-  const breadcrumbText = breadcrumbTextByKey.get(chatKey) ?? null;
-  if (!meta && !breadcrumbText) return null;
+  const breadcrumbText = chatKey ? breadcrumbTextByKey.get(chatKey) ?? null : null;
+  const direct = directContext && typeof directContext === "object" ? directContext : null;
+  if (!meta && !breadcrumbText && !direct) return null;
   return {
     ...(meta ?? {}),
-    threadTitle: meta?.title ?? null,
-    breadcrumbText,
+    ...(direct ?? {}),
+    threadTitle: direct?.threadTitle ?? direct?.title ?? meta?.title ?? null,
+    breadcrumbText: direct?.breadcrumbText ?? breadcrumbText,
   };
+}
+
+let cachedChatMomentoBar = null;
+let cachedChatMomentoReact = null;
+let cachedChatMomentoJsx = null;
+let cachedChatMomentoHost = null;
+
+function getChatMomentoHostComponent(React, jsx) {
+  if (
+    cachedChatMomentoHost &&
+    cachedChatMomentoReact === React &&
+    cachedChatMomentoJsx === jsx
+  ) {
+    return cachedChatMomentoHost;
+  }
+  cachedChatMomentoReact = React;
+  cachedChatMomentoJsx = jsx;
+  cachedChatMomentoBar = createMomentoBar({ React, jsx, store: getMomentoStore() });
+  const Bar = cachedChatMomentoBar;
+  cachedChatMomentoHost = function ChatMomentoBarHost({ chatKey = null, directContext = null } = {}) {
+    const [, setMetaVersion] = React.useState(0);
+    React.useEffect(() => {
+      const bump = () => setMetaVersion((value) => value + 1);
+      globalThis.window?.addEventListener?.("t3-thread-metadata", bump);
+      globalThis.window?.addEventListener?.("t3-breadcrumb-metadata", bump);
+      return () => {
+        globalThis.window?.removeEventListener?.("t3-thread-metadata", bump);
+        globalThis.window?.removeEventListener?.("t3-breadcrumb-metadata", bump);
+      };
+    }, []);
+    const chatContext = buildChatMomentoContext(chatKey, directContext) ?? {};
+    return jsx(Bar, { chatKey, chatContext });
+  };
+  return cachedChatMomentoHost;
+}
+
+/**
+ * Render the per-chat Momento bar inside a chat panel's composer stack.
+ * Subscribes to metadata/breadcrumb updates so project resolution stays reactive
+ * for this specific chat without touching other split panes.
+ */
+export function renderChatMomentoBar(React, jsx, { chatKey = null, directContext = null } = {}) {
+  const Host = getChatMomentoHostComponent(React, jsx);
+  return jsx(Host, { chatKey, directContext }, "t3-chat-momento-bar");
+}
+
+function buildActiveThreadContext(chatKey) {
+  return buildChatMomentoContext(chatKey);
 }
 
 // Prepend the pane controls to the thread breadcrumb row, left of the project icon.
@@ -416,7 +465,6 @@ export function createSplitWorkspace({
 }) {
   const { use, useEffect, useLayoutEffect, useRef, useState } = React;
   const momentoStore = getMomentoStore();
-  const MomentoBar = createMomentoBar({ React, jsx, store: momentoStore });
 
   function Chat({ chatKey, active, hidden, modalOpen, box, onActivate }) {
     const sharedHandle = use(ComposerContext);
@@ -685,6 +733,13 @@ export function createSplitWorkspace({
     const activeThreadKeyRef = useRef(null);
     const activeContextKey = routeKey ? (layout.active ?? routeKey) : null;
     activeThreadKeyRef.current = activeContextKey;
+    useEffect(() => {
+      if (typeof momentoStore.acquireStream === "function") {
+        return momentoStore.acquireStream();
+      }
+      momentoStore.start();
+      return () => momentoStore.stop();
+    }, []);
     useEffect(
       () =>
         installMomentoBridge(momentoStore, {
@@ -763,7 +818,6 @@ export function createSplitWorkspace({
               }, "divider:" + segment.id)),
             ],
           }, "split-root"),
-          jsx(MomentoBar, {}, "momento-bar"),
         ],
       }, "split-workspace"),
       !show && fallback,

@@ -538,6 +538,66 @@ class PatcherTests(unittest.TestCase):
                 res = subprocess.run(["node", "--check", str(mjs)], capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_patch_chat_mounts_momento_bar_above_composer_in_0_1_17(self):
+        chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_momento")
+        sample_chat = (
+            'function fC(e){let t=(0,Q.c)(82);let{target:n,background:r}=e;'
+            'let K;t[32]!==n.kind||t[33]!==n.threadRef?(!i&&!s&&a({to:`/`,replace:!0}),'
+            't[32]=n.kind,t[33]=n.threadRef,t[34]=K):K=t[34];'
+            'let q;t[72]!==i||t[73]!==ne?(q=ne,t[72]=i,t[73]=ne,t[74]=q):q=t[74];return q}'
+            'function HR(e){let{reserveTitleBarControlInset:l,forceExpandedMobileComposer:u,embedded:d}=e;'
+            'let a={threadId:n.threadRef.threadId,routeKind:`server`},e),t[68]=a;'
+            'B5(ia,Hn,!_,Or.terminalOpen);let vf=()=>_||y?void 0:Ep(mf);'
+            'let m=e=null,t.querySelector(`[data-mcp-app-fullscreen]`)!==null;'
+            'z5(_?null:Ji,we);xT({enabled:!0});'
+            'let Xv;t[779]!==Tu||t[780]!==jv||t[781]!==Mv||t[782]!==qv?'
+            '(Xv=(0,$.jsxs)(`div`,{ref:Tu,className:`relative z-10`,style:jv,children:[Mv,qv,Yv]}),'
+            't[779]=Tu,t[780]=jv,t[781]=Mv,t[782]=qv,t[783]=Xv):Xv=t[783];return Xv}'
+            'function z5(e,t){if(r.current=0,Y0(i)||O3(e.target)||Sy(i.document)!==null||M0(i.document)||t.current?.isModelPickerOpen())return;}'
+            'function xT(e){if(Wc(t.target)&&t.target.closest(`[data-keybinding-capture]`))return;'
+            'if(t.key!==`Escape`||!n&&!e.enabled)return;}'
+            'function tP(e){let we;t[101]=we):we=t[101],we});function nP(e){}'
+        )
+        patched = chat_splits.patch_chat(sample_chat)
+        self.assertIn(
+            'import {ownsSplitEvent,renderChatMomentoBar,splitBreadcrumb} from "./chat-splits.mjs";',
+            patched,
+        )
+        self.assertIn(
+            'children:[Mv,renderChatMomentoBar(Z,$.jsx,{chatKey:O,directContext:{'
+            'projectName:po?.title??null,workspaceRoot:po?.workspaceRoot??null,'
+            'worktreePath:qr?.worktreePath??null,cwd:ys??null,'
+            'threadTitle:qr?.title??null,repo:po?.repositoryIdentity?.slug??null'
+            '}}),qv,Yv]}),t[779]=Tu,t[780]=jv,t[781]=Mv,t[782]=qv,t[783]=Xv):Xv=t[783];',
+            patched,
+        )
+
+        # Single-anchor safety: missing or duplicate composer stack anchor must fail
+        missing = sample_chat.replace(
+            'children:[Mv,qv,Yv]}),t[779]=Tu,t[780]=jv,t[781]=Mv,t[782]=qv,t[783]=Xv):Xv=t[783];',
+            'children:[]});',
+        )
+        with self.assertRaises(ValueError):
+            chat_splits.patch_chat(missing)
+
+        # Valid syntax on minimal JS module wrapper
+        valid_js = (
+            'import {ownsSplitEvent,renderChatMomentoBar,splitBreadcrumb} from "./chat-splits.mjs";\n'
+            'function HR(Z,$,O,po,qr,ys,Tu,jv,Mv,qv,Yv,t){'
+            'let Xv;t[779]!==Tu||t[780]!==jv||t[781]!==Mv||t[782]!==qv?'
+            '(Xv=(0,$.jsxs)(`div`,{ref:Tu,className:`relative z-10`,style:jv,'
+            'children:[Mv,renderChatMomentoBar(Z,$.jsx,{chatKey:O,directContext:{'
+            'projectName:po?.title??null,workspaceRoot:po?.workspaceRoot??null,'
+            'worktreePath:qr?.worktreePath??null,cwd:ys??null,'
+            'threadTitle:qr?.title??null,repo:po?.repositoryIdentity?.slug??null'
+            '}}),qv,Yv]}),t[779]=Tu,t[780]=jv,t[781]=Mv,t[782]=qv,t[783]=Xv):Xv=t[783];return Xv;}\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            mjs = Path(tmp) / "ChatView-momento.mjs"
+            mjs.write_text(valid_js)
+            res = subprocess.run(["node", "--check", str(mjs)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2203,3 +2203,108 @@ test("handleVisibilityChange does not reconnect after explicit disconnect()", as
 
   store.stop();
 });
+
+test("createMomentoStore supports independent multi-project subscriptions over shared auth and multiplexed SSE", async () => {
+  let tokenCalls = 0;
+  const streamUrls = [];
+  const snapshotCalls = [];
+
+  const store = createMomentoStore({
+    fetchImpl: async (url) => {
+      if (url.endsWith(TAILSCALE_WIDGET_TOKEN_ENDPOINT)) {
+        tokenCalls += 1;
+        return makeJsonResponse(
+          { token: `motw_multi_${tokenCalls}`, expires_at: "2026-12-22T12:00:00Z" },
+          201,
+        );
+      }
+      if (url.endsWith("/api/v1/projects")) {
+        return makeJsonResponse({
+          items: [{ key: "org/alpha" }, { key: "org/beta" }],
+        });
+      }
+      if (url.includes("/api/v1/events/stream")) {
+        streamUrls.push(url);
+        return makeStreamResponse([
+          'id: 50\nevent: issue.updated\ndata: {"project":"org/beta"}\n\n',
+        ]);
+      }
+      if (url.includes("/api/v1/projects/org/alpha/orchestrator-status")) {
+        snapshotCalls.push("org/alpha");
+        return makeJsonResponse({
+          project: "org/alpha",
+          summary: {
+            active_worker_count: 2,
+            stale_count: 0,
+            blocked_on_owner_count: 1,
+            ready_todo_count: 3,
+          },
+          workers: [],
+          issues: [],
+        });
+      }
+      if (url.includes("/api/v1/projects/org/beta/orchestrator-status")) {
+        snapshotCalls.push("org/beta");
+        return makeJsonResponse({
+          project: "org/beta",
+          summary: {
+            active_worker_count: 4,
+            stale_count: 2,
+            blocked_on_owner_count: 0,
+            ready_todo_count: 5,
+          },
+          workers: [],
+          issues: [],
+        });
+      }
+      return makeJsonResponse({ projects: [] });
+    },
+    localStorageImpl: memoryStorage(),
+    sessionStorageImpl: memoryStorage(),
+    refreshDebounceMs: 5,
+    backoffBaseMs: 5000,
+  });
+
+  const releaseStreamA = store.acquireStream();
+  const releaseStreamB = store.acquireStream();
+  const releaseAlpha = store.acquireProject("org/alpha");
+  const releaseBeta = store.acquireProject("org/beta");
+
+  const alphaUpdates = [];
+  const betaUpdates = [];
+  const unsubAlpha = store.subscribeProject("org/alpha", () => {
+    alphaUpdates.push(store.getProjectSnapshot("org/alpha")?.snapshot?.summary?.activeWorkers);
+  });
+  const unsubBeta = store.subscribeProject("org/beta", () => {
+    betaUpdates.push(store.getProjectSnapshot("org/beta")?.snapshot?.summary?.activeWorkers);
+  });
+
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    assert.equal(tokenCalls, 1, "Both panes share a single Tailscale auth token");
+    assert.ok(
+      streamUrls.some((u) => u.endsWith("/api/v1/events/stream")),
+      `Multi-project panes must multiplex over an unfiltered SSE stream, got: ${streamUrls.join(", ")}`,
+    );
+    assert.equal(store.getProjectSnapshot("org/alpha")?.snapshot?.summary?.activeWorkers, 2);
+    assert.equal(store.getProjectSnapshot("org/beta")?.snapshot?.summary?.activeWorkers, 4);
+    assert.ok(alphaUpdates.includes(2));
+    assert.ok(betaUpdates.includes(4));
+    // SSE event targeting org/beta refreshes org/beta without clobbering org/alpha.
+    assert.ok(snapshotCalls.filter((p) => p === "org/beta").length >= 2);
+    assert.equal(store.getProjectSnapshot("org/alpha")?.snapshot?.summary?.activeWorkers, 2);
+
+    // Ref-counted stream stays active until the final consumer releases.
+    releaseStreamA();
+    assert.notEqual(store.getSnapshot().connectionState, "disconnected");
+    releaseStreamB();
+    assert.equal(store.getSnapshot().connectionState, "disconnected");
+  } finally {
+    unsubAlpha();
+    unsubBeta();
+    releaseAlpha();
+    releaseBeta();
+    store.stop();
+  }
+});
