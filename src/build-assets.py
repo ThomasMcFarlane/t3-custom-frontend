@@ -225,9 +225,13 @@ apply_splits(dist, write_changed)
 def patch_bundle(name, replacements, *, prefix=""):
     bundle, = dist.glob(f"assets/{name}-*.js")
     contents = bundle.read_text()
-    for old, new in replacements:
-        assert contents.count(old) == 1, (name, old, contents.count(old))
-        contents = contents.replace(old, new, 1)
+    for replacement in replacements:
+        if callable(replacement):
+            contents = replacement(contents)
+        else:
+            old, new = replacement
+            assert contents.count(old) == 1, (name, old, contents.count(old))
+            contents = contents.replace(old, new, 1)
     write_changed(bundle, (prefix + contents).rstrip())
 
 
@@ -235,7 +239,7 @@ def add_module(source, target):
     shutil.copyfile(Path(__file__).with_name(source), dist / "assets" / target)
 
 
-for feature in ("pending", "provider-order"):
+for feature in ("pending", "provider-order", "reply-chips"):
     patch = runpy.run_path(str(Path(__file__).with_name(f"patch-{feature}.py")))
     patch[f"patch_{feature.replace('-', '_')}"](patch_bundle, add_module)
 
