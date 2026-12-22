@@ -72,6 +72,11 @@
   animation: t3-reply-highlight-pulse 2s ease-out 1;
 }
 
+::highlight(t3-reply-excerpt) {
+  background-color: color-mix(in srgb, var(--ring, #6366f1) 32%, transparent);
+  color: inherit;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-trial-reply-highlight="true"] {
     animation: none;

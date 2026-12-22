@@ -3,7 +3,9 @@ import test from "node:test";
 
 import {
   AssistantReplyBlocks,
+  EXCERPT_HIGHLIGHT_NAME,
   REPLY_CHIP_CLASS,
+  findQuoteRangeInElement,
   parseReplyBlocks,
   parseReplyMarkerLine,
   pulseReplyHighlight,
@@ -123,11 +125,12 @@ test("parseReplyBlocks suppresses incomplete trailing [[reply: lines only while 
 test("resolveReplyTarget resolves exact ID, newest-first normalized quote, and respects prior-only boundary", () => {
   const timeline = makeTimeline();
 
-  // Exact ID match
+  // Exact ID match without quote uses the user message preview
   assert.deepEqual(resolveReplyTarget({ id: "u-1", quote: null }, timeline, "a-2"), {
     messageId: "u-1",
     rowIndex: 0,
     previewText: "Check the staging deploy status",
+    quote: null,
     resolved: true,
   });
 
@@ -136,6 +139,7 @@ test("resolveReplyTarget resolves exact ID, newest-first normalized quote, and r
     messageId: "u-4",
     rowIndex: -1,
     previewText: "later fallback",
+    quote: "later fallback",
     resolved: false,
   });
 
@@ -144,14 +148,16 @@ test("resolveReplyTarget resolves exact ID, newest-first normalized quote, and r
     messageId: "u-4",
     rowIndex: 5,
     previewText: "Later message after a-2 about staging deploy",
+    quote: null,
     resolved: true,
   });
 
-  // Quote match: newest-first, case-insensitive, whitespace-normalized
+  // Quote match: newest-first, case-insensitive, whitespace-normalized; keeps exact quoted excerpt on chip
   assert.deepEqual(resolveReplyTarget({ id: null, quote: "  staging   DEPLOY " }, timeline, "a-2"), {
     messageId: "u-2",
     rowIndex: 2,
-    previewText: "Also check the STAGING deploy logs",
+    previewText: "staging   DEPLOY",
+    quote: "staging   DEPLOY",
     resolved: true,
   });
 
@@ -159,15 +165,17 @@ test("resolveReplyTarget resolves exact ID, newest-first normalized quote, and r
   assert.deepEqual(resolveReplyTarget({ id: null, quote: "staging deploy status" }, timeline, "a-2"), {
     messageId: "u-1",
     rowIndex: 0,
-    previewText: "Check the staging deploy status",
+    previewText: "staging deploy status",
+    quote: "staging deploy status",
     resolved: true,
   });
 
-  // ID is authoritative even when quote matches another message
+  // ID is authoritative even when quote matches another message; chip still shows exact quoted excerpt
   assert.deepEqual(resolveReplyTarget({ id: "u-3", quote: "staging deploy" }, timeline, "a-2"), {
     messageId: "u-3",
     rowIndex: 3,
-    previewText: "Should we defer cleanup?",
+    previewText: "staging deploy",
+    quote: "staging deploy",
     resolved: true,
   });
 
@@ -176,12 +184,14 @@ test("resolveReplyTarget resolves exact ID, newest-first normalized quote, and r
     messageId: "u-old",
     rowIndex: -1,
     previewText: "Truncated question",
+    quote: "Truncated question",
     resolved: false,
   });
   assert.deepEqual(resolveReplyTarget({ id: null, quote: "Not in history" }, timeline, "a-2"), {
     messageId: null,
     rowIndex: -1,
     previewText: "Not in history",
+    quote: "Not in history",
     resolved: false,
   });
 });
@@ -512,6 +522,214 @@ test("scrollToAndHighlightReply cancels the prior RAF poll on rapid clicks", asy
     await new Promise((resolve) => setTimeout(resolve, 45));
     assert.equal(attrsB.has("data-trial-reply-highlight"), false);
   } finally {
+    globalThis.requestAnimationFrame = originalRaf;
+    globalThis.cancelAnimationFrame = originalCaf;
+  }
+});
+
+function makeFakeDomTextElement(textParts) {
+  const attrs = new Map();
+  const childNodes = textParts.map((text) => ({ nodeType: 3, nodeValue: text }));
+  const ownerDocument = {
+    createRange() {
+      return {
+        startContainer: null,
+        startOffset: 0,
+        endContainer: null,
+        endOffset: 0,
+        setStart(node, offset) {
+          this.startContainer = node;
+          this.startOffset = offset;
+        },
+        setEnd(node, offset) {
+          this.endContainer = node;
+          this.endOffset = offset;
+        },
+      };
+    },
+  };
+  return {
+    attrs,
+    childNodes,
+    element: {
+      nodeType: 1,
+      offsetWidth: 100,
+      ownerDocument,
+      childNodes,
+      setAttribute(name, value) {
+        attrs.set(name, value);
+      },
+      removeAttribute(name) {
+        attrs.delete(name);
+      },
+    },
+  };
+}
+
+test("pulseReplyHighlight highlights matched DOM excerpt via CSS.highlights and falls back when unmatched", async () => {
+  const highlightsMap = new Map();
+  class FakeHighlight {
+    constructor(...ranges) {
+      this.ranges = ranges;
+    }
+  }
+
+  const originalCSS = globalThis.CSS;
+  const originalHighlight = globalThis.Highlight;
+  globalThis.CSS = {
+    ...(originalCSS ?? {}),
+    highlights: highlightsMap,
+  };
+  globalThis.Highlight = FakeHighlight;
+
+  try {
+    const { attrs, childNodes, element } = makeFakeDomTextElement([
+      "1) Check Alpha deploy\n2) Review ",
+      "Beta   PR #9",
+      "\n3) Triage Gamma alerts",
+    ]);
+
+    // Sub-part match across normalized whitespace highlights via CSS.highlights, not full-message attr
+    const range = findQuoteRangeInElement(element, "Review Beta PR #9");
+    assert.ok(range);
+    assert.equal(range.startContainer, childNodes[0]);
+    assert.equal(range.startOffset, "1) Check Alpha deploy\n2) ".length);
+    assert.equal(range.endContainer, childNodes[1]);
+    assert.equal(range.endOffset, "Beta   PR #9".length);
+
+    pulseReplyHighlight(element, 25, "Review Beta PR #9");
+    assert.equal(attrs.has("data-trial-reply-highlight"), false);
+    const active = highlightsMap.get(EXCERPT_HIGHLIGHT_NAME);
+    assert.ok(active instanceof FakeHighlight);
+    assert.equal(active.ranges.length, 1);
+    assert.equal(active.ranges[0].startContainer, childNodes[0]);
+    assert.equal(active.ranges[0].endContainer, childNodes[1]);
+
+    await new Promise((resolve) => setTimeout(resolve, 45));
+    assert.equal(highlightsMap.has(EXCERPT_HIGHLIGHT_NAME), false);
+
+    // Unmatched excerpt falls back to full-message highlight attribute
+    pulseReplyHighlight(element, 25, "non-existent excerpt");
+    assert.equal(highlightsMap.has(EXCERPT_HIGHLIGHT_NAME), false);
+    assert.equal(attrs.get("data-trial-reply-highlight"), "true");
+
+    await new Promise((resolve) => setTimeout(resolve, 45));
+    assert.equal(attrs.has("data-trial-reply-highlight"), false);
+  } finally {
+    globalThis.CSS = originalCSS;
+    globalThis.Highlight = originalHighlight;
+  }
+});
+
+test("AssistantReplyBlocks renders per-excerpt chips for multi-part replies to one user message and highlights each sub-part independently", async () => {
+  const multiPartText =
+    "Can you check Alpha deploy, review Beta PR #9, and triage Gamma alerts?";
+  const timeline = [
+    { kind: "message", message: { id: "u-multi", role: "user", text: multiPartText } },
+    { kind: "message", message: { id: "a-multi", role: "assistant", text: "" } },
+  ];
+
+  const { attrs, childNodes, element } = makeFakeDomTextElement([multiPartText]);
+  const fakeRoot = {
+    querySelector(selector) {
+      return selector === '[data-message-id="u-multi"][data-message-role="user"]' ? element : null;
+    },
+  };
+
+  const scrollCalls = [];
+  const listRef = {
+    current: {
+      scrollToIndex: (opts) => scrollCalls.push(opts),
+      getScrollableNode: () => fakeRoot,
+    },
+  };
+
+  const highlightsMap = new Map();
+  class FakeHighlight {
+    constructor(...ranges) {
+      this.ranges = ranges;
+    }
+  }
+
+  const originalCSS = globalThis.CSS;
+  const originalHighlight = globalThis.Highlight;
+  const originalRaf = globalThis.requestAnimationFrame;
+  const originalCaf = globalThis.cancelAnimationFrame;
+  const queuedFrames = [];
+
+  globalThis.CSS = {
+    ...(originalCSS ?? {}),
+    highlights: highlightsMap,
+  };
+  globalThis.Highlight = FakeHighlight;
+  globalThis.requestAnimationFrame = (cb) => {
+    queuedFrames.push(cb);
+    return queuedFrames.length;
+  };
+  globalThis.cancelAnimationFrame = () => {};
+
+  try {
+    const tree = AssistantReplyBlocks({
+      text: [
+        '[[reply:"Alpha deploy"]]',
+        "Alpha is green.",
+        '[[reply:id=u-multi "Beta PR #9"]]',
+        "Beta PR #9 is ready.",
+        "[[reply:id=u-multi]]",
+        "All three items checked.",
+      ].join("\n"),
+      messageId: "a-multi",
+      timelineEntries: timeline,
+      listRef,
+      renderMarkdown: (md) => ({ type: "ChatMarkdown", props: { text: md } }),
+    });
+
+    assert.equal(tree.props.children.length, 3);
+    const chipAlpha = tree.props.children[0].props.children[0];
+    const chipBeta = tree.props.children[1].props.children[0];
+    const chipFull = tree.props.children[2].props.children[0];
+
+    // Excerpt chips display their exact quoted excerpts; ID-only chip displays full message preview
+    assert.equal(chipAlpha.props.children.props.children[1].props.children, "Alpha deploy");
+    assert.equal(chipBeta.props.children.props.children[1].props.children, "Beta PR #9");
+    assert.equal(chipFull.props.children.props.children[1].props.children, multiPartText);
+
+    // Click chip 1 -> highlights "Alpha deploy"
+    chipAlpha.props.onClick({ stopPropagation() {} });
+    queuedFrames.shift()();
+    const alphaHighlight = highlightsMap.get(EXCERPT_HIGHLIGHT_NAME);
+    assert.ok(alphaHighlight);
+    assert.equal(
+      childNodes[0].nodeValue.slice(
+        alphaHighlight.ranges[0].startOffset,
+        alphaHighlight.ranges[0].endOffset,
+      ),
+      "Alpha deploy",
+    );
+    assert.equal(attrs.has("data-trial-reply-highlight"), false);
+
+    // Click chip 2 -> replaces highlight with "Beta PR #9"
+    chipBeta.props.onClick({ stopPropagation() {} });
+    queuedFrames.shift()();
+    const betaHighlight = highlightsMap.get(EXCERPT_HIGHLIGHT_NAME);
+    assert.ok(betaHighlight);
+    assert.equal(
+      childNodes[0].nodeValue.slice(
+        betaHighlight.ranges[0].startOffset,
+        betaHighlight.ranges[0].endOffset,
+      ),
+      "Beta PR #9",
+    );
+
+    // Click chip 3 (ID-only, no quote) -> clears excerpt highlight and pulses full message
+    chipFull.props.onClick({ stopPropagation() {} });
+    queuedFrames.shift()();
+    assert.equal(highlightsMap.has(EXCERPT_HIGHLIGHT_NAME), false);
+    assert.equal(attrs.get("data-trial-reply-highlight"), "true");
+    assert.equal(scrollCalls.length, 3);
+  } finally {
+    globalThis.CSS = originalCSS;
+    globalThis.Highlight = originalHighlight;
     globalThis.requestAnimationFrame = originalRaf;
     globalThis.cancelAnimationFrame = originalCaf;
   }

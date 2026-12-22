@@ -8,6 +8,7 @@ const REPLY_ID_AND_QUOTE_RE = /^\s*\[\[reply:\s*id=([^\s"\]]+)\s+"((?:\\.|[^"\\]
 const INCOMPLETE_REPLY_RE = /^\s*\[\[reply:/;
 
 const HIGHLIGHT_ATTR = "data-trial-reply-highlight";
+export const EXCERPT_HIGHLIGHT_NAME = "t3-reply-excerpt";
 const HIGHLIGHT_DURATION_MS = 2000;
 const MAX_MOUNT_POLL_FRAMES = 24;
 
@@ -17,6 +18,7 @@ export const REPLY_CHIP_CLASS =
   "no-underline! wrap-break-word hover:bg-black/14 dark:bg-black/35 dark:hover:bg-black/50";
 
 const activeHighlightTimers = new WeakMap();
+let activeExcerptHighlight = null;
 let activeScrollPoll = null;
 
 function unescapeQuote(raw) {
@@ -185,7 +187,7 @@ function extractEntryMessage(entry) {
  */
 export function resolveReplyTarget(reply, timelineEntries, assistantMessageId = null) {
   if (!reply || typeof reply !== "object") {
-    return { messageId: null, rowIndex: -1, previewText: "", resolved: false };
+    return { messageId: null, rowIndex: -1, previewText: "", quote: null, resolved: false };
   }
 
   const entries = Array.isArray(timelineEntries) ? timelineEntries : [];
@@ -209,27 +211,32 @@ export function resolveReplyTarget(reply, timelineEntries, assistantMessageId = 
     }
   }
 
+  const excerpt = typeof reply.quote === "string" ? reply.quote.trim() : "";
+  const quote = excerpt.length > 0 ? excerpt : null;
+
   if (typeof reply.id === "string" && reply.id.length > 0) {
     const match = candidates.find(({ message }) => message.id === reply.id);
     if (match) {
-      const preview = normalizeWhitespace(match.message.text) || reply.quote || match.message.id;
+      const preview = quote || normalizeWhitespace(match.message.text) || match.message.id;
       return {
         messageId: match.message.id,
         rowIndex: match.rowIndex,
         previewText: preview,
+        quote,
         resolved: true,
       };
     }
     return {
       messageId: reply.id,
       rowIndex: -1,
-      previewText: reply.quote || reply.id,
+      previewText: quote || reply.id,
+      quote,
       resolved: false,
     };
   }
 
-  if (typeof reply.quote === "string" && reply.quote.length > 0) {
-    const normalizedQuote = normalizeWhitespace(reply.quote).toLowerCase();
+  if (quote !== null) {
+    const normalizedQuote = normalizeWhitespace(quote).toLowerCase();
     if (normalizedQuote.length > 0) {
       for (let i = candidates.length - 1; i >= 0; i -= 1) {
         const candidate = candidates[i];
@@ -238,7 +245,8 @@ export function resolveReplyTarget(reply, timelineEntries, assistantMessageId = 
           return {
             messageId: candidate.message.id,
             rowIndex: candidate.rowIndex,
-            previewText: normalizeWhitespace(candidate.message.text) || reply.quote,
+            previewText: quote,
+            quote,
             resolved: true,
           };
         }
@@ -247,12 +255,13 @@ export function resolveReplyTarget(reply, timelineEntries, assistantMessageId = 
     return {
       messageId: null,
       rowIndex: -1,
-      previewText: reply.quote,
+      previewText: quote,
+      quote,
       resolved: false,
     };
   }
 
-  return { messageId: null, rowIndex: -1, previewText: "", resolved: false };
+  return { messageId: null, rowIndex: -1, previewText: "", quote: null, resolved: false };
 }
 
 function findUserMessageElement(root, messageId) {
@@ -268,11 +277,153 @@ function findUserMessageElement(root, messageId) {
   return null;
 }
 
+function collectTextNodes(root) {
+  const nodes = [];
+  if (!root) return nodes;
+  const doc = root.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+  if (doc && typeof doc.createTreeWalker === "function") {
+    const walker = doc.createTreeWalker(root, 4);
+    let current = walker.nextNode();
+    while (current) {
+      nodes.push(current);
+      current = walker.nextNode();
+    }
+    return nodes;
+  }
+  const visit = (node) => {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      nodes.push(node);
+      return;
+    }
+    const children = node.childNodes;
+    if (children && typeof children.length === "number") {
+      for (let i = 0; i < children.length; i += 1) {
+        visit(children[i]);
+      }
+    }
+  };
+  visit(root);
+  return nodes;
+}
+
 /**
- * Apply the 2-second highlight pulse attribute to a target message element.
+ * Locate the first case-insensitive, whitespace-normalized DOM Range matching
+ * `quote` within `element`, or `null` when unavailable or unmatched.
  */
-export function pulseReplyHighlight(element, durationMs = HIGHLIGHT_DURATION_MS) {
-  if (!element || typeof element.setAttribute !== "function") return;
+export function findQuoteRangeInElement(element, quote) {
+  if (!element || typeof quote !== "string") return null;
+  const normalizedQuote = normalizeWhitespace(quote).toLowerCase();
+  if (normalizedQuote.length === 0) return null;
+
+  const doc = element.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+  if (!doc || typeof doc.createRange !== "function") return null;
+
+  const textNodes = collectTextNodes(element);
+  if (textNodes.length === 0) return null;
+
+  let normalized = "";
+  const charMap = [];
+  let inWhitespace = false;
+
+  for (let n = 0; n < textNodes.length; n += 1) {
+    const node = textNodes[n];
+    const value = typeof node.nodeValue === "string" ? node.nodeValue : "";
+    for (let i = 0; i < value.length; i += 1) {
+      const ch = value[i];
+      if (/\s/.test(ch)) {
+        if (normalized.length > 0 && !inWhitespace) {
+          normalized += " ";
+          charMap.push({ node, start: i, end: i + 1 });
+          inWhitespace = true;
+        }
+      } else {
+        normalized += ch.toLowerCase();
+        charMap.push({ node, start: i, end: i + 1 });
+        inWhitespace = false;
+      }
+    }
+  }
+
+  const matchIndex = normalized.indexOf(normalizedQuote);
+  if (matchIndex < 0) return null;
+
+  const startPos = charMap[matchIndex];
+  const endPos = charMap[matchIndex + normalizedQuote.length - 1];
+  if (!startPos || !endPos) return null;
+
+  try {
+    const range = doc.createRange();
+    range.setStart(startPos.node, startPos.start);
+    range.setEnd(endPos.node, endPos.end);
+    return range;
+  } catch {
+    return null;
+  }
+}
+
+function clearExcerptHighlight() {
+  if (activeExcerptHighlight) {
+    clearTimeout(activeExcerptHighlight.timer);
+    activeExcerptHighlight = null;
+  }
+  if (typeof CSS !== "undefined" && CSS.highlights && typeof CSS.highlights.delete === "function") {
+    CSS.highlights.delete(EXCERPT_HIGHLIGHT_NAME);
+  }
+}
+
+function tryPulseExcerptHighlight(element, quote, durationMs) {
+  if (
+    typeof quote !== "string" ||
+    quote.trim().length === 0 ||
+    typeof CSS === "undefined" ||
+    !CSS.highlights ||
+    typeof CSS.highlights.set !== "function" ||
+    typeof Highlight !== "function"
+  ) {
+    return false;
+  }
+
+  const range = findQuoteRangeInElement(element, quote);
+  if (!range) return false;
+
+  try {
+    clearExcerptHighlight();
+    const highlight = new Highlight(range);
+    CSS.highlights.set(EXCERPT_HIGHLIGHT_NAME, highlight);
+    const entry = { timer: null };
+    entry.timer = setTimeout(() => {
+      if (activeExcerptHighlight === entry) {
+        activeExcerptHighlight = null;
+        if (typeof CSS !== "undefined" && CSS.highlights && typeof CSS.highlights.delete === "function") {
+          CSS.highlights.delete(EXCERPT_HIGHLIGHT_NAME);
+        }
+      }
+    }, durationMs);
+    activeExcerptHighlight = entry;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Apply the 2-second highlight pulse to a target message element.
+ *
+ * When `quote` is provided and matches text inside `element` (and the CSS
+ * Custom Highlight API is available), highlights the matched excerpt range.
+ * Otherwise falls back to pulsing `data-trial-reply-highlight` on `element`.
+ */
+export function pulseReplyHighlight(element, durationMs = HIGHLIGHT_DURATION_MS, quote = null) {
+  if (!element) return;
+
+  if (tryPulseExcerptHighlight(element, quote, durationMs)) {
+    return;
+  }
+
+  clearExcerptHighlight();
+
+  if (typeof element.setAttribute !== "function") return;
   const previousTimer = activeHighlightTimers.get(element);
   if (previousTimer !== undefined) {
     clearTimeout(previousTimer);
@@ -370,7 +521,7 @@ export function scrollToAndHighlightReply({
       if (!usedListScroll && typeof el.scrollIntoView === "function") {
         el.scrollIntoView({ behavior: "smooth", block: "center" });
       }
-      pulseReplyHighlight(el, durationMs);
+      pulseReplyHighlight(el, durationMs, target.quote ?? null);
       return;
     }
     frames += 1;
