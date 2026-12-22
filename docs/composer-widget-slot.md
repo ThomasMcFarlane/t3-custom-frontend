@@ -151,3 +151,55 @@ The host replies with:
 ```
 
 Error codes include `composer_not_found` and `duplicate_request`.
+
+## In-App Thread Navigation (`t3:open_thread` / `t3:open_thread_result`)
+
+Both pinned `t3.widget.v1` URL embed iframes and trusted `html_render` iframes
+can navigate the host T3 app to a specific thread in-app without opening a new
+tab or triggering a full page reload.
+
+### Embed / iframe -> Host
+
+```js
+window.parent.postMessage({
+  protocol: "t3.widget.v1", // required for pinned URL embeds; optional for trusted html_render frames
+  type: "t3:open_thread",
+  href: "t3-thread://v2/<environmentId>/<threadId>", // optional if environmentId + threadId are provided
+  environmentId: "<envId>", // optional if href is provided
+  threadId: "<threadId>",   // optional if href is provided
+  requestId: "nav-1",       // optional correlation ID echoed in the ack
+}, "*");
+```
+
+- The host accepts either non-empty `environmentId` and `threadId` strings or a
+  `href` matching `^t3-thread://v2/([^/?#]+)/([^/?#]+)$` (with URL-decoded
+  segments).
+- Non-`t3-thread://v2/` schemes (such as `javascript:` or `https:`), missing
+  segments, path traversal segments, and control characters are rejected.
+- Navigation uses the host router and updates the active split pane when split
+  view is open. The host never calls `window.open` or assigns `window.location`.
+
+### Host -> Embed / iframe Ack
+
+The host replies to `event.source` (verified by exact `event.source === iframe.contentWindow`
+and `event.origin === widget.origin` for URL embeds, or trusted OpenUI frame
+checks for `html_render` frames):
+
+```js
+// Success
+{
+  protocol: "t3.widget.v1",
+  type: "t3:open_thread_result",
+  requestId: "nav-1",
+  ok: true,
+}
+
+// Rejection or error
+{
+  protocol: "t3.widget.v1",
+  type: "t3:open_thread_result",
+  requestId: "nav-1",
+  ok: false,
+  error: "invalid t3-thread://v2/ href",
+}
+```

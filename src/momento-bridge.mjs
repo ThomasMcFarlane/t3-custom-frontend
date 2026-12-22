@@ -1,5 +1,7 @@
 import {
+  WIDGET_PROTOCOL,
   createComposerBridge,
+  executeOpenThreadRequest,
   findIframeElement,
 } from "./t3-composer-bridge.mjs";
 
@@ -551,6 +553,7 @@ export function createMomentoBridge({
   documentImpl = globalThis.document ?? null,
   isTrustedFrame = (source, event) => isHostIframeWindow(source, documentImpl, event, windowImpl),
   getThreadId = null,
+  openThread = undefined,
   composerBridge = null,
   handleTopLevelComposer = true,
   widgetStateDebounceMs = DEFAULT_WIDGET_STATE_DEBOUNCE_MS,
@@ -811,6 +814,13 @@ export function createMomentoBridge({
     );
   }
 
+  function handleOpenThreadMessage(source, origin, data) {
+    const response = openThread === undefined
+      ? executeOpenThreadRequest(data)
+      : executeOpenThreadRequest(data, openThread);
+    safePost(source, origin, response);
+  }
+
   function handleTopLevelComposerMessage(source, origin, data) {
     const requestId = typeof data.requestId === "string" && data.requestId.trim()
       ? data.requestId.trim()
@@ -879,8 +889,10 @@ export function createMomentoBridge({
 
     const isTopLevelComposer = handleTopLevelComposer
       && (data.type === "t3:draft_message" || data.type === "t3:send_message");
+    const isOpenThread = data.type === "t3:open_thread"
+      && (data.protocol === undefined || data.protocol === null || data.protocol === WIDGET_PROTOCOL);
     const isBridgeProtocol = data.protocol === BRIDGE_PROTOCOL;
-    if (!isTopLevelComposer && !isBridgeProtocol) return;
+    if (!isTopLevelComposer && !isOpenThread && !isBridgeProtocol) return;
 
     const source = event.source;
     if (!source || source === windowImpl) return;
@@ -888,6 +900,11 @@ export function createMomentoBridge({
     if (!isTrustedFrame(source, event)) return;
 
     const origin = event.origin;
+
+    if (isOpenThread) {
+      handleOpenThreadMessage(source, origin, data);
+      return;
+    }
 
     if (isTopLevelComposer) {
       handleTopLevelComposerMessage(source, origin, data);

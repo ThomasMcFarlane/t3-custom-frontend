@@ -11,10 +11,16 @@ import {
   createPinnedWidgetStore,
   createThemeStore,
   deriveProjectKey,
+  handleEmbedWidgetMessage,
   normalisePinnedWidget,
   parseAllowedWidgetUrl,
   parseWidgetStateMessage,
 } from "../src/composer-widget-slot.mjs";
+import {
+  parseOpenThreadTarget,
+  parseT3ThreadHref,
+  setHostOpenThreadHandler,
+} from "../src/t3-composer-bridge.mjs";
 
 function createMemoryStorage() {
   const map = new Map();
@@ -505,4 +511,235 @@ test("applyDirectives processes chronological pin/unpin once and never re-pins a
   ];
   assert.equal(reloaded.applyDirectives("env-1:chat-1", laterDirectives), true);
   assert.equal(reloaded.getForChat("env-1:chat-1").length, 0);
+});
+
+test("parseT3ThreadHref and parseOpenThreadTarget parse valid thread targets and reject unsafe inputs", () => {
+  assert.deepEqual(parseT3ThreadHref("t3-thread://v2/env-1/thread-42"), {
+    ok: true,
+    environmentId: "env-1",
+    threadId: "thread-42",
+  });
+  assert.deepEqual(
+    parseT3ThreadHref("t3-thread://v2/hq0/mcp:launch:1f9f02e8cfc60a11"),
+    {
+      ok: true,
+      environmentId: "hq0",
+      threadId: "mcp:launch:1f9f02e8cfc60a11",
+    },
+  );
+  assert.deepEqual(
+    parseT3ThreadHref("t3-thread://v2/hq0/mcp%3Alaunch%3A1f9f02e8cfc60a11"),
+    {
+      ok: true,
+      environmentId: "hq0",
+      threadId: "mcp:launch:1f9f02e8cfc60a11",
+    },
+  );
+  assert.deepEqual(
+    parseOpenThreadTarget({
+      environmentId: "hq0",
+      threadId: "mcp:launch:abc123",
+    }),
+    {
+      ok: true,
+      environmentId: "hq0",
+      threadId: "mcp:launch:abc123",
+    },
+  );
+  assert.deepEqual(
+    parseOpenThreadTarget({
+      href: "t3-thread://v2/env-2/mcp%3Alaunch%3A999",
+    }),
+    {
+      ok: true,
+      environmentId: "env-2",
+      threadId: "mcp:launch:999",
+    },
+  );
+
+  const invalidHrefs = [
+    "",
+    "javascript:alert(1)",
+    "https://t3.example.com/env-1/thread-1",
+    "http://t3.example.com/env-1/thread-1",
+    "t3-thread://v1/env-1/thread-1",
+    "t3-thread://v2/env-1",
+    "t3-thread://v2/env-1/",
+    "t3-thread://v2//thread-1",
+    "t3-thread://v2/env-1/thread-1/extra",
+    "t3-thread://v2/env-1/thread-1?x=1",
+    "t3-thread://v2/env-1/thread-1#frag",
+    "t3-thread://v2/../thread-1",
+    "t3-thread://v2/env-1/..",
+    "t3-thread://v2/env-1/.",
+    "t3-thread://v2/env-1/%2e%2e",
+    "t3-thread://v2/env-1/foo%2fbar",
+    "t3-thread://v2/env-1/foo%5cbar",
+    "t3-thread://v2/env-1/%ZZ",
+    "t3-thread://v2/%20/thread-1",
+    "t3-thread://v2/env%3A1/thread-1",
+  ];
+  for (const href of invalidHrefs) {
+    const result = parseOpenThreadTarget({ href });
+    assert.equal(result.ok, false, `Expected href to be rejected: ${href}`);
+    assert.equal(typeof result.error, "string");
+  }
+
+  assert.equal(parseOpenThreadTarget({ environmentId: "env-1" }).ok, false);
+  assert.equal(parseOpenThreadTarget({ threadId: "t-1" }).ok, false);
+  assert.equal(parseOpenThreadTarget({ environmentId: "..", threadId: "t-1" }).ok, false);
+  assert.equal(parseOpenThreadTarget({ environmentId: "env-1", threadId: "a/b" }).ok, false);
+  assert.equal(parseOpenThreadTarget({ environmentId: "env:1", threadId: "t-1" }).ok, false);
+  assert.equal(parseOpenThreadTarget(null).ok, false);
+});
+
+test("handleEmbedWidgetMessage enforces source/origin/protocol for t3:open_thread and posts ack", () => {
+  const posted = [];
+  const iframeWindow = {
+    closed: false,
+    postMessage(message, targetOrigin) {
+      posted.push({ message, targetOrigin });
+    },
+  };
+  const otherWindow = { closed: false, postMessage() {} };
+  const widgetOrigin = "https://widgets.example.com";
+  const navigated = [];
+
+  const dispose = setHostOpenThreadHandler((target) => {
+    navigated.push(target);
+    return { ok: true };
+  });
+
+  try {
+    // Wrong source is ignored.
+    assert.equal(
+      handleEmbedWidgetMessage(
+        {
+          source: otherWindow,
+          origin: widgetOrigin,
+          data: {
+            protocol: WIDGET_PROTOCOL,
+            type: "t3:open_thread",
+            href: "t3-thread://v2/hq0/thread-1",
+            requestId: "r-wrong-src",
+          },
+        },
+        { iframeWindow, widgetOrigin },
+      ),
+      false,
+    );
+
+    // Wrong origin is ignored.
+    assert.equal(
+      handleEmbedWidgetMessage(
+        {
+          source: iframeWindow,
+          origin: "https://evil.example.com",
+          data: {
+            protocol: WIDGET_PROTOCOL,
+            type: "t3:open_thread",
+            href: "t3-thread://v2/hq0/thread-1",
+            requestId: "r-wrong-origin",
+          },
+        },
+        { iframeWindow, widgetOrigin },
+      ),
+      false,
+    );
+
+    // Missing protocol is ignored for URL embed slots.
+    assert.equal(
+      handleEmbedWidgetMessage(
+        {
+          source: iframeWindow,
+          origin: widgetOrigin,
+          data: {
+            type: "t3:open_thread",
+            href: "t3-thread://v2/hq0/thread-1",
+            requestId: "r-no-proto",
+          },
+        },
+        { iframeWindow, widgetOrigin },
+      ),
+      false,
+    );
+
+    assert.equal(navigated.length, 0);
+    assert.equal(posted.length, 0);
+
+    // Valid href navigates and acks with exact widgetOrigin.
+    assert.equal(
+      handleEmbedWidgetMessage(
+        {
+          source: iframeWindow,
+          origin: widgetOrigin,
+          data: {
+            protocol: WIDGET_PROTOCOL,
+            type: "t3:open_thread",
+            href: "t3-thread://v2/hq0/mcp%3Alaunch%3Adeadbeef",
+            requestId: "nav-1",
+          },
+        },
+        { iframeWindow, widgetOrigin },
+      ),
+      true,
+    );
+    assert.deepEqual(navigated, [{ environmentId: "hq0", threadId: "mcp:launch:deadbeef" }]);
+    assert.deepEqual(posted.at(-1), {
+      targetOrigin: widgetOrigin,
+      message: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:open_thread_result",
+        requestId: "nav-1",
+        ok: true,
+      },
+    });
+
+    // Invalid href is rejected with ok: false ack and never navigates.
+    assert.equal(
+      handleEmbedWidgetMessage(
+        {
+          source: iframeWindow,
+          origin: widgetOrigin,
+          data: {
+            protocol: WIDGET_PROTOCOL,
+            type: "t3:open_thread",
+            href: "javascript:alert(1)",
+          },
+        },
+        { iframeWindow, widgetOrigin },
+      ),
+      true,
+    );
+    assert.equal(navigated.length, 1);
+    assert.equal(posted.at(-1).targetOrigin, widgetOrigin);
+    assert.equal(posted.at(-1).message.protocol, WIDGET_PROTOCOL);
+    assert.equal(posted.at(-1).message.type, "t3:open_thread_result");
+    assert.equal(posted.at(-1).message.requestId, null);
+    assert.equal(posted.at(-1).message.ok, false);
+    assert.equal(typeof posted.at(-1).message.error, "string");
+  } finally {
+    dispose();
+  }
+
+  // After dispose, registered handler is cleared and returns ok: false ack.
+  assert.equal(
+    handleEmbedWidgetMessage(
+      {
+        source: iframeWindow,
+        origin: widgetOrigin,
+        data: {
+          protocol: WIDGET_PROTOCOL,
+          type: "t3:open_thread",
+          environmentId: "hq0",
+          threadId: "thread-2",
+          requestId: "nav-after-dispose",
+        },
+      },
+      { iframeWindow, widgetOrigin },
+    ),
+    true,
+  );
+  assert.equal(posted.at(-1).message.ok, false);
+  assert.equal(posted.at(-1).message.requestId, "nav-after-dispose");
 });
