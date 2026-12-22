@@ -133,7 +133,9 @@ class PatcherTests(unittest.TestCase):
             "customGroupThreadRow",
             "customGroupEmptyRow",
             "customGroupCreatorRow",
+            "orchestratorCardLayout",
             "orchestratorParentRow",
+            "orchestratorChildrenGroup",
             "orchestratorChildRow",
             "toggleCustomGroupExpanded",
         ):
@@ -149,7 +151,10 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("trialAllThreads.find(e=>RX(e)===c)", build_assets)
         self.assertIn("isSubagent:Boolean(child.isSubagent)", build_assets)
         self.assertIn("trialSections.pinnedGroups,trialSections.customGroups.groups", build_assets)
+        self.assertIn("orchestratorCardLayout", build_assets)
+        self.assertIn("layout:trialLayout??Cn,section:n,", build_assets)
         self.assertIn("orchestratorParentRow(", build_assets)
+        self.assertIn("orchestratorChildrenGroup(", build_assets)
         self.assertIn("orchestratorChildRow(", build_assets)
         self.assertIn("customGroupThreadRow(", build_assets)
         self.assertIn("customGroupCreatorRow(", build_assets)
@@ -173,6 +178,12 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("overflow-x: clip;", css)
         self.assertIn("text-overflow: ellipsis;", css)
         self.assertIn(".t3-subagent-badge", css)
+        self.assertIn(".t3-orchestrator-branch", css)
+        self.assertIn(".t3-orchestrator-tree", css)
+        self.assertIn(".t3-orchestrator-row:hover .t3-orchestrator-toggle", css)
+        self.assertIn("@media (hover: none)", css)
+        self.assertNotIn(".t3-orchestrator-badge", css)
+        self.assertIn(".t3-orchestrator-row .group\\/sidebar-status-slot > :first-child", css)
         self.assertNotIn(".t3-sticky-top-2 {", css)
 
     def test_patch_reply_chips_registers_module_and_transforms_timeline(self):

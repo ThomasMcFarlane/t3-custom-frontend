@@ -275,35 +275,142 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 }
 
 /* Orchestrator-grouped project hierarchy. */
+.t3-orchestrator-row {
+  position: relative;
+  min-width: 0;
+  overflow-x: clip;
+}
 .t3-orchestrator-toggle {
-  display: inline-flex;
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  z-index: 20;
+  display: inline-grid;
   flex: none;
-  align-items: center;
-  gap: 2px;
+  place-items: center;
+  width: 22px;
   height: 22px;
-  padding: 0 4px;
+  padding: 0;
   border: 0;
-  border-radius: 4px;
-  background: transparent;
+  border-radius: 5px;
+  background: var(--sidebar-accent, var(--accent));
   color: var(--muted-foreground);
   font-size: 11px;
   line-height: 1;
   cursor: pointer;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.t3-orchestrator-row:hover .t3-orchestrator-toggle,
+.t3-orchestrator-row:focus-within .t3-orchestrator-toggle,
+.t3-orchestrator-toggle:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
 }
 .t3-orchestrator-toggle:hover {
   background: var(--accent);
   color: var(--foreground);
 }
-.t3-orchestrator-badge {
-  padding: 1px 4px;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--foreground);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
+.t3-orchestrator-toggle:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .t3-orchestrator-toggle {
+    transition: none;
+  }
+}
+@media (hover: none) {
+  .t3-orchestrator-toggle {
+    position: static;
+    transform: none;
+    margin-right: 2px;
+    background: transparent;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* Single-line resting orchestrator row: project icon + truncated title + status icon only. */
+.t3-orchestrator-row [data-testid="sidebar-row-card"],
+.t3-orchestrator-row [data-testid="sidebar-row-card"] > div {
+  min-width: 0;
+  overflow-x: clip;
+}
+/* Hide any secondary/tertiary metadata rows (e.g. model badge, branch) on orchestrator rows. */
+.t3-orchestrator-row [data-testid="sidebar-row-card"] > div > div:nth-child(n+2) {
+  display: none;
+}
+/* Strip status label text and elapsed duration text at rest; keep compact status icon SVG only. */
+.t3-orchestrator-row .group\/sidebar-status-slot > :first-child {
+  font-size: 0;
+  line-height: 0;
+}
+.t3-orchestrator-row .group\/sidebar-status-slot > :first-child > span {
+  gap: 0;
+  font-size: 0;
+  line-height: 0;
+}
+.t3-orchestrator-row .group\/sidebar-status-slot > :first-child > span > span {
+  display: none;
+}
+.t3-orchestrator-row .group\/sidebar-status-slot > :first-child svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+/* Keep trailing action buttons hidden at rest and reveal them on row hover or keyboard focus. */
+.t3-orchestrator-row .group\/sidebar-status-slot > :nth-child(2):not([data-jump-hint]) {
+  opacity: 0;
+  pointer-events: none;
+}
+.t3-orchestrator-row:hover .group\/sidebar-status-slot:has(> :nth-child(2):not([data-jump-hint])) > :first-child,
+.t3-orchestrator-row:focus-within .group\/sidebar-status-slot:has(> :nth-child(2):not([data-jump-hint])) > :first-child {
+  position: absolute;
+  right: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.t3-orchestrator-row:hover .group\/sidebar-status-slot > :nth-child(2):not([data-jump-hint]),
+.t3-orchestrator-row:focus-within .group\/sidebar-status-slot > :nth-child(2):not([data-jump-hint]) {
+  position: static;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Tree branch container with Ergon-inspired vertical hairline rail and short horizontal connectors. */
+.t3-orchestrator-branch {
+  min-width: 0;
+  overflow-x: clip;
+}
+.t3-orchestrator-tree {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  margin: 2px 0 4px 14px;
+  padding: 0 0 0 12px;
+  list-style: none;
+  border-left: 1px solid color-mix(in srgb, var(--border) 85%, var(--foreground) 15%);
 }
 .t3-orchestrator-child {
-  padding-left: 16px;
+  position: relative;
+  min-width: 0;
+  overflow-x: clip;
+}
+.t3-orchestrator-child::before {
+  content: "";
+  position: absolute;
+  left: -12px;
+  top: 50%;
+  width: 8px;
+  height: 1px;
+  background: color-mix(in srgb, var(--border) 85%, var(--foreground) 15%);
+  pointer-events: none;
 }
 .t3-subagent-badge {
   flex: none;
