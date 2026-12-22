@@ -140,6 +140,12 @@ class PatcherTests(unittest.TestCase):
     def test_build_assets_and_css_wire_pinned_custom_and_orchestrator_groups(self):
         build_assets = (SRC / "build-assets.py").read_text()
         self.assertIn("partitionSidebarThreads(", build_assets)
+        self.assertIn("settled: sections.settled,", build_assets)
+        self.assertIn("settled:j.settledThreads", build_assets)
+        self.assertIn("allThreads,", build_assets)
+        self.assertIn("trialAllThreads=trialUseThreadShells()", build_assets)
+        self.assertIn("trialAllThreads.find(e=>RX(e)===c)", build_assets)
+        self.assertIn("isSubagent:Boolean(child.isSubagent)", build_assets)
         self.assertIn("trialSections.pinnedGroups,trialSections.customGroups.groups", build_assets)
         self.assertIn("orchestratorParentRow(", build_assets)
         self.assertIn("orchestratorChildRow(", build_assets)
@@ -154,9 +160,13 @@ class PatcherTests(unittest.TestCase):
             build_assets,
         )
 
+        patch_pending = (SRC / "patch-pending.py").read_text()
+        self.assertIn("function trialUseThreadShells(){return vf(km.threadShellsAtom);}", patch_pending)
+
         css = (SRC / "chat-splits.css").read_text()
         self.assertIn("--t3-sticky-top-index", css)
         self.assertIn("--t3-sticky-bottom-index", css)
+        self.assertIn(".t3-subagent-badge", css)
         self.assertNotIn(".t3-sticky-top-2 {", css)
 
     def test_patch_reply_chips_registers_module_and_transforms_timeline(self):

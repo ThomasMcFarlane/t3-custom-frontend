@@ -313,7 +313,7 @@ export function unassignThreadFromCustomGroup(threadKey) {
 
 export function toggleOrchestratorGroup(orchestratorKey) {
   if (typeof orchestratorKey !== "string" || !orchestratorKey) return false;
-  const nextExpanded = state.orchestratorExpanded[orchestratorKey] === false;
+  const nextExpanded = state.orchestratorExpanded[orchestratorKey] !== true;
   update({
     orchestratorExpanded: {
       ...state.orchestratorExpanded,
@@ -328,9 +328,50 @@ export function isOrchestratorThread(thread) {
   return typeof thread?.title === "string" && ORCHESTRATOR_TITLE_RE.test(thread.title.trim());
 }
 
+function isArchivedThread(thread) {
+  return (thread?.archivedAt ?? thread?.source?.archivedAt ?? null) != null;
+}
+
+function isSettledThread(thread) {
+  return (thread?.settledOverride ?? thread?.source?.settledOverride) === "settled";
+}
+
+export function isSubagentThread(thread) {
+  const lineage = thread?.lineage ?? thread?.source?.lineage;
+  const delegatedFrom = thread?.delegatedFrom ?? thread?.source?.delegatedFrom;
+  if (delegatedFrom) return true;
+  if (lineage?.kind === "subagent" || lineage?.kind === "delegate" || lineage?.kind === "delegate_task") {
+    return true;
+  }
+  if (thread?.isSubagent === true || thread?.source?.isSubagent === true) return true;
+  return false;
+}
+
+function getDirectParentLookupKeys(thread) {
+  const keys = [];
+  const delegatedFrom = thread?.delegatedFrom ?? thread?.source?.delegatedFrom;
+  if (typeof delegatedFrom === "string" && delegatedFrom) {
+    keys.push(delegatedFrom);
+  } else if (delegatedFrom && typeof delegatedFrom === "object") {
+    const parentEnv = delegatedFrom.environmentId ?? delegatedFrom.parentEnvironmentId ?? thread?.environmentId;
+    const parentId = delegatedFrom.threadId ?? delegatedFrom.parentThreadId ?? delegatedFrom.id;
+    if (parentEnv && parentId) keys.push(`${parentEnv}:${parentId}`);
+  }
+  const lineage = thread?.lineage ?? thread?.source?.lineage;
+  if (lineage?.parentThreadId && thread?.environmentId) {
+    const parentEnv = lineage.parentEnvironmentId ?? thread.environmentId;
+    const key = `${parentEnv}:${lineage.parentThreadId}`;
+    if (!keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
+
 export function threadTimestamp(thread) {
-  const raw = thread?.updatedAt ?? thread?.createdAt ?? 0;
+  const raw = thread?.updatedAt ?? thread?.createdAt ?? thread?.source?.updatedAt ?? thread?.source?.createdAt ?? 0;
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw?.epochMilliseconds === "number" && Number.isFinite(raw.epochMilliseconds)) {
+    return raw.epochMilliseconds;
+  }
   if (typeof raw === "string") {
     const parsed = Date.parse(raw);
     if (Number.isFinite(parsed)) return parsed;
@@ -360,6 +401,8 @@ export function partitionSidebarThreads({
   pinned = [],
   active = [],
   working = [],
+  settled = [],
+  allThreads = [],
   connectedEnvironmentIds = null,
   isSnoozed = () => false,
   pendingKeys = new Set(),
@@ -369,6 +412,9 @@ export function partitionSidebarThreads({
   getKey = (thread) => `${thread.environmentId}:${thread.id}`,
 } = {}) {
   const pendingSet = pendingKeys instanceof Set ? pendingKeys : new Set(pendingKeys);
+  const settledKeys = new Set(
+    (Array.isArray(settled) ? settled : []).filter(Boolean).map(getKey),
+  );
   const connected = connectedEnvironmentIds ? new Set(connectedEnvironmentIds) : null;
   const groups = Array.isArray(customGroups?.groups) ? customGroups.groups : [];
   const assignments = customGroups?.assignments && typeof customGroups.assignments === "object"
@@ -418,8 +464,8 @@ export function partitionSidebarThreads({
     const { thread, key } = entry;
     if (!isOrchestratorThread(thread)) continue;
     if (connected && !connected.has(thread.environmentId)) continue;
-    if (thread.archivedAt != null) continue;
-    if (thread.settledOverride === "settled") continue;
+    if (isArchivedThread(thread)) continue;
+    if (isSettledThread(thread)) continue;
     if (isSnoozed(thread)) continue;
     orchestratorEntries.push(entry);
     orchestratorKeySet.add(key);
@@ -464,16 +510,58 @@ export function partitionSidebarThreads({
       owner = primaryOrchByProject.get(entry.thread.projectId) ?? null;
     }
     if (owner) {
-      childrenByOrchKey.get(owner.key).push(entry);
+      childrenByOrchKey.get(owner.key).push(
+        isSubagentThread(entry.thread) ? { ...entry, isSubagent: true } : entry,
+      );
       nestedChildKeys.add(entry.key);
     }
+  }
+
+  // Nest active, unsettled direct delegate_task subthreads from threadShellsAtom
+  // one level deep underneath their parent orchestrator row.
+  const seenSubagentKeys = new Set();
+  for (const thread of Array.isArray(allThreads) ? allThreads : []) {
+    if (!thread) continue;
+    const key = getKey(thread);
+    if (
+      pendingSet.has(key) ||
+      pinnedKeys.has(key) ||
+      customAssignedKeys.has(key) ||
+      settledKeys.has(key) ||
+      orchestratorKeySet.has(key) ||
+      nestedChildKeys.has(key) ||
+      seenSubagentKeys.has(key)
+    ) {
+      continue;
+    }
+    if (!isSubagentThread(thread)) continue;
+    if (connected && !connected.has(thread.environmentId)) continue;
+    if (isArchivedThread(thread)) continue;
+    if (isSettledThread(thread)) continue;
+    if (isSnoozed(thread)) continue;
+    const parentLookupKeys = getDirectParentLookupKeys(thread);
+    if (!parentLookupKeys.length) continue;
+    let owner = null;
+    for (const parentKey of parentLookupKeys) {
+      owner = orchByIdInEnv.get(parentKey) ?? orchByKey.get(parentKey) ?? null;
+      if (owner) break;
+    }
+    if (!owner) continue;
+    seenSubagentKeys.add(key);
+    childrenByOrchKey.get(owner.key).push({
+      key,
+      thread,
+      section: "active",
+      isSubagent: true,
+    });
+    nestedChildKeys.add(key);
   }
 
   const orchestratorGroups = orchestratorEntries.map((entry) => {
     const children = childrenByOrchKey
       .get(entry.key)
       .sort((a, b) => threadTimestamp(b.thread) - threadTimestamp(a.thread));
-    const expanded = orchestratorExpanded[entry.key] !== false;
+    const expanded = orchestratorExpanded[entry.key] === true;
     const visibleChildren = expanded
       ? children
       : children.filter((child) => shownInView(child.key, routeKey));
@@ -672,11 +760,23 @@ export function orchestratorParentRow(jsx, orchestratorKey, child, { expanded, c
   }, `orch-parent:${orchestratorKey}`);
 }
 
-export function orchestratorChildRow(jsx, orchestratorKey, childKey, child) {
+export function orchestratorChildRow(jsx, orchestratorKey, childKey, child, { isSubagent = false } = {}) {
+  const rowContent = isSubagent
+    ? [
+        jsx("span", {
+          className: "t3-subagent-badge",
+          "aria-label": "Subagent",
+          title: "Active subagent",
+          children: "sub",
+        }, "badge"),
+        jsx("div", { className: "t3-orchestrator-main", children: child }, "main"),
+      ]
+    : child;
   return jsx("li", {
-    className: "list-none t3-orchestrator-child",
+    className: isSubagent ? "list-none t3-orchestrator-child t3-orchestrator-subagent" : "list-none t3-orchestrator-child",
     "data-t3-orchestrator-parent": orchestratorKey,
-    children: threadDragWrap(jsx, childKey, child),
+    ...(isSubagent ? { "data-t3-subagent": "true" } : {}),
+    children: threadDragWrap(jsx, childKey, rowContent),
   }, `orch-child:${orchestratorKey}:${childKey}`);
 }
 

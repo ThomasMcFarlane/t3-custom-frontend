@@ -39,25 +39,66 @@ asset manifest (`assets.json`). A missing anchor stops the build.
 
 ![Drag a pane by its breadcrumb handle and drop it in the centre of another pane to replace that chat](docs/media/move-pane.gif)
 
-### Sidebar sections and ordering
+### Sidebar sections, groups, and orchestrator hierarchy
 
-- **Pending** lists outstanding thread requests (approvals, questions, secret
-  requests, link requests, feedback, and move requests) across connected
-  environments, excluding archived threads. Selecting an entry opens its native
-  response controls without exposing request contents or secret values.
-- **Orchestrators** groups active orchestrator and coordinator threads. Pending
-  takes priority when an orchestrator has an open request.
-- **Pinned** holds pinned threads. **Everything else** holds remaining active
-  threads. Collapsed sections keep the open chat and all split-pane chats
-  visible.
-- Drag any section header (Pinned, Pending, Orchestrators, Everything else,
-  Working, Snoozed, or Settled) above or below another header to reorder
-  sections. Section headers stick to the top and bottom of the list while
-  scrolling; clicking a stuck header scrolls to that section.
+- **Pending** always stays first and lists outstanding thread requests
+  (approvals, questions, secret requests, link requests, feedback, and move
+  requests) across connected environments, excluding archived threads. Selecting
+  an entry opens its native response controls without exposing request contents
+  or secret values.
+- **Pinned** always stays right below Pending and holds pinned threads.
+- **Pinned groups and custom drag-and-drop groups**: pin any non-locked section
+  header to keep it at the top of the group list, or create, rename, and delete
+  custom named groups via **+ New group**. Drag threads onto a custom group to
+  assign them, or remove the override to return them to their default section.
+- **Orchestrators and active subagents**: `<name> Orchestrator` threads group
+  non-pending, non-pinned, non-custom-assigned threads of the same project and
+  active, unsettled direct `delegate_task` subthreads (both same-environment and
+  cross-environment `delegatedFrom`, excluding archived and settled threads) one
+  level deep in date-descending order. Active subagents carry a `sub` badge,
+  route directly via `/$environmentId/$threadId`, and fall back to
+  `threadShellsAtom` for context menus. Orchestrator groups start collapsed by
+  default, while the open chat and split-pane chats stay revealed underneath.
+- **Everything else** holds remaining active threads. Collapsed sections keep
+  the open chat and all split-pane chats visible.
+- Drag any unlocked section header above or below another header in its
+  partition to reorder sections. Section headers stick to the top and bottom of
+  the list while scrolling; clicking a stuck header scrolls to that section.
 
 ![Answer a question and open an approval from the Pending section](docs/media/pending.gif)
 
 ![Drag section headers to reorder sidebar sections](docs/media/reorder-sections.gif)
+
+### Momento sticky live bar
+
+- Hosts a sticky live bar at the top of the workspace driven by Momento Server
+  Sent Events (SSE) with automatic `Last-Event-ID` resume and pause-when-hidden
+  handling.
+- Renders per-project icons fetched with Bearer authentication and ETag caching
+  (falling back to deterministic project monograms) and exposes an OpenUI sticky
+  widget registry.
+
+### Hybrid `html_render` widget-state and composer bridge
+
+- Lets sandboxed `html_render` iframes and host-marked OpenUI frames persist
+  JSON widget state in Momento (`widget_state_ready`, `widget_state_get`,
+  `widget_state_set`, `widget_state_delete`) without exposing Bearer tokens to
+  iframes.
+- Lets frames draft or submit messages into their owning T3 chat pane with
+  strict split-pane isolation. See
+  [docs/html-render-bridge.md](docs/html-render-bridge.md) for the full
+  protocol and security rules.
+
+### Agent-to-user reply chips
+
+- Parses line-level `[[reply:id=<id>]]`, `[[reply:"<excerpt>"]]`, and
+  `[[reply:id=<id> "<excerpt>"]]` markers in assistant messages (ignoring fenced
+  code blocks and suppressing partial markers while streaming) into clickable
+  reply chips above each response block.
+- Clicking a chip scrolls the timeline to the referenced prior user message and
+  highlights the matched excerpt via the CSS Custom Highlight API, falling back
+  to pulsing the full message. See [docs/reply-chips.md](docs/reply-chips.md)
+  for syntax and examples.
 
 ### Provider ordering
 

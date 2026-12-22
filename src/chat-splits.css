@@ -280,6 +280,19 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 .t3-orchestrator-child {
   padding-left: 16px;
 }
+.t3-subagent-badge {
+  flex: none;
+  margin-right: 4px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--ring) 16%, transparent);
+  color: var(--muted-foreground);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
 
 /* Desktop (every platform): the frame around the panes moves the window. Inside
    the panes, drag regions would take the pointer from the pane handle and the title
