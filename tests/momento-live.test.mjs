@@ -1473,3 +1473,83 @@ test("sanitiseStateForBridge validates data URLs strictly against ALLOWED_ICON_M
   assert.equal(bridged.projectIcons["example-org/html"], undefined);
   assert.equal(bridged.projectIcons["example-org/params"], undefined);
 });
+
+test("createProjectIconCache does not reuse aborted in-flight fetch and protects newer flight cleanup", async () => {
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+  let iconCalls = 0;
+  let releaseFirstFetch = null;
+  let urlSeq = 0;
+
+  const fetchImpl = async (url, init) => {
+    if (url.includes("/icon?")) {
+      iconCalls += 1;
+      const callIndex = iconCalls;
+      if (callIndex === 1) {
+        return new Promise((resolve) => {
+          releaseFirstFetch = () => resolve(makeBinaryResponse(pngBytes, "image/png"));
+        });
+      }
+      assert.equal(init.signal?.aborted, false);
+      return makeBinaryResponse(pngBytes, "image/png");
+    }
+    return makeJsonResponse({
+      statuses: { in_progress: 0 },
+      projects: [
+        {
+          key: "example-org/overlap",
+          percent: 100,
+          icon_url: "/api/v1/projects/example-org%2Foverlap/icon?v=ov1",
+          icon_etag: "ov1",
+        },
+      ],
+    });
+  };
+
+  const store = createMomentoStore({
+    fetchImpl,
+    localStorageImpl: memoryStorage(),
+    sessionStorageImpl: memoryStorage(),
+    createObjectUrl: () => `blob:https://momento.example.com/overlap-${++urlSeq}`,
+    revokeObjectUrl: () => {},
+  });
+
+  store.configure({
+    baseUrl: "https://momento.example.com",
+    token: "motw_overlap_token",
+    project: null,
+  });
+
+  // First sync starts fetching the uncached icon, then second sync aborts the first controller.
+  const firstSync = store.refreshSnapshot();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(iconCalls, 1);
+
+  const secondSync = store.refreshSnapshot();
+  await Promise.all([firstSync, secondSync]);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  // Second sync must have issued a fresh fetch and cached the icon.
+  assert.equal(iconCalls, 2);
+  assert.equal(
+    store.getSnapshot().projectIcons["example-org/overlap"]?.iconEtag,
+    "ov1",
+  );
+  assert.equal(
+    store.getSnapshot().projectIcons["example-org/overlap"]?.objectUrl,
+    "blob:https://momento.example.com/overlap-1",
+  );
+
+  // Settling the aborted first fetch afterwards must not overwrite or remove the cached icon.
+  if (releaseFirstFetch) releaseFirstFetch();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(
+    store.getSnapshot().projectIcons["example-org/overlap"]?.iconEtag,
+    "ov1",
+  );
+  assert.equal(
+    store.getSnapshot().projectIcons["example-org/overlap"]?.objectUrl,
+    "blob:https://momento.example.com/overlap-1",
+  );
+
+  store.stop();
+});

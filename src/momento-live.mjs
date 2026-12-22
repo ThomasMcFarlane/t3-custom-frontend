@@ -160,7 +160,11 @@ export function createProjectIconCache({
 
     const flightKey = `${key}\0${cleanEtag}`;
     const existingFlight = inFlight.get(flightKey);
-    if (existingFlight && projectSeq.get(key) === existingFlight.seq) {
+    if (
+      existingFlight &&
+      projectSeq.get(key) === existingFlight.seq &&
+      !existingFlight.signal?.aborted
+    ) {
       return existingFlight.promise;
     }
 
@@ -233,13 +237,13 @@ export function createProjectIconCache({
       } catch {
         return { changed: false, entry: entries.get(key) ?? null };
       } finally {
-        if (inFlight.get(flightKey)?.promise === promise) {
+        if (inFlight.get(flightKey)?.seq === mySeq) {
           inFlight.delete(flightKey);
         }
       }
     })();
 
-    inFlight.set(flightKey, { promise, seq: mySeq });
+    inFlight.set(flightKey, { promise, seq: mySeq, signal });
     return promise;
   }
 
