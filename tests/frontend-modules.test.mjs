@@ -951,7 +951,7 @@ test("splitBreadcrumb and createTrialPendingAtom defer metadata dispatchEvent to
     splitBreadcrumb(
       fakeReact,
       fakeJsx,
-      { props: { children: ["ThomasMcFarlane/t3-custom-frontend", "Thread A"] } },
+      { props: { children: ["ThomasMcFarlane/t3-infinity", "Thread A"] } },
       "env1:thread-a",
     );
     splitBreadcrumb(
@@ -1002,7 +1002,7 @@ test("splitBreadcrumb and createTrialPendingAtom defer metadata dispatchEvent to
             environmentId: "env1",
             id: "thread-meta-2",
             title: "Frontend task",
-            worktreePath: "/home/Storage/Projects/repositories/.worktrees/ThomasMcFarlane/task/t3-custom-frontend",
+            worktreePath: "/home/Storage/Projects/repositories/.worktrees/ThomasMcFarlane/task/t3-infinity",
           },
         ];
       }

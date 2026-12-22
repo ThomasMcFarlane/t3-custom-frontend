@@ -1,7 +1,7 @@
-# T3 Custom Frontend
+# T3 Infinity
 
-Custom frontend patches and ML-DSA-44 signed asset server for
-[T3 Code](https://github.com/pingdotgg/t3code) Desktop.
+T3 Infinity (`t3-infinity`) provides custom frontend patches and an ML-DSA-44
+signed asset server for [T3 Code](https://github.com/pingdotgg/t3code) Desktop.
 
 ![Sidebar with permanent Inbox row, line-art section icons, custom group hover menu, and right-anchored New group footer button](docs/images/sidebar-groups.png)
 

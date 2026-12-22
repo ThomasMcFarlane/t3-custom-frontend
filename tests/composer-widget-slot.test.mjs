@@ -92,8 +92,8 @@ test("normalisePinnedWidget supports id or widgetId and both html and url kinds"
 test("deriveProjectKey prefers explicit projectKey and falls back to workspace path", () => {
   assert.equal(deriveProjectKey("Org/Repo", "/any/path"), "Org/Repo");
   assert.equal(
-    deriveProjectKey(null, "/home/Storage/Projects/repositories/.worktrees/ThomasMcFarlane/t3-task/t3-custom-frontend"),
-    "ThomasMcFarlane/t3-custom-frontend",
+    deriveProjectKey(null, "/home/Storage/Projects/repositories/.worktrees/ThomasMcFarlane/t3-task/t3-infinity"),
+    "ThomasMcFarlane/t3-infinity",
   );
   assert.equal(
     deriveProjectKey(null, "/home/Storage/Projects/repositories/DynacomSolutions/momento"),
