@@ -1,0 +1,11 @@
+.git
+.github
+.claude
+docs
+tests
+node_modules
+README.md
+LICENSE
+*.log
+__pycache__
+*.pyc
