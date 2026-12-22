@@ -1,0 +1,719 @@
+import { getMomentoStore } from "./momento-live.mjs";
+
+export const STICKY_WIDGET_REGISTER_EVENT = "t3-sticky-widget-register";
+export const STICKY_WIDGET_UNREGISTER_EVENT = "t3-sticky-widget-unregister";
+
+/**
+ * Create a reactive registry for sticky bottom OpenUI widgets.
+ * Supports built-in widgets (Momento) and future OpenUI widgets (such as gh-watcher PR status).
+ */
+export function createStickyWidgetRegistry() {
+  const widgets = new Map();
+  const listeners = new Set();
+  let cachedList = [];
+
+  function rebuild() {
+    cachedList = [...widgets.values()].sort((a, b) => {
+      const orderDiff = (a.order ?? 100) - (b.order ?? 100);
+      return orderDiff !== 0 ? orderDiff : a.id.localeCompare(b.id);
+    });
+    for (const listener of listeners) listener();
+  }
+
+  function register(descriptor) {
+    if (!descriptor || typeof descriptor !== "object") {
+      throw new Error("Sticky widget descriptor must be an object");
+    }
+    const id = typeof descriptor.id === "string" ? descriptor.id.trim() : "";
+    if (!id) throw new Error("Sticky widget descriptor requires a non-empty id");
+    const title = typeof descriptor.title === "string" && descriptor.title.trim()
+      ? descriptor.title.trim()
+      : id;
+    const entry = {
+      id,
+      title,
+      order: typeof descriptor.order === "number" ? descriptor.order : 100,
+      kind: descriptor.kind ?? (descriptor.html ? "openui-frame" : descriptor.openUi ? "openui" : "custom"),
+      html: typeof descriptor.html === "string" ? descriptor.html : null,
+      openUi: descriptor.openUi ?? null,
+      onAction: typeof descriptor.onAction === "function" ? descriptor.onAction : null,
+      renderStrip: typeof descriptor.renderStrip === "function" ? descriptor.renderStrip : null,
+      renderDrawer: typeof descriptor.renderDrawer === "function" ? descriptor.renderDrawer : null,
+    };
+    widgets.set(id, entry);
+    rebuild();
+    return () => unregister(id);
+  }
+
+  function unregister(id) {
+    if (!widgets.delete(id)) return false;
+    rebuild();
+    return true;
+  }
+
+  return {
+    register,
+    unregister,
+    get: (id) => widgets.get(id) ?? null,
+    list: () => cachedList,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+export const defaultStickyWidgetRegistry = createStickyWidgetRegistry();
+
+export function formatStaleDuration(seconds) {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return "";
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+  return `${(seconds / 3600).toFixed(1)}h`;
+}
+
+export function formatStaleLabel(staleness) {
+  if (!staleness?.isStale) return null;
+  const reasonMap = {
+    lease_expired: "Lease expired",
+    lease_expiring: "Lease expiring",
+    unleased_in_progress: "Unleased",
+    no_activity: "No activity",
+  };
+  const label = reasonMap[staleness.reason] ?? staleness.reason ?? "Stale";
+  const age = formatStaleDuration(staleness.seconds);
+  return age ? `${label} (${age})` : label;
+}
+
+export function buildMomentoStripModel(state) {
+  const summary = state?.snapshot?.summary ?? {};
+  const scopeLabel = state?.project ? state.project : "Inbox";
+  const badges = [
+    {
+      id: "workers",
+      label: "Workers",
+      count: Number(summary.activeWorkers ?? 0),
+      tone: Number(summary.activeWorkers ?? 0) > 0 ? "active" : "neutral",
+    },
+    {
+      id: "stale",
+      label: "Stale",
+      count: Number(summary.stale ?? 0),
+      tone: Number(summary.stale ?? 0) > 0 ? "warn" : "neutral",
+    },
+    {
+      id: "blocked",
+      label: "Blocked",
+      count: Number(summary.blockedOnOwner ?? 0),
+      tone: Number(summary.blockedOnOwner ?? 0) > 0 ? "alert" : "neutral",
+    },
+    {
+      id: "ready",
+      label: "Ready",
+      count: Number(summary.readyTodo ?? 0),
+      tone: "neutral",
+    },
+  ];
+  return {
+    status: state?.connectionState ?? "unconfigured",
+    scopeLabel,
+    badges,
+  };
+}
+
+/**
+ * Render declarative OpenUI badges for the collapsed sticky strip.
+ */
+function renderOpenUiBadges(jsx, badges) {
+  if (!Array.isArray(badges) || badges.length === 0) return null;
+  return jsx("div", {
+    className: "t3-sticky-badges",
+    children: badges.map((badge) =>
+      jsx("span", {
+        className: "t3-sticky-badge",
+        "data-tone": badge.tone ?? "neutral",
+        title: `${badge.label}: ${badge.count}`,
+        children: [
+          jsx("span", { className: "t3-sticky-badge-label", children: badge.label }, "l"),
+          jsx("span", { className: "t3-sticky-badge-count", children: String(badge.count ?? 0) }, "c"),
+        ],
+      }, badge.id ?? badge.label)),
+  }, "badges");
+}
+
+/**
+ * Render a declarative OpenUI widget drawer (used by generic OpenUI widgets such as gh-watcher).
+ */
+function renderDeclarativeOpenUiDrawer({ jsx, widget }) {
+  const spec = typeof widget.openUi === "function" ? widget.openUi() : widget.openUi;
+  if (!spec || typeof spec !== "object") {
+    return jsx("div", { className: "t3-sticky-empty", children: "No widget data available." });
+  }
+  const sections = Array.isArray(spec.sections) ? spec.sections : [];
+  if (sections.length === 0) {
+    return jsx("div", {
+      className: "t3-sticky-empty",
+      children: spec.emptyText ?? "No active items.",
+    });
+  }
+  return jsx("div", {
+    className: "t3-sticky-sections",
+    children: sections.map((section, sectionIndex) =>
+      jsx("section", {
+        className: "t3-sticky-section",
+        children: [
+          section.title && jsx("h3", { className: "t3-sticky-section-title", children: section.title }, "h"),
+          jsx("div", {
+            className: "t3-sticky-list",
+            children: (Array.isArray(section.items) ? section.items : []).map((item, itemIndex) =>
+              jsx("div", {
+                className: "t3-sticky-row",
+                children: [
+                  jsx("div", {
+                    className: "t3-sticky-row-main",
+                    children: [
+                      item.ref && jsx("span", { className: "t3-sticky-ref", children: item.ref }, "ref"),
+                      jsx("span", { className: "t3-sticky-row-title", children: item.title ?? "" }, "title"),
+                      item.badge && jsx("span", {
+                        className: "t3-sticky-pill",
+                        "data-tone": item.badgeTone ?? "neutral",
+                        children: item.badge,
+                      }, "badge"),
+                    ],
+                  }, "main"),
+                  Array.isArray(item.actions) && item.actions.length > 0 && jsx("div", {
+                    className: "t3-sticky-row-actions",
+                    children: item.actions.map((act) =>
+                      jsx("button", {
+                        type: "button",
+                        className: "t3-sticky-btn",
+                        "data-variant": act.variant ?? "secondary",
+                        onClick: () => widget.onAction?.(act.action, act.payload ?? {}),
+                        children: act.label,
+                      }, act.id ?? act.label)),
+                  }, "actions"),
+                ],
+              }, item.id ?? `${sectionIndex}-${itemIndex}`)),
+          }, "list"),
+        ],
+      }, section.id ?? String(sectionIndex))),
+  });
+}
+
+function createMomentoWidget({ React, jsx, store }) {
+  const { useState } = React;
+
+  function MomentoStrip({ state }) {
+    const model = buildMomentoStripModel(state);
+    return jsx("div", {
+      className: "t3-sticky-strip-content",
+      children: [
+        jsx("span", {
+          className: "t3-sticky-dot",
+          "data-state": model.status,
+          title: `Momento stream: ${model.status}`,
+          "aria-label": `Momento connection ${model.status}`,
+        }, "dot"),
+        jsx("span", {
+          className: "t3-sticky-scope",
+          title: model.scopeLabel,
+          children: model.scopeLabel,
+        }, "scope"),
+        renderOpenUiBadges(jsx, model.badges),
+      ],
+    });
+  }
+
+  function MomentoDrawer({ state }) {
+    const [showSettings, setShowSettings] = useState(!state.configured);
+    const [baseUrlInput, setBaseUrlInput] = useState(state.baseUrl ?? "");
+    const [projectInput, setProjectInput] = useState(state.project ?? "");
+    const [tokenInput, setTokenInput] = useState("");
+    const [answers, setAnswers] = useState({});
+    const [activeTab, setActiveTab] = useState("workers");
+
+    const busy = Boolean(state.pendingAction);
+    const snapshot = state.snapshot;
+    const workers = snapshot?.workers ?? [];
+    const blockedIssues = snapshot?.blockedIssues ?? [];
+    const issues = snapshot?.issues ?? [];
+
+    function handleSaveConfig(event) {
+      event.preventDefault();
+      store.configure({
+        baseUrl: baseUrlInput,
+        project: projectInput || null,
+        token: tokenInput || undefined,
+      });
+      setTokenInput("");
+      setShowSettings(false);
+    }
+
+    function handleAnswerSubmit(event, issue) {
+      event.preventDefault();
+      const decision = (answers[issue.issueId] ?? "").trim();
+      if (!decision) return;
+      void store.mutate("answer", {
+        issueId: issue.issueId,
+        expectedRevision: issue.revision ?? undefined,
+        decision,
+      }).then((res) => {
+        if (res?.ok) {
+          setAnswers((prev) => ({ ...prev, [issue.issueId]: "" }));
+        }
+      });
+    }
+
+    const tabs = [
+      { id: "workers", label: `Workers (${workers.length})` },
+      { id: "blocked", label: `Blocked (${blockedIssues.length})` },
+      { id: "issues", label: `Issues (${issues.length})` },
+    ];
+
+    return jsx("div", {
+      className: "t3-momento-drawer-body",
+      children: [
+        jsx("div", {
+          className: "t3-sticky-toolbar",
+          children: [
+            jsx("div", {
+              className: "t3-sticky-tabs",
+              role: "tablist",
+              "aria-label": "Momento views",
+              children: tabs.map((tab) =>
+                jsx("button", {
+                  type: "button",
+                  role: "tab",
+                  "aria-selected": !showSettings && activeTab === tab.id,
+                  className: "t3-sticky-tab",
+                  "data-active": (!showSettings && activeTab === tab.id) || undefined,
+                  onClick: () => {
+                    setShowSettings(false);
+                    setActiveTab(tab.id);
+                  },
+                  children: tab.label,
+                }, tab.id)),
+            }, "tabs"),
+            jsx("div", {
+              className: "t3-sticky-toolbar-actions",
+              children: [
+                state.project && jsx("button", {
+                  type: "button",
+                  className: "t3-sticky-btn",
+                  onClick: () => store.setProject(null),
+                  children: "Inbox",
+                }, "inbox"),
+                jsx("button", {
+                  type: "button",
+                  className: "t3-sticky-btn",
+                  "data-active": showSettings || undefined,
+                  onClick: () => setShowSettings((open) => !open),
+                  children: showSettings ? "Close setup" : "Configure",
+                }, "config"),
+              ],
+            }, "toolbar-actions"),
+          ],
+        }, "toolbar"),
+
+        state.lastError && jsx("div", {
+          className: "t3-sticky-banner",
+          "data-tone": "error",
+          role: "alert",
+          children: state.lastError,
+        }, "error"),
+
+        !state.lastError && state.lastActionMessage && jsx("div", {
+          className: "t3-sticky-banner",
+          "data-tone": "ok",
+          role: "status",
+          children: state.lastActionMessage,
+        }, "status"),
+
+        showSettings && jsx("form", {
+          className: "t3-sticky-settings",
+          onSubmit: handleSaveConfig,
+          children: [
+            jsx("label", {
+              className: "t3-sticky-field",
+              children: [
+                jsx("span", { className: "t3-sticky-field-label", children: "Momento URL" }, "l"),
+                jsx("input", {
+                  type: "url",
+                  className: "t3-sticky-input",
+                  placeholder: "https://momento.example.com",
+                  value: baseUrlInput,
+                  onChange: (event) => setBaseUrlInput(event.target.value),
+                  required: true,
+                }, "i"),
+              ],
+            }, "url"),
+            jsx("label", {
+              className: "t3-sticky-field",
+              children: [
+                jsx("span", { className: "t3-sticky-field-label", children: "Project (optional, empty for Inbox)" }, "l"),
+                jsx("input", {
+                  type: "text",
+                  className: "t3-sticky-input",
+                  placeholder: "example-org/example-repo",
+                  value: projectInput,
+                  onChange: (event) => setProjectInput(event.target.value),
+                }, "i"),
+              ],
+            }, "project"),
+            jsx("label", {
+              className: "t3-sticky-field",
+              children: [
+                jsx("span", { className: "t3-sticky-field-label", children: "Widget token (stored in session only)" }, "l"),
+                jsx("input", {
+                  type: "password",
+                  className: "t3-sticky-input",
+                  autoComplete: "off",
+                  placeholder: state.configured ? "Leave blank to keep active token" : "motw_...",
+                  value: tokenInput,
+                  onChange: (event) => setTokenInput(event.target.value),
+                  required: !state.configured,
+                }, "i"),
+              ],
+            }, "token"),
+            jsx("div", {
+              className: "t3-sticky-settings-actions",
+              children: [
+                jsx("button", {
+                  type: "submit",
+                  className: "t3-sticky-btn",
+                  "data-variant": "primary",
+                  children: "Connect SSE",
+                }, "save"),
+                state.configured && jsx("button", {
+                  type: "button",
+                  className: "t3-sticky-btn",
+                  "data-variant": "danger",
+                  onClick: () => {
+                    store.disconnect();
+                    setTokenInput("");
+                  },
+                  children: "Disconnect",
+                }, "disconnect"),
+              ],
+            }, "actions"),
+          ],
+        }, "settings"),
+
+        !showSettings && activeTab === "workers" && jsx("div", {
+          className: "t3-sticky-list",
+          children: workers.length === 0
+            ? jsx("div", { className: "t3-sticky-empty", children: "No active workers." })
+            : workers.map((worker, index) => {
+                const staleLabel = formatStaleLabel(worker.staleness);
+                const workerName = worker.runtimeLabel || worker.model || worker.principal || "worker";
+                return jsx("div", {
+                  className: "t3-sticky-row",
+                  children: [
+                    jsx("div", {
+                      className: "t3-sticky-row-main",
+                      children: [
+                        jsx("span", { className: "t3-sticky-ref", children: workerName }, "name"),
+                        worker.issueRef && jsx("span", { className: "t3-sticky-pill", children: worker.issueRef }, "ref"),
+                        worker.issueTitle && jsx("span", {
+                          className: "t3-sticky-row-title",
+                          title: worker.issueTitle,
+                          children: worker.issueTitle,
+                        }, "title"),
+                        staleLabel && jsx("span", {
+                          className: "t3-sticky-pill",
+                          "data-tone": "warn",
+                          children: staleLabel,
+                        }, "stale"),
+                      ],
+                    }, "main"),
+                    jsx("div", {
+                      className: "t3-sticky-row-actions",
+                      children: [
+                        worker.issueId && jsx("button", {
+                          type: "button",
+                          className: "t3-sticky-btn",
+                          disabled: busy,
+                          onClick: () => void store.mutate("nudge", { issueId: worker.issueId }),
+                          children: "Nudge",
+                        }, "nudge"),
+                        worker.leaseId && jsx("button", {
+                          type: "button",
+                          className: "t3-sticky-btn",
+                          "data-variant": "danger",
+                          disabled: busy,
+                          onClick: () => void store.mutate("release", {
+                            leaseId: worker.leaseId,
+                            fence: worker.leaseFence ?? undefined,
+                            issueId: worker.issueId ?? undefined,
+                          }),
+                          children: "Release",
+                        }, "release"),
+                      ],
+                    }, "actions"),
+                  ],
+                }, worker.agentSessionId ?? `${worker.principal}-${index}`);
+              }),
+        }, "workers-list"),
+
+        !showSettings && activeTab === "blocked" && jsx("div", {
+          className: "t3-sticky-list",
+          children: blockedIssues.length === 0
+            ? jsx("div", { className: "t3-sticky-empty", children: "No items blocked on owner." })
+            : blockedIssues.map((issue) =>
+                jsx("form", {
+                  className: "t3-sticky-row t3-sticky-row-stack",
+                  onSubmit: (event) => handleAnswerSubmit(event, issue),
+                  children: [
+                    jsx("div", {
+                      className: "t3-sticky-row-main",
+                      children: [
+                        jsx("span", { className: "t3-sticky-ref", children: issue.ref }, "ref"),
+                        jsx("span", {
+                          className: "t3-sticky-row-title",
+                          title: issue.title,
+                          children: issue.title,
+                        }, "title"),
+                      ],
+                    }, "main"),
+                    jsx("div", {
+                      className: "t3-sticky-inline-form",
+                      children: [
+                        jsx("input", {
+                          type: "text",
+                          className: "t3-sticky-input",
+                          placeholder: "Type decision or answer...",
+                          "aria-label": `Answer for ${issue.ref}`,
+                          value: answers[issue.issueId] ?? "",
+                          onChange: (event) =>
+                            setAnswers((prev) => ({ ...prev, [issue.issueId]: event.target.value })),
+                        }, "input"),
+                        jsx("button", {
+                          type: "submit",
+                          className: "t3-sticky-btn",
+                          "data-variant": "primary",
+                          disabled: busy || !(answers[issue.issueId] ?? "").trim(),
+                          children: "Answer",
+                        }, "submit"),
+                      ],
+                    }, "form"),
+                  ],
+                }, issue.issueId)),
+        }, "blocked-list"),
+
+        !showSettings && activeTab === "issues" && jsx("div", {
+          className: "t3-sticky-list",
+          children: issues.length === 0
+            ? jsx("div", { className: "t3-sticky-empty", children: "No active issues in current scope." })
+            : issues.map((issue) => {
+                const staleLabel = formatStaleLabel(issue.staleness);
+                const canUnpark = issue.status === "parked" || issue.status === "deferred" || issue.status === "blocked";
+                return jsx("div", {
+                  className: "t3-sticky-row",
+                  children: [
+                    jsx("div", {
+                      className: "t3-sticky-row-main",
+                      children: [
+                        jsx("span", { className: "t3-sticky-ref", children: issue.ref }, "ref"),
+                        jsx("span", {
+                          className: "t3-sticky-row-title",
+                          title: issue.title,
+                          children: issue.title,
+                        }, "title"),
+                        jsx("span", {
+                          className: "t3-sticky-pill",
+                          children: issue.status.replaceAll("_", " "),
+                        }, "status"),
+                        staleLabel && jsx("span", {
+                          className: "t3-sticky-pill",
+                          "data-tone": "warn",
+                          children: staleLabel,
+                        }, "stale"),
+                      ],
+                    }, "main"),
+                    jsx("div", {
+                      className: "t3-sticky-row-actions",
+                      children: [
+                        canUnpark && jsx("button", {
+                          type: "button",
+                          className: "t3-sticky-btn",
+                          disabled: busy,
+                          onClick: () => void store.mutate("unpark", {
+                            issueId: issue.issueId,
+                            expectedRevision: issue.revision ?? undefined,
+                          }),
+                          children: "Unpark",
+                        }, "unpark"),
+                        !issue.lease && jsx("button", {
+                          type: "button",
+                          className: "t3-sticky-btn",
+                          disabled: busy,
+                          onClick: () => void store.mutate("claim", {
+                            issueId: issue.issueId,
+                            expectedRevision: issue.revision ?? undefined,
+                          }),
+                          children: "Claim",
+                        }, "claim"),
+                        issue.status !== "todo" && jsx("button", {
+                          type: "button",
+                          className: "t3-sticky-btn",
+                          disabled: busy,
+                          onClick: () => void store.mutate("transition", {
+                            issueId: issue.issueId,
+                            expectedRevision: issue.revision ?? undefined,
+                            to: "todo",
+                          }),
+                          children: "To Do",
+                        }, "todo"),
+                      ],
+                    }, "actions"),
+                  ],
+                }, issue.issueId);
+              }),
+        }, "issues-list"),
+      ],
+    });
+  }
+
+  return {
+    id: "momento",
+    title: "Momento",
+    order: 10,
+    kind: "custom",
+    renderStrip: ({ state }) => jsx(MomentoStrip, { state }),
+    renderDrawer: ({ state }) => jsx(MomentoDrawer, { state }),
+  };
+}
+
+/**
+ * Create the general OpenUI-driven sticky bottom dock mounted below `.t3-split-root`.
+ * Hosts Momento Live by default and accepts any registered OpenUI widgets.
+ */
+export function createMomentoBar({
+  React,
+  jsx,
+  store = getMomentoStore(),
+  registry = defaultStickyWidgetRegistry,
+}) {
+  const { useEffect, useState, useSyncExternalStore } = React;
+  const momentoWidget = createMomentoWidget({ React, jsx, store });
+  if (!registry.get("momento")) {
+    registry.register(momentoWidget);
+  }
+
+  return function StickyOpenUiDock() {
+    const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+    const widgets = useSyncExternalStore(registry.subscribe, registry.list, registry.list);
+    const [activeWidgetId, setActiveWidgetId] = useState("momento");
+
+    useEffect(() => {
+      store.start();
+      return () => store.stop();
+    }, []);
+
+    // Expose runtime registration hook for future OpenUI widgets (such as gh-watcher).
+    useEffect(() => {
+      globalThis.__t3StickyWidgets = registry;
+      const onRegister = (event) => {
+        if (event?.detail && typeof event.detail === "object") {
+          try {
+            registry.register(event.detail);
+          } catch {
+            // Ignore malformed external widget descriptors.
+          }
+        }
+      };
+      const onUnregister = (event) => {
+        const id = typeof event?.detail === "string" ? event.detail : event?.detail?.id;
+        if (id) registry.unregister(id);
+      };
+      globalThis.window?.addEventListener?.(STICKY_WIDGET_REGISTER_EVENT, onRegister);
+      globalThis.window?.addEventListener?.(STICKY_WIDGET_UNREGISTER_EVENT, onUnregister);
+      return () => {
+        globalThis.window?.removeEventListener?.(STICKY_WIDGET_REGISTER_EVENT, onRegister);
+        globalThis.window?.removeEventListener?.(STICKY_WIDGET_UNREGISTER_EVENT, onUnregister);
+      };
+    }, []);
+
+    const activeWidget = widgets.find((w) => w.id === activeWidgetId) ?? widgets[0] ?? null;
+    if (!activeWidget) return null;
+
+    const expanded = Boolean(state.expanded);
+    const toggleExpanded = () => store.setExpanded(!expanded);
+
+    function renderStripContent(widget) {
+      if (widget.renderStrip) return widget.renderStrip({ state, expanded, onToggle: toggleExpanded });
+      const spec = typeof widget.openUi === "function" ? widget.openUi() : widget.openUi;
+      return jsx("div", {
+        className: "t3-sticky-strip-content",
+        children: [
+          spec?.status && jsx("span", {
+            className: "t3-sticky-dot",
+            "data-state": spec.status,
+          }, "dot"),
+          jsx("span", { className: "t3-sticky-scope", children: spec?.label ?? widget.title }, "scope"),
+          renderOpenUiBadges(jsx, spec?.badges),
+        ],
+      });
+    }
+
+    function renderDrawerContent(widget) {
+      if (widget.renderDrawer) return widget.renderDrawer({ state });
+      if (widget.kind === "openui-frame" && widget.html) {
+        return jsx("iframe", {
+          className: "t3-sticky-openui-frame",
+          title: widget.title,
+          sandbox: "allow-scripts",
+          srcDoc: widget.html,
+        });
+      }
+      return renderDeclarativeOpenUiDrawer({ jsx, widget });
+    }
+
+    return jsx("aside", {
+      className: "t3-momento-bar",
+      "aria-label": "Live status dock",
+      "data-momento-expanded": expanded || undefined,
+      "data-active-widget": activeWidget.id,
+      children: [
+        expanded && jsx("div", {
+          className: "t3-sticky-drawer",
+          role: "region",
+          "aria-label": `${activeWidget.title} live drawer`,
+          children: renderDrawerContent(activeWidget),
+        }, "drawer"),
+        jsx("div", {
+          className: "t3-sticky-strip",
+          children: [
+            widgets.length > 1 && jsx("div", {
+              className: "t3-sticky-widget-switcher",
+              role: "tablist",
+              "aria-label": "Sticky widgets",
+              children: widgets.map((widget) =>
+                jsx("button", {
+                  type: "button",
+                  role: "tab",
+                  "aria-selected": widget.id === activeWidget.id,
+                  className: "t3-sticky-widget-pill",
+                  "data-active": widget.id === activeWidget.id || undefined,
+                  onClick: () => setActiveWidgetId(widget.id),
+                  children: widget.title,
+                }, widget.id)),
+            }, "switcher"),
+            jsx("div", {
+              className: "t3-sticky-strip-main",
+              children: renderStripContent(activeWidget),
+            }, "strip-main"),
+            jsx("button", {
+              type: "button",
+              className: "t3-sticky-toggle",
+              "aria-expanded": expanded,
+              "aria-label": expanded ? `Collapse ${activeWidget.title} drawer` : `Expand ${activeWidget.title} drawer`,
+              onClick: toggleExpanded,
+              children: expanded ? "Hide" : "Live",
+            }, "toggle"),
+          ],
+        }, "strip"),
+      ],
+    });
+  };
+}

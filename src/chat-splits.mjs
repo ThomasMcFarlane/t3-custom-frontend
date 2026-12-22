@@ -1,3 +1,7 @@
+import { createMomentoBar } from "./momento-bar.mjs";
+import { installMomentoBridge } from "./momento-bridge.mjs";
+import { getMomentoStore } from "./momento-live.mjs";
+
 const storageKey = "t3code:hosted-chat-splits:v1";
 const maxSavedTreeDepth = 256;
 const edges = ["left", "right", "top", "bottom"];
@@ -350,6 +354,8 @@ export function createSplitWorkspace({
   React, jsx, SidebarInset, ThreadRouteView, useNavigate, ComposerContext,
 }) {
   const { use, useEffect, useLayoutEffect, useRef, useState } = React;
+  const momentoStore = getMomentoStore();
+  const MomentoBar = createMomentoBar({ React, jsx, store: momentoStore });
 
   function Chat({ chatKey, active, hidden, modalOpen, box, onActivate }) {
     const sharedHandle = use(ComposerContext);
@@ -615,6 +621,8 @@ export function createSplitWorkspace({
       window.dispatchEvent(new Event("t3-open-chats"));
     }, [openKeys]);
 
+    useEffect(() => installMomentoBridge(momentoStore), []);
+
     if (!layout.tree) return fallback;
 
     // Keep chats as flat, keyed siblings so moving a pane preserves its mounted view.
@@ -636,42 +644,45 @@ export function createSplitWorkspace({
         "data-t3-split-active": activeKey ?? undefined,
         hidden: !show,
         inert: modalOpen || !show,
-        children: jsx("div", {
-          className: "t3-split-root",
-          ref: root,
-          children: [
-            ...leaves.flatMap(({ node, box }) => {
-              const focused = node.tabs.includes(layout.active);
-              const visible = show && (!anyMaximised || focused);
-              const rect = anyMaximised && focused ? full : box;
-              const selected = node.selected;
-              return [
-                ...node.tabs.map((key) => jsx(Chat, {
-                  chatKey: key, active: key === activeKey,
-                  hidden: !visible || key !== selected, modalOpen, box: rect,
-                  onActivate: () => activate(key),
-                }, "chat:" + key)),
-                visible && jsx("div", {
-                  className: "t3-split-chrome",
-                  "data-t3-split-pane": selected,
-                  "data-t3-split-focused": focused || undefined,
-                  "data-drop-zone": drop?.key === selected ? drop.zone : undefined,
-                  style: position(rect),
-                }, "chrome:" + node.tabs[0]),
-              ];
-            }),
-            !anyMaximised && dividers.map((segment) => jsx(Divider, {
-              segment,
-              linked: highlighted.has(segment.id),
-              onHover: setHovered,
-              onStart: (event, grabbed) => startResize(event, grabbed, dividers),
-              onChange: (ratio) => setLayout((current) => ({
-                ...current,
-                tree: resizeSplit(current.tree, segment.path, ratio),
-              })),
-            }, "divider:" + segment.id)),
-          ],
-        }),
+        children: [
+          jsx("div", {
+            className: "t3-split-root",
+            ref: root,
+            children: [
+              ...leaves.flatMap(({ node, box }) => {
+                const focused = node.tabs.includes(layout.active);
+                const visible = show && (!anyMaximised || focused);
+                const rect = anyMaximised && focused ? full : box;
+                const selected = node.selected;
+                return [
+                  ...node.tabs.map((key) => jsx(Chat, {
+                    chatKey: key, active: key === activeKey,
+                    hidden: !visible || key !== selected, modalOpen, box: rect,
+                    onActivate: () => activate(key),
+                  }, "chat:" + key)),
+                  visible && jsx("div", {
+                    className: "t3-split-chrome",
+                    "data-t3-split-pane": selected,
+                    "data-t3-split-focused": focused || undefined,
+                    "data-drop-zone": drop?.key === selected ? drop.zone : undefined,
+                    style: position(rect),
+                  }, "chrome:" + node.tabs[0]),
+                ];
+              }),
+              !anyMaximised && dividers.map((segment) => jsx(Divider, {
+                segment,
+                linked: highlighted.has(segment.id),
+                onHover: setHovered,
+                onStart: (event, grabbed) => startResize(event, grabbed, dividers),
+                onChange: (ratio) => setLayout((current) => ({
+                  ...current,
+                  tree: resizeSplit(current.tree, segment.path, ratio),
+                })),
+              }, "divider:" + segment.id)),
+            ],
+          }, "split-root"),
+          jsx(MomentoBar, {}, "momento-bar"),
+        ],
       }, "split-workspace"),
       !show && fallback,
     ];

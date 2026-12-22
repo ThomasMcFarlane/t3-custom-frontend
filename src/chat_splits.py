@@ -153,11 +153,20 @@ def apply_splits(dist: Path, write_changed) -> None:
     ):
         path, = assets.glob(pattern)
         write_changed(path, patch(path.read_text()).rstrip())
-    for name in ("chat-splits.mjs", "chat-splits.css"):
+    for name in (
+        "chat-splits.mjs",
+        "chat-splits.css",
+        "momento-live.mjs",
+        "momento-bar.mjs",
+        "momento-bar.css",
+        "momento-bridge.mjs",
+    ):
         shutil.copyfile(Path(__file__).with_name(name), assets / name)
     index = dist / "index.html"
     index.write_text(replace_once(
         index.read_text(),
         "  </head>",
-        '    <link rel="stylesheet" href="/assets/chat-splits.css">\n  </head>',
+        '    <link rel="stylesheet" href="/assets/chat-splits.css">\n'
+        '    <link rel="stylesheet" href="/assets/momento-bar.css">\n'
+        '  </head>',
     ))

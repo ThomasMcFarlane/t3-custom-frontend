@@ -1,0 +1,1082 @@
+export const CONFIG_STORAGE_KEY = "t3code:momento-live:config:v1";
+export const TOKEN_STORAGE_KEY = "t3code:momento-live:token:v1";
+export const PROJECT_KEY_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export const ISSUE_ID_PATTERN = /^mo-[0-9a-z]+$/;
+export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const ALLOWED_MUTATIONS = Object.freeze([
+  "transition",
+  "claim",
+  "answer",
+  "unpark",
+  "nudge",
+  "release",
+]);
+
+const DEFAULT_BACKOFF_BASE_MS = 1000;
+const DEFAULT_BACKOFF_MAX_MS = 30000;
+const DEFAULT_REFRESH_DEBOUNCE_MS = 150;
+
+export function parseProjectKey(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!PROJECT_KEY_PATTERN.test(trimmed)) return null;
+  const slash = trimmed.indexOf("/");
+  return {
+    owner: trimmed.slice(0, slash),
+    repo: trimmed.slice(slash + 1),
+    key: trimmed,
+  };
+}
+
+export function normaliseBaseUrl(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+export function backoffDelayMs(
+  attempt,
+  baseMs = DEFAULT_BACKOFF_BASE_MS,
+  maxMs = DEFAULT_BACKOFF_MAX_MS,
+) {
+  const safeAttempt = Math.max(0, Math.floor(Number(attempt) || 0));
+  const delay = baseMs * (2 ** Math.min(safeAttempt, 16));
+  return Math.min(maxMs, delay);
+}
+
+/**
+ * Create an incremental Server-Sent Events parser.
+ * Ignores comment lines (keep-alive pings) and emits completed frames.
+ */
+export function createSseParser(onFrame) {
+  let buffer = "";
+  let eventType = "message";
+  let eventId = null;
+  let retryMs = null;
+  let dataLines = [];
+
+  function flush() {
+    if (dataLines.length === 0 && eventId === null && retryMs === null) {
+      eventType = "message";
+      return;
+    }
+    const rawData = dataLines.join("\n");
+    let parsedData = rawData;
+    if (rawData) {
+      try {
+        parsedData = JSON.parse(rawData);
+      } catch {
+        parsedData = rawData;
+      }
+    }
+    const frame = {
+      id: eventId,
+      event: eventType || "message",
+      data: parsedData,
+      rawData,
+      retry: retryMs,
+    };
+    eventType = "message";
+    eventId = null;
+    retryMs = null;
+    dataLines = [];
+    onFrame(frame);
+  }
+
+  function processLine(line) {
+    if (line === "") {
+      flush();
+      return;
+    }
+    if (line.startsWith(":")) {
+      return;
+    }
+    const colon = line.indexOf(":");
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? "" : line.slice(colon + 1);
+    if (value.startsWith(" ")) value = value.slice(1);
+
+    if (field === "data") {
+      dataLines.push(value);
+    } else if (field === "event") {
+      eventType = value || "message";
+    } else if (field === "id") {
+      if (!value.includes("\0")) eventId = value;
+    } else if (field === "retry") {
+      if (/^\d+$/.test(value)) retryMs = Number.parseInt(value, 10);
+    }
+  }
+
+  return {
+    feed(chunk) {
+      if (typeof chunk !== "string" || !chunk) return;
+      buffer += chunk;
+      let start = 0;
+      for (let i = 0; i < buffer.length; i++) {
+        const ch = buffer.charCodeAt(i);
+        if (ch === 10 || ch === 13) {
+          processLine(buffer.slice(start, i));
+          if (ch === 13 && buffer.charCodeAt(i + 1) === 10) i++;
+          start = i + 1;
+        }
+      }
+      buffer = buffer.slice(start);
+    },
+    end() {
+      if (buffer.length > 0) {
+        processLine(buffer);
+        buffer = "";
+      }
+      flush();
+    },
+  };
+}
+
+export function parseSseText(text) {
+  const frames = [];
+  const parser = createSseParser((frame) => frames.push(frame));
+  parser.feed(text);
+  parser.end();
+  return frames;
+}
+
+function safeStorage(kind) {
+  try {
+    const store = globalThis[kind];
+    return store && typeof store.getItem === "function" ? store : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readMomentoConfig(
+  localStore = safeStorage("localStorage"),
+  sessionStore = safeStorage("sessionStorage"),
+) {
+  const hostDefaults = globalThis.__t3MomentoConfig ?? null;
+  let baseUrl = normaliseBaseUrl(hostDefaults?.baseUrl ?? "");
+  let project = parseProjectKey(hostDefaults?.project ?? "")?.key ?? null;
+  let expanded = false;
+  let token = typeof hostDefaults?.token === "string" ? hostDefaults.token.trim() : "";
+
+  try {
+    const raw = localStore?.getItem(CONFIG_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        const savedUrl = normaliseBaseUrl(parsed.baseUrl ?? "");
+        if (savedUrl) baseUrl = savedUrl;
+        if (parsed.project === null) {
+          project = null;
+        } else {
+          const savedProject = parseProjectKey(parsed.project ?? "");
+          if (savedProject) project = savedProject.key;
+        }
+        if (typeof parsed.expanded === "boolean") expanded = parsed.expanded;
+      }
+    }
+  } catch {
+    // Ignore malformed saved configuration.
+  }
+
+  try {
+    const savedToken = sessionStore?.getItem(TOKEN_STORAGE_KEY);
+    if (typeof savedToken === "string" && savedToken.trim()) {
+      token = savedToken.trim();
+    }
+  } catch {
+    // Ignore inaccessible session storage.
+  }
+
+  return { baseUrl, project, token, expanded };
+}
+
+export function writeMomentoConfig(
+  { baseUrl, project, token, expanded },
+  localStore = safeStorage("localStorage"),
+  sessionStore = safeStorage("sessionStorage"),
+) {
+  const cleanUrl = normaliseBaseUrl(baseUrl ?? "");
+  const cleanProject = project ? parseProjectKey(project)?.key ?? null : null;
+  try {
+    localStore?.setItem(
+      CONFIG_STORAGE_KEY,
+      JSON.stringify({
+        baseUrl: cleanUrl,
+        project: cleanProject,
+        expanded: Boolean(expanded),
+      }),
+    );
+  } catch {
+    // Storage restrictions affect persistence only.
+  }
+  if (typeof token === "string") {
+    try {
+      const trimmed = token.trim();
+      if (trimmed) sessionStore?.setItem(TOKEN_STORAGE_KEY, trimmed);
+      else sessionStore?.removeItem(TOKEN_STORAGE_KEY);
+    } catch {
+      // Session storage may be unavailable.
+    }
+  }
+}
+
+export function clearMomentoConfig(
+  localStore = safeStorage("localStorage"),
+  sessionStore = safeStorage("sessionStorage"),
+) {
+  try {
+    localStore?.removeItem(CONFIG_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+  try {
+    sessionStore?.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function formatIssueRef(value, fallbackId) {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (value && typeof value === "object") {
+    if (typeof value.ref === "string") return value.ref;
+    if (typeof value.id === "string") return value.id;
+  }
+  return fallbackId ?? "";
+}
+
+export function normaliseSnapshot(raw, project = null) {
+  if (!raw || typeof raw !== "object") {
+    return {
+      mode: project ? "project" : "inbox",
+      project: project ?? null,
+      generatedAt: null,
+      summary: {
+        activeWorkers: 0,
+        inProgress: 0,
+        inReview: 0,
+        blocked: 0,
+        blockedOnOwner: 0,
+        deferred: 0,
+        readyTodo: 0,
+        stale: 0,
+      },
+      workers: [],
+      issues: [],
+      blockedIssues: [],
+      projects: [],
+    };
+  }
+
+  // Project mode: GET /api/v1/projects/{owner}/{repo}/orchestrator-status
+  if (raw.summary && Array.isArray(raw.workers) && Array.isArray(raw.issues)) {
+    const issues = raw.issues.map((item) => ({
+      issueId: item.issue_id ?? item.id ?? "",
+      ref: formatIssueRef(item.ref, item.issue_id ?? item.id),
+      title: String(item.title ?? ""),
+      status: String(item.status ?? ""),
+      priority: String(item.priority ?? ""),
+      assignee: item.assignee ?? null,
+      owner: item.owner ?? null,
+      progress: typeof item.progress === "number" ? item.progress : null,
+      updatedAt: item.updated_at ?? null,
+      revision: typeof item.revision === "number" ? item.revision : null,
+      lease: item.lease
+        ? {
+            leaseId: item.lease.lease_id ?? item.lease.id ?? "",
+            principal: item.lease.principal ?? "",
+            fence: typeof item.lease.fence === "number" ? item.lease.fence : null,
+            heartbeatAt: item.lease.heartbeat_at ?? null,
+            expiresAt: item.lease.expires_at ?? null,
+            t3ThreadLink: item.lease.t3_thread_link ?? null,
+          }
+        : null,
+      staleness: {
+        isStale: Boolean(item.staleness?.is_stale),
+        reason: item.staleness?.stale_reason ?? null,
+        seconds: typeof item.staleness?.stale_seconds === "number" ? item.staleness.stale_seconds : null,
+      },
+    }));
+
+    const workers = raw.workers.map((worker) => {
+      const linkedIssue = worker.issue_id
+        ? issues.find((issue) => issue.issueId === worker.issue_id)
+        : null;
+      return {
+        principal: String(worker.principal ?? ""),
+        agentSessionId: worker.agent_session_id ?? null,
+        provider: worker.provider ?? null,
+        model: worker.model ?? null,
+        runtimeLabel: worker.runtime_label ?? null,
+        t3ThreadLink: worker.t3_thread_link ?? null,
+        lastHeartbeatAt: worker.last_heartbeat_at ?? null,
+        expiresAt: worker.expires_at ?? null,
+        issueId: worker.issue_id ?? null,
+        issueRef: formatIssueRef(worker.issue_ref, worker.issue_id),
+        issueTitle: worker.issue_title ?? null,
+        issueStatus: worker.issue_status ?? null,
+        progress: typeof worker.progress === "number" ? worker.progress : null,
+        leaseId: linkedIssue?.lease?.leaseId ?? null,
+        leaseFence: linkedIssue?.lease?.fence ?? null,
+        staleness: {
+          isStale: Boolean(worker.staleness?.is_stale),
+          reason: worker.staleness?.stale_reason ?? null,
+          seconds: typeof worker.staleness?.stale_seconds === "number" ? worker.staleness.stale_seconds : null,
+        },
+      };
+    });
+
+    const blockedIssues = issues.filter((issue) => issue.status === "blocked_on_owner");
+    return {
+      mode: "project",
+      project: raw.project ?? project ?? null,
+      generatedAt: raw.generated_at ?? null,
+      summary: {
+        activeWorkers: Number(raw.summary.active_worker_count ?? workers.length),
+        inProgress: Number(raw.summary.in_progress_count ?? 0),
+        inReview: Number(raw.summary.in_review_count ?? 0),
+        blocked: Number(raw.summary.blocked_count ?? 0),
+        blockedOnOwner: Number(raw.summary.blocked_on_owner_count ?? blockedIssues.length),
+        deferred: Number(raw.summary.deferred_count ?? 0),
+        readyTodo: Number(raw.summary.ready_todo_count ?? 0),
+        stale: Number(raw.summary.stale_count ?? 0),
+      },
+      workers,
+      issues,
+      blockedIssues,
+      projects: [],
+    };
+  }
+
+  // Global Inbox mode: GET /api/v1/work/dashboard
+  const projects = Array.isArray(raw.projects) ? raw.projects : [];
+  const totals = raw.totals ?? raw.ongoing ?? {};
+  const rawIssues = [
+    ...(Array.isArray(raw.blocked_on_owner) ? raw.blocked_on_owner : []),
+    ...(Array.isArray(raw.in_progress) ? raw.in_progress : []),
+    ...(Array.isArray(raw.in_review) ? raw.in_review : []),
+    ...(Array.isArray(raw.blocked) ? raw.blocked : []),
+    ...(Array.isArray(raw.stale) ? raw.stale : []),
+    ...(Array.isArray(raw.issues) ? raw.issues : []),
+  ];
+  const seenIds = new Set();
+  const issues = [];
+  for (const item of rawIssues) {
+    const id = item?.id ?? item?.issue_id ?? "";
+    if (!id || seenIds.has(id)) continue;
+    seenIds.add(id);
+    issues.push({
+      issueId: id,
+      project: item.project ?? null,
+      ref: formatIssueRef(item.ref, id),
+      title: String(item.title ?? ""),
+      status: String(item.status ?? ""),
+      priority: String(item.priority ?? ""),
+      assignee: item.assignee ?? null,
+      owner: item.owner ?? null,
+      progress: typeof item.progress === "number" ? item.progress : null,
+      updatedAt: item.last_activity_at ?? item.updated_at ?? null,
+      revision: typeof item.revision === "number" ? item.revision : null,
+      lease: null,
+      staleness: {
+        isStale: Boolean(item.staleness?.is_stale),
+        reason: item.staleness?.stale_reason ?? null,
+        seconds: typeof item.staleness?.stale_seconds === "number" ? item.staleness.stale_seconds : null,
+      },
+    });
+  }
+  const blockedIssues = issues.filter((issue) => issue.status === "blocked_on_owner");
+  return {
+    mode: "inbox",
+    project: null,
+    generatedAt: raw.generated_at ?? null,
+    summary: {
+      activeWorkers: Number(totals.in_progress ?? 0),
+      inProgress: Number(totals.in_progress ?? 0),
+      inReview: Number(totals.in_review ?? 0),
+      blocked: Number(totals.blocked ?? 0),
+      blockedOnOwner: Number(totals.blocked_on_owner ?? blockedIssues.length),
+      deferred: Number(totals.deferred ?? 0),
+      readyTodo: Number(raw.ready_count ?? 0),
+      stale: Array.isArray(raw.stale) ? raw.stale.length : 0,
+    },
+    workers: [],
+    issues,
+    blockedIssues,
+    projects: projects.map((entry) => ({
+      key: String(entry.key ?? ""),
+      percent: typeof entry.percent === "number" ? entry.percent : null,
+      statuses: entry.statuses ?? {},
+    })),
+  };
+}
+
+function readOptionalInt(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) return Number.NaN;
+  return value;
+}
+
+export function validateMutation(action, payload) {
+  if (!ALLOWED_MUTATIONS.includes(action)) {
+    return { ok: false, error: `Unsupported action: ${String(action)}` };
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return { ok: false, error: "Mutation payload must be an object" };
+  }
+
+  const idempotencyKey = payload.idempotencyKey ?? payload.idempotency_key;
+  if (idempotencyKey !== undefined && (typeof idempotencyKey !== "string" || !idempotencyKey.trim())) {
+    return { ok: false, error: "idempotencyKey must be a non-empty string" };
+  }
+
+  const expectedRevision = readOptionalInt(payload.expectedRevision ?? payload.expected_revision);
+  if (Number.isNaN(expectedRevision)) {
+    return { ok: false, error: "expectedRevision must be a non-negative integer" };
+  }
+
+  if (action === "release") {
+    const leaseId = String(payload.leaseId ?? payload.lease_id ?? "").trim();
+    if (!UUID_PATTERN.test(leaseId)) {
+      return { ok: false, error: "release requires a valid leaseId UUID" };
+    }
+    const fence = readOptionalInt(payload.fence);
+    if (Number.isNaN(fence)) {
+      return { ok: false, error: "fence must be a non-negative integer" };
+    }
+    const issueId = payload.issueId ?? payload.issue_id;
+    if (issueId !== undefined && !ISSUE_ID_PATTERN.test(String(issueId))) {
+      return { ok: false, error: "issueId must match mo-<id>" };
+    }
+    const note = payload.note !== undefined ? String(payload.note) : undefined;
+    return {
+      ok: true,
+      value: {
+        action,
+        leaseId,
+        fence,
+        issueId: issueId ? String(issueId) : null,
+        note,
+        idempotencyKey: idempotencyKey?.trim() ?? null,
+      },
+    };
+  }
+
+  const issueId = String(payload.issueId ?? payload.issue_id ?? "").trim();
+  if (!ISSUE_ID_PATTERN.test(issueId)) {
+    return { ok: false, error: `${action} requires a valid issueId (mo-<id>)` };
+  }
+
+  if (action === "answer") {
+    const decision = typeof payload.decision === "string" ? payload.decision.trim() : "";
+    if (!decision) {
+      return { ok: false, error: "answer requires a non-empty decision" };
+    }
+    const evidence = typeof payload.evidence === "string" && payload.evidence.trim()
+      ? payload.evidence.trim()
+      : undefined;
+    return {
+      ok: true,
+      value: {
+        action,
+        issueId,
+        expectedRevision,
+        decision,
+        evidence,
+        idempotencyKey: idempotencyKey?.trim() ?? null,
+      },
+    };
+  }
+
+  if (action === "nudge") {
+    const body = typeof payload.body === "string" ? payload.body.trim() : "";
+    const message = body || "Status check requested from T3 live bar.";
+    return {
+      ok: true,
+      value: {
+        action,
+        issueId,
+        body: message,
+        idempotencyKey: idempotencyKey?.trim() ?? null,
+      },
+    };
+  }
+
+  if (action === "claim") {
+    const ttlMinutes = readOptionalInt(payload.ttlMinutes ?? payload.ttl_minutes);
+    if (Number.isNaN(ttlMinutes)) {
+      return { ok: false, error: "ttlMinutes must be a non-negative integer" };
+    }
+    return {
+      ok: true,
+      value: {
+        action,
+        issueId,
+        expectedRevision,
+        ttlMinutes,
+        sessionId: typeof payload.sessionId === "string" ? payload.sessionId : undefined,
+        t3ThreadLink: typeof payload.t3ThreadLink === "string" ? payload.t3ThreadLink : undefined,
+        eta: typeof payload.eta === "string" ? payload.eta : undefined,
+        idempotencyKey: idempotencyKey?.trim() ?? null,
+      },
+    };
+  }
+
+  if (action === "unpark") {
+    const to = typeof payload.to === "string" && payload.to.trim() ? payload.to.trim() : "todo";
+    return {
+      ok: true,
+      value: {
+        action,
+        issueId,
+        expectedRevision,
+        to,
+        idempotencyKey: idempotencyKey?.trim() ?? null,
+      },
+    };
+  }
+
+  // action === "transition"
+  const to = typeof payload.to === "string" ? payload.to.trim() : "";
+  if (!to) {
+    return { ok: false, error: "transition requires a target status in `to`" };
+  }
+  const extra = {};
+  for (const field of ["owner", "eta", "pr_url", "reason", "owner_question", "evidence", "resolution", "fence"]) {
+    if (payload[field] !== undefined) extra[field] = payload[field];
+  }
+  return {
+    ok: true,
+    value: {
+      action,
+      issueId,
+      expectedRevision,
+      to,
+      extra,
+      idempotencyKey: idempotencyKey?.trim() ?? null,
+    },
+  };
+}
+
+function makeIdempotencyKey() {
+  if (globalThis.crypto?.randomUUID) {
+    return `t3-bar-${globalThis.crypto.randomUUID()}`;
+  }
+  return `t3-bar-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
+async function readJsonResponse(response) {
+  const text = await response.text();
+  let parsed = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { message: text };
+    }
+  }
+  if (!response.ok) {
+    const detail = parsed?.error?.message ?? parsed?.message ?? `HTTP ${response.status}`;
+    const err = new Error(detail);
+    err.status = response.status;
+    err.body = parsed;
+    throw err;
+  }
+  return parsed;
+}
+
+export async function executeMomentoMutation({
+  baseUrl,
+  token,
+  action,
+  payload,
+  fetchImpl = globalThis.fetch,
+}) {
+  const cleanUrl = normaliseBaseUrl(baseUrl);
+  if (!cleanUrl) throw new Error("Momento base URL is not configured");
+  if (!token) throw new Error("Momento widget token is not configured");
+  if (typeof fetchImpl !== "function") throw new Error("Fetch API is unavailable");
+
+  const validation = validateMutation(action, payload);
+  if (!validation.ok) throw new Error(validation.error);
+  const input = validation.value;
+
+  const baseHeaders = {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/json",
+    "Momento-Schema-Version": "3",
+  };
+
+  async function fetchIssueDetails(issueId) {
+    const response = await fetchImpl(`${cleanUrl}/api/v1/issues/${encodeURIComponent(issueId)}`, {
+      method: "GET",
+      headers: baseHeaders,
+    });
+    return readJsonResponse(response);
+  }
+
+  let endpoint = "";
+  let body = {};
+
+  if (input.action === "transition" || input.action === "unpark") {
+    let expectedRevision = input.expectedRevision;
+    if (expectedRevision === null) {
+      const issue = await fetchIssueDetails(input.issueId);
+      expectedRevision = issue?.revision ?? 0;
+    }
+    endpoint = `/api/v1/issues/${encodeURIComponent(input.issueId)}/transition`;
+    body = {
+      expected_revision: expectedRevision,
+      to: input.to,
+      ...(input.extra ?? {}),
+    };
+  } else if (input.action === "claim") {
+    endpoint = `/api/v1/issues/${encodeURIComponent(input.issueId)}/claim`;
+    body = {};
+    if (input.expectedRevision !== null) body.expected_revision = input.expectedRevision;
+    if (input.ttlMinutes !== null) body.ttl_minutes = input.ttlMinutes;
+    if (input.sessionId) body.session_id = input.sessionId;
+    if (input.t3ThreadLink) body.t3_thread_link = input.t3ThreadLink;
+    if (input.eta) body.eta = input.eta;
+  } else if (input.action === "answer") {
+    let expectedRevision = input.expectedRevision;
+    if (expectedRevision === null) {
+      const issue = await fetchIssueDetails(input.issueId);
+      expectedRevision = issue?.revision ?? 0;
+    }
+    endpoint = `/api/v1/issues/${encodeURIComponent(input.issueId)}/answer`;
+    body = {
+      expected_revision: expectedRevision,
+      decision: input.decision,
+    };
+    if (input.evidence) body.evidence = input.evidence;
+  } else if (input.action === "nudge") {
+    endpoint = `/api/v1/issues/${encodeURIComponent(input.issueId)}/comments`;
+    body = {
+      body: `[nudge] ${input.body}`,
+      kind: "note",
+    };
+  } else if (input.action === "release") {
+    let fence = input.fence;
+    if (fence === null && input.issueId) {
+      const issue = await fetchIssueDetails(input.issueId);
+      fence = issue?.lease?.fence ?? issue?.active_lease?.fence ?? null;
+    }
+    if (fence === null) {
+      throw new Error("release requires a lease fence");
+    }
+    endpoint = `/api/v1/leases/${encodeURIComponent(input.leaseId)}/release`;
+    body = { fence };
+    if (input.note) body.note = input.note;
+  }
+
+  const response = await fetchImpl(`${cleanUrl}${endpoint}`, {
+    method: "POST",
+    headers: {
+      ...baseHeaders,
+      "Content-Type": "application/json",
+      "Idempotency-Key": input.idempotencyKey ?? makeIdempotencyKey(),
+    },
+    body: JSON.stringify(body),
+  });
+  return readJsonResponse(response);
+}
+
+export function createMomentoStore({
+  fetchImpl = globalThis.fetch,
+  documentImpl = globalThis.document ?? null,
+  localStorageImpl = safeStorage("localStorage"),
+  sessionStorageImpl = safeStorage("sessionStorage"),
+  scheduleTimeout = globalThis.setTimeout?.bind(globalThis),
+  clearScheduledTimeout = globalThis.clearTimeout?.bind(globalThis),
+  backoffBaseMs = DEFAULT_BACKOFF_BASE_MS,
+  backoffMaxMs = DEFAULT_BACKOFF_MAX_MS,
+  refreshDebounceMs = DEFAULT_REFRESH_DEBOUNCE_MS,
+} = {}) {
+  const initial = readMomentoConfig(localStorageImpl, sessionStorageImpl);
+  let token = initial.token;
+  let state = {
+    baseUrl: initial.baseUrl,
+    project: initial.project,
+    configured: Boolean(initial.baseUrl && token),
+    expanded: initial.expanded,
+    connectionState: initial.baseUrl && token ? "disconnected" : "unconfigured",
+    lastEventId: null,
+    lastEvent: null,
+    lastError: null,
+    snapshot: normaliseSnapshot(null, initial.project),
+    pendingAction: null,
+    lastActionMessage: null,
+  };
+
+  const listeners = new Set();
+  const eventListeners = new Set();
+  let streamAbort = null;
+  let reconnectTimer = null;
+  let refreshTimer = null;
+  let reconnectAttempt = 0;
+  let active = false;
+  let visibilityBound = false;
+
+  function emit() {
+    for (const listener of listeners) listener();
+  }
+
+  function update(patch) {
+    state = { ...state, ...patch };
+    emit();
+  }
+
+  function clearTimers() {
+    if (reconnectTimer !== null) {
+      clearScheduledTimeout?.(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (refreshTimer !== null) {
+      clearScheduledTimeout?.(refreshTimer);
+      refreshTimer = null;
+    }
+  }
+
+  function abortStream() {
+    if (streamAbort) {
+      streamAbort.abort();
+      streamAbort = null;
+    }
+  }
+
+  function buildSnapshotUrl() {
+    const parsed = parseProjectKey(state.project);
+    if (parsed) {
+      return `${state.baseUrl}/api/v1/projects/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/orchestrator-status`;
+    }
+    return `${state.baseUrl}/api/v1/work/dashboard`;
+  }
+
+  function buildStreamUrl() {
+    const parsed = parseProjectKey(state.project);
+    const params = new URLSearchParams();
+    if (parsed) params.set("project", parsed.key);
+    const query = params.toString();
+    return `${state.baseUrl}/api/v1/events/stream${query ? `?${query}` : ""}`;
+  }
+
+  async function refreshSnapshot() {
+    if (!state.baseUrl || !token || typeof fetchImpl !== "function") return null;
+    try {
+      const response = await fetchImpl(buildSnapshotUrl(), {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/json",
+          "Momento-Schema-Version": "3",
+        },
+      });
+      const data = await readJsonResponse(response);
+      const snapshot = normaliseSnapshot(data, state.project);
+      update({ snapshot, lastError: null });
+      return snapshot;
+    } catch (error) {
+      update({ lastError: error instanceof Error ? error.message : String(error) });
+      return null;
+    }
+  }
+
+  function scheduleEventRefresh() {
+    if (refreshTimer !== null) return;
+    refreshTimer = scheduleTimeout?.(() => {
+      refreshTimer = null;
+      void refreshSnapshot();
+    }, refreshDebounceMs) ?? null;
+  }
+
+  function scheduleReconnect(retryHintMs = null) {
+    if (!active || !state.baseUrl || !token) return;
+    if (documentImpl?.visibilityState === "hidden") {
+      update({ connectionState: "paused" });
+      return;
+    }
+    if (reconnectTimer !== null) return;
+    const delay = typeof retryHintMs === "number" && retryHintMs > 0
+      ? Math.min(backoffMaxMs, retryHintMs)
+      : backoffDelayMs(reconnectAttempt, backoffBaseMs, backoffMaxMs);
+    reconnectAttempt += 1;
+    update({ connectionState: "reconnecting" });
+    reconnectTimer = scheduleTimeout?.(() => {
+      reconnectTimer = null;
+      void openStream();
+    }, delay) ?? null;
+  }
+
+  async function openStream() {
+    if (!active || !state.baseUrl || !token || typeof fetchImpl !== "function") return;
+    if (documentImpl?.visibilityState === "hidden") {
+      update({ connectionState: "paused" });
+      return;
+    }
+    abortStream();
+    const controller = new AbortController();
+    streamAbort = controller;
+    update({ connectionState: "connecting" });
+
+    let serverRetryHint = null;
+    try {
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        Accept: "text/event-stream",
+        "Momento-Schema-Version": "3",
+      };
+      if (state.lastEventId) headers["Last-Event-ID"] = state.lastEventId;
+
+      const response = await fetchImpl(buildStreamUrl(), {
+        method: "GET",
+        headers,
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        throw new Error(`Stream failed with HTTP ${response.status}`);
+      }
+
+      reconnectAttempt = 0;
+      update({ connectionState: "connected", lastError: null });
+      void refreshSnapshot();
+
+      const reader = response.body?.getReader?.();
+      if (!reader) {
+        throw new Error("Stream response body is not readable");
+      }
+
+      const decoder = new TextDecoder();
+      const parser = createSseParser((frame) => {
+        if (frame.retry !== null) serverRetryHint = frame.retry;
+        const nextId = frame.id ?? state.lastEventId;
+        update({
+          lastEventId: nextId,
+          lastEvent: {
+            id: frame.id,
+            event: frame.event,
+            data: frame.data,
+          },
+        });
+        for (const listener of eventListeners) {
+          try {
+            listener(frame);
+          } catch {
+            // Isolate event listener errors.
+          }
+        }
+        scheduleEventRefresh();
+      });
+
+      while (!controller.signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const text = typeof value === "string"
+          ? value
+          : decoder.decode(value, { stream: true });
+        parser.feed(text);
+      }
+      parser.feed(decoder.decode());
+      parser.end();
+
+      if (!controller.signal.aborted && active) {
+        scheduleReconnect(serverRetryHint);
+      }
+    } catch (error) {
+      if (controller.signal.aborted || !active) return;
+      update({
+        lastError: error instanceof Error ? error.message : String(error),
+      });
+      scheduleReconnect(serverRetryHint);
+    }
+  }
+
+  function handleVisibilityChange() {
+    if (!active || !state.configured) return;
+    if (documentImpl?.visibilityState === "hidden") {
+      clearTimers();
+      abortStream();
+      update({ connectionState: "paused" });
+    } else {
+      reconnectAttempt = 0;
+      void openStream();
+    }
+  }
+
+  function bindVisibility() {
+    if (visibilityBound || !documentImpl?.addEventListener) return;
+    documentImpl.addEventListener("visibilitychange", handleVisibilityChange);
+    visibilityBound = true;
+  }
+
+  function unbindVisibility() {
+    if (!visibilityBound || !documentImpl?.removeEventListener) return;
+    documentImpl.removeEventListener("visibilitychange", handleVisibilityChange);
+    visibilityBound = false;
+  }
+
+  function start() {
+    active = true;
+    bindVisibility();
+    if (!state.baseUrl || !token) {
+      update({ configured: false, connectionState: "unconfigured" });
+      return;
+    }
+    void openStream();
+  }
+
+  function stop() {
+    active = false;
+    unbindVisibility();
+    clearTimers();
+    abortStream();
+    update({
+      connectionState: state.configured ? "disconnected" : "unconfigured",
+    });
+  }
+
+  function configure({ baseUrl, token: nextToken, project }) {
+    const cleanUrl = normaliseBaseUrl(baseUrl ?? "");
+    const cleanProject = project ? parseProjectKey(project)?.key ?? null : null;
+    if (typeof nextToken === "string") token = nextToken.trim();
+    const configured = Boolean(cleanUrl && token);
+
+    writeMomentoConfig(
+      { baseUrl: cleanUrl, project: cleanProject, token, expanded: state.expanded },
+      localStorageImpl,
+      sessionStorageImpl,
+    );
+
+    clearTimers();
+    abortStream();
+    reconnectAttempt = 0;
+
+    update({
+      baseUrl: cleanUrl,
+      project: cleanProject,
+      configured,
+      lastEventId: null,
+      lastError: null,
+      snapshot: normaliseSnapshot(null, cleanProject),
+      connectionState: configured ? "disconnected" : "unconfigured",
+    });
+
+    if (active && configured) {
+      void openStream();
+    }
+  }
+
+  function disconnect() {
+    token = "";
+    clearMomentoConfig(localStorageImpl, sessionStorageImpl);
+    clearTimers();
+    abortStream();
+    reconnectAttempt = 0;
+    update({
+      baseUrl: null,
+      project: null,
+      configured: false,
+      lastEventId: null,
+      lastEvent: null,
+      lastError: null,
+      lastActionMessage: null,
+      snapshot: normaliseSnapshot(null, null),
+      connectionState: "unconfigured",
+    });
+  }
+
+  function setProject(project) {
+    const cleanProject = project ? parseProjectKey(project)?.key ?? null : null;
+    if (cleanProject === state.project) return;
+    writeMomentoConfig(
+      { baseUrl: state.baseUrl, project: cleanProject, expanded: state.expanded },
+      localStorageImpl,
+      sessionStorageImpl,
+    );
+    clearTimers();
+    abortStream();
+    reconnectAttempt = 0;
+    update({
+      project: cleanProject,
+      lastEventId: null,
+      lastError: null,
+      snapshot: normaliseSnapshot(null, cleanProject),
+    });
+    if (active && state.configured) {
+      void openStream();
+    }
+  }
+
+  function setExpanded(expanded) {
+    const next = Boolean(expanded);
+    if (next === state.expanded) return;
+    writeMomentoConfig(
+      { baseUrl: state.baseUrl, project: state.project, expanded: next },
+      localStorageImpl,
+      sessionStorageImpl,
+    );
+    update({ expanded: next });
+  }
+
+  async function mutate(action, payload) {
+    update({ pendingAction: action, lastError: null, lastActionMessage: null });
+    try {
+      const result = await executeMomentoMutation({
+        baseUrl: state.baseUrl,
+        token,
+        action,
+        payload,
+        fetchImpl,
+      });
+      update({
+        pendingAction: null,
+        lastActionMessage: `${action} completed`,
+      });
+      // Refresh snapshot immediately so local UI updates even before the SSE echo arrives.
+      void refreshSnapshot();
+      return { ok: true, result };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      update({
+        pendingAction: null,
+        lastError: message,
+      });
+      return { ok: false, error: message };
+    }
+  }
+
+  return {
+    getSnapshot: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    subscribeEvents(listener) {
+      eventListeners.add(listener);
+      return () => eventListeners.delete(listener);
+    },
+    start,
+    stop,
+    configure,
+    disconnect,
+    setProject,
+    setExpanded,
+    refreshSnapshot,
+    mutate,
+  };
+}
+
+let sharedStore = null;
+export function getMomentoStore() {
+  if (!sharedStore) sharedStore = createMomentoStore();
+  return sharedStore;
+}
