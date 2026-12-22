@@ -1,9 +1,18 @@
 import {
   WIDGET_PROTOCOL,
+  deliverComposerMessage,
   executeOpenThreadRequest,
   findIframeElement,
+  getHostOpenThreadHandler,
+  getSharedComposerBridge,
   isTrustedComposerFrame,
+  normaliseRequestId,
 } from "./t3-composer-bridge.mjs";
+import {
+  getAttentionFeedRegistry,
+  getHostThreadIdResolver,
+  getWidgetAttentionStore,
+} from "./widget-attention.mjs";
 
 export { WIDGET_PROTOCOL };
 export const PINNED_WIDGET_STORAGE_PREFIX = "t3code:composer-widgets:v1:";
@@ -366,6 +375,8 @@ export function createPinnedWidgetStore({
   maxEntryBytes = MAX_PERSISTED_ENTRY_BYTES,
   maxProcessedDirectives = MAX_PROCESSED_DIRECTIVES,
   isTrustedFrame = (source, event) => isTrustedComposerFrame(source, documentImpl, event, windowImpl),
+  attentionStore = null,
+  attentionFeedRegistry = null,
   now = () => Date.now(),
 } = {}) {
   const widgetsByChat = new Map();
@@ -489,6 +500,10 @@ export function createPinnedWidgetStore({
       ? current.map((item, idx) => (idx === existingIndex ? nextItem : item))
       : [...current, nextItem];
     widgetsByChat.set(chatKey, Object.freeze(nextList));
+
+    if (rawWidget.attentionFeed && typeof rawWidget.attentionFeed === "object") {
+      attentionFeedRegistry?.register?.(rawWidget.attentionFeed);
+    }
     return true;
   }
 
@@ -498,6 +513,9 @@ export function createPinnedWidgetStore({
 
     if (!targetId) {
       widgetsByChat.delete(chatKey);
+      for (const item of current) {
+        attentionStore?.clearSourceForChat?.(item.widgetId, chatKey);
+      }
       return true;
     }
 
@@ -508,6 +526,7 @@ export function createPinnedWidgetStore({
     } else {
       widgetsByChat.set(chatKey, Object.freeze(nextList));
     }
+    attentionStore?.clearSourceForChat?.(targetId, chatKey);
     return true;
   }
 
@@ -659,15 +678,36 @@ export function getThemeStore() {
 
 let sharedPinnedStore = null;
 export function getPinnedWidgetStore() {
-  if (!sharedPinnedStore) sharedPinnedStore = createPinnedWidgetStore();
+  if (!sharedPinnedStore) {
+    sharedPinnedStore = createPinnedWidgetStore({
+      attentionStore: getWidgetAttentionStore(),
+      attentionFeedRegistry: getAttentionFeedRegistry(),
+    });
+  }
   return sharedPinnedStore;
+}
+
+function safePostToEmbed(iframeWindow, widgetOrigin, message) {
+  if (!iframeWindow || iframeWindow.closed || typeof iframeWindow.postMessage !== "function") return;
+  try {
+    iframeWindow.postMessage(message, widgetOrigin);
+  } catch {
+    // Ignore postMessage errors during iframe teardown.
+  }
 }
 
 export function handleEmbedWidgetMessage(event, {
   iframeWindow,
   widgetOrigin,
+  widgetId = null,
+  chatKey = null,
   onReady = null,
   onState = null,
+  attentionStore = null,
+  resolveThreadId = null,
+  composerBridge = null,
+  documentImpl = globalThis.document ?? null,
+  windowImpl = globalThis.window ?? null,
   openThread = undefined,
 } = {}) {
   if (!iframeWindow || event?.source !== iframeWindow) return false;
@@ -685,17 +725,51 @@ export function handleEmbedWidgetMessage(event, {
     return true;
   }
 
+  if (data.type === "t3:widget_attention") {
+    const store = attentionStore ?? getWidgetAttentionStore();
+    store?.applyMessage?.(widgetId ?? "embed-widget", data, {
+      defaultChatKey: chatKey,
+      resolveThreadId: resolveThreadId ?? getHostThreadIdResolver(),
+    });
+    return true;
+  }
+
+  if (data.type === "t3:send_message" || data.type === "t3:draft_message") {
+    const requestId = normaliseRequestId(data.requestId);
+    const outcome = deliverComposerMessage({
+      action: data.type === "t3:send_message" ? "send" : "draft",
+      source: iframeWindow,
+      data,
+      owningChatKey: chatKey,
+      composerBridge: composerBridge ?? getSharedComposerBridge(),
+      documentImpl,
+      windowImpl,
+      openThread: openThread === undefined ? getHostOpenThreadHandler() : openThread,
+      resolveThreadId: resolveThreadId ?? getHostThreadIdResolver(),
+    });
+
+    const sendAck = (result) => {
+      safePostToEmbed(iframeWindow, widgetOrigin, {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:composer_result",
+        requestId,
+        ...result,
+      });
+    };
+
+    if (outcome && typeof outcome.then === "function") {
+      outcome.then(sendAck);
+    } else {
+      sendAck(outcome);
+    }
+    return true;
+  }
+
   if (data.type === "t3:open_thread") {
     const response = openThread === undefined
       ? executeOpenThreadRequest(data)
       : executeOpenThreadRequest(data, openThread);
-    if (!iframeWindow.closed && typeof iframeWindow.postMessage === "function") {
-      try {
-        iframeWindow.postMessage(response, widgetOrigin);
-      } catch {
-        // Ignore postMessage errors during iframe teardown.
-      }
-    }
+    safePostToEmbed(iframeWindow, widgetOrigin, response);
     return true;
   }
 
@@ -778,6 +852,8 @@ function EmbedWidgetFrame({
       handleEmbedWidgetMessage(event, {
         iframeWindow: iframeRef.current?.contentWindow ?? null,
         widgetOrigin: widget.origin,
+        widgetId: widget.widgetId,
+        chatKey: context.chatKey,
         onReady: postContext,
         onState: (data) => setState((prev) => parseWidgetStateMessage(data, prev) ?? prev),
         openThread: openThreadRef.current,
@@ -785,7 +861,7 @@ function EmbedWidgetFrame({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [widget.origin, postContext]);
+  }, [widget.origin, widget.widgetId, context.chatKey, postContext]);
 
   const accessibleTitle = state.title ?? widget.title ?? widget.widgetId;
 

@@ -43,6 +43,63 @@ export function parseT3ThreadHref(href) {
   return { ok: true, environmentId, threadId };
 }
 
+export function parseChatKey(key) {
+  if (typeof key !== "string" || key.length > 1024) return null;
+  const trimmed = key.trim();
+  const separator = trimmed.indexOf(":");
+  if (separator <= 0 || separator === trimmed.length - 1) return null;
+  const environmentId = validateThreadSegment(trimmed.slice(0, separator), { forbidColon: true });
+  const threadId = validateThreadSegment(trimmed.slice(separator + 1));
+  if (!environmentId || !threadId) return null;
+  return { environmentId, threadId, chatKey: `${environmentId}:${threadId}` };
+}
+
+export function parseThreadTarget(data, { allowBareThreadId = false } = {}) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return { ok: false, error: "thread target payload must be an object" };
+  }
+  const hasChatKey = typeof data.chatKey === "string" && data.chatKey.trim().length > 0;
+  if (hasChatKey) {
+    const parsed = parseChatKey(data.chatKey);
+    if (!parsed) return { ok: false, error: "invalid chatKey" };
+    return { ok: true, ...parsed };
+  }
+  const hasEnv = typeof data.environmentId === "string" && data.environmentId.trim().length > 0;
+  const hasThread = typeof data.threadId === "string" && data.threadId.trim().length > 0;
+  if (hasEnv && hasThread) {
+    const environmentId = validateThreadSegment(data.environmentId, { forbidColon: true });
+    const threadId = validateThreadSegment(data.threadId);
+    if (!environmentId || !threadId) {
+      return { ok: false, error: "invalid environmentId or threadId" };
+    }
+    return { ok: true, environmentId, threadId, chatKey: `${environmentId}:${threadId}` };
+  }
+  const rawHref = typeof data.href === "string" && data.href.trim().length > 0
+    ? data.href
+    : typeof data.threadLink === "string" && data.threadLink.trim().length > 0
+      ? data.threadLink
+      : null;
+  if (rawHref) {
+    const parsedHref = parseT3ThreadHref(rawHref);
+    if (!parsedHref.ok) return parsedHref;
+    return {
+      ok: true,
+      environmentId: parsedHref.environmentId,
+      threadId: parsedHref.threadId,
+      chatKey: `${parsedHref.environmentId}:${parsedHref.threadId}`,
+    };
+  }
+  if (allowBareThreadId && hasThread && !hasEnv) {
+    const threadId = validateThreadSegment(data.threadId);
+    if (!threadId) return { ok: false, error: "invalid threadId" };
+    return { ok: true, environmentId: null, threadId, chatKey: null };
+  }
+  return {
+    ok: false,
+    error: "thread target requires chatKey, environmentId and threadId, or a valid t3-thread://v2/ href",
+  };
+}
+
 export function parseOpenThreadTarget(data) {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     return { ok: false, error: "open_thread payload must be an object" };
@@ -225,6 +282,20 @@ function queryComposerInRoot(root) {
   return null;
 }
 
+export function findComposerForChatKey(chatKey, documentImpl = globalThis.document ?? null) {
+  if (!chatKey || !documentImpl?.querySelectorAll) return null;
+  const panes = documentImpl.querySelectorAll("[data-t3-split-chat]");
+  for (const pane of panes) {
+    const key = pane?.dataset?.t3SplitChat
+      ?? (typeof pane?.getAttribute === "function" ? pane.getAttribute("data-t3-split-chat") : null);
+    if (key !== chatKey) continue;
+    if (isHiddenOrInert(pane)) return null;
+    const composer = queryComposerInRoot(pane);
+    return composer ? { composer, pane } : null;
+  }
+  return null;
+}
+
 export function findComposer(source, documentImpl = globalThis.document ?? null) {
   const frame = findIframeElement(source, documentImpl);
   const directPane = frame?.closest?.("[data-t3-split-chat]") ?? null;
@@ -392,18 +463,25 @@ export function createComposerBridge({
     }
   }
 
-  function draft({ source, text, mode, requestId } = {}) {
+  function locateComposer(source, targetChatKey) {
+    if (targetChatKey) {
+      return findComposerForChatKey(targetChatKey, documentImpl);
+    }
+    return findComposer(source, documentImpl);
+  }
+
+  function draft({ source, targetChatKey = null, text, mode, requestId } = {}) {
     const valid = validateComposerPayload({ text, mode, requestId });
     if (!valid.ok) return { ok: false, error: valid.error };
 
-    const located = findComposer(source, documentImpl);
+    const located = locateComposer(source, targetChatKey);
     if (!located) return { ok: false, error: "composer_not_found" };
 
     applyComposerText(located.composer, valid.value.text, valid.value.mode, windowImpl);
     return { ok: true, action: "draft" };
   }
 
-  function send({ source, text, mode, requestId } = {}) {
+  function send({ source, targetChatKey = null, text, mode, requestId } = {}) {
     const valid = validateComposerPayload({ text, mode, requestId });
     if (!valid.ok) return { ok: false, error: valid.error };
 
@@ -411,7 +489,7 @@ export function createComposerBridge({
       return { ok: false, error: "duplicate_request" };
     }
 
-    const located = findComposer(source, documentImpl);
+    const located = locateComposer(source, targetChatKey);
     if (!located) return { ok: false, error: "composer_not_found" };
 
     if (valid.value.requestId) {
@@ -426,7 +504,213 @@ export function createComposerBridge({
   return {
     draft,
     send,
+    hasSeenSendId: (requestId) => Boolean(requestId && seenSendRequestIds.has(requestId)),
   };
+}
+
+let sharedComposerBridge = null;
+export function getSharedComposerBridge() {
+  if (!sharedComposerBridge) {
+    sharedComposerBridge = createComposerBridge();
+  }
+  return sharedComposerBridge;
+}
+
+function hasExplicitComposerTarget(data) {
+  if (!data || typeof data !== "object") return false;
+  return Boolean(
+    (typeof data.chatKey === "string" && data.chatKey.trim().length > 0) ||
+    (typeof data.environmentId === "string" && data.environmentId.trim().length > 0) ||
+    (typeof data.threadId === "string" && data.threadId.trim().length > 0) ||
+    (typeof data.href === "string" && data.href.trim().length > 0) ||
+    (typeof data.threadLink === "string" && data.threadLink.trim().length > 0),
+  );
+}
+
+function waitForTargetComposer(targetChatKey, {
+  documentImpl = globalThis.document ?? null,
+  windowImpl = globalThis.window ?? null,
+  timeoutMs = 5000,
+  pollIntervalMs = 50,
+} = {}) {
+  const immediate = findComposerForChatKey(targetChatKey, documentImpl);
+  if (immediate) return Promise.resolve(immediate);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let observer = null;
+    let nextCheckTimer = null;
+    let timeoutTimer = null;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      observer?.disconnect?.();
+      observer = null;
+      if (nextCheckTimer !== null) clearTimeout(nextCheckTimer);
+      if (timeoutTimer !== null) clearTimeout(timeoutTimer);
+      resolve(result);
+    };
+
+    const scheduleCheck = () => {
+      if (settled) return;
+      nextCheckTimer = setTimeout(() => {
+        nextCheckTimer = null;
+        if (settled) return;
+        const located = findComposerForChatKey(targetChatKey, documentImpl);
+        if (located) {
+          finish(located);
+        } else {
+          scheduleCheck();
+        }
+      }, Math.max(10, pollIntervalMs));
+    };
+
+    const check = () => {
+      const located = findComposerForChatKey(targetChatKey, documentImpl);
+      if (located) finish(located);
+    };
+
+    const ObserverCtor = windowImpl?.MutationObserver ?? globalThis.MutationObserver;
+    const root = documentImpl?.body ?? documentImpl?.documentElement ?? null;
+    if (root && typeof ObserverCtor === "function") {
+      try {
+        observer = new ObserverCtor(check);
+        observer.observe(root, { childList: true, subtree: true, attributes: true });
+      } catch {
+        observer = null;
+      }
+    }
+
+    scheduleCheck();
+    timeoutTimer = setTimeout(() => finish(null), Math.max(50, timeoutMs));
+  });
+}
+
+export function deliverComposerMessage({
+  action,
+  source = null,
+  data = null,
+  owningChatKey = null,
+  composerBridge = null,
+  documentImpl = globalThis.document ?? null,
+  windowImpl = globalThis.window ?? null,
+  openThread = getHostOpenThreadHandler(),
+  resolveThreadId = null,
+  mountTimeoutMs = 5000,
+  pollIntervalMs = 50,
+} = {}) {
+  const bridge = composerBridge ?? createComposerBridge({ documentImpl, windowImpl });
+  const isSend = action === "send" || data?.type === "t3:send_message";
+  const requestId = normaliseRequestId(data?.requestId);
+  const valid = validateComposerPayload({ text: data?.text, mode: data?.mode, requestId });
+  if (!valid.ok) {
+    return { ok: false, error: valid.error };
+  }
+
+  if (isSend && valid.value.requestId && bridge.hasSeenSendId?.(valid.value.requestId)) {
+    return { ok: false, error: "duplicate_request" };
+  }
+
+  if (!hasExplicitComposerTarget(data)) {
+    return isSend
+      ? bridge.send({ source, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId })
+      : bridge.draft({ source, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId });
+  }
+
+  const parsedTarget = parseThreadTarget(data, { allowBareThreadId: typeof resolveThreadId === "function" });
+  if (!parsedTarget.ok) {
+    return { ok: false, error: parsedTarget.error };
+  }
+
+  let environmentId = parsedTarget.environmentId;
+  let threadId = parsedTarget.threadId;
+  let targetChatKey = parsedTarget.chatKey;
+
+  if (!targetChatKey && threadId && typeof resolveThreadId === "function") {
+    const resolved = resolveThreadId(threadId);
+    const parsedResolved = typeof resolved === "string"
+      ? parseChatKey(resolved)
+      : resolved && typeof resolved === "object"
+        ? parseChatKey(`${resolved.environmentId}:${resolved.threadId}`)
+        : null;
+    if (parsedResolved) {
+      environmentId = parsedResolved.environmentId;
+      threadId = parsedResolved.threadId;
+      targetChatKey = parsedResolved.chatKey;
+    }
+  }
+
+  if (!targetChatKey || !environmentId || !threadId) {
+    return { ok: false, error: "target thread could not be resolved" };
+  }
+
+  // If the target matches the owning pane or is already mounted and visible, deliver directly.
+  if (owningChatKey && owningChatKey === targetChatKey) {
+    return isSend
+      ? bridge.send({ source, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId })
+      : bridge.draft({ source, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId });
+  }
+
+  const alreadyMounted = findComposerForChatKey(targetChatKey, documentImpl);
+  if (alreadyMounted) {
+    return isSend
+      ? bridge.send({
+          source,
+          targetChatKey,
+          text: valid.value.text,
+          mode: valid.value.mode,
+          requestId: valid.value.requestId,
+        })
+      : bridge.draft({
+          source,
+          targetChatKey,
+          text: valid.value.text,
+          mode: valid.value.mode,
+          requestId: valid.value.requestId,
+        });
+  }
+
+  // Cross-thread delivery: navigate in-app to the target thread and deliver once its composer mounts.
+  if (typeof openThread !== "function") {
+    return { ok: false, error: "open_thread handler is not available" };
+  }
+
+  try {
+    const navResult = openThread({ environmentId, threadId });
+    if (navResult && typeof navResult === "object" && navResult.ok === false) {
+      return { ok: false, error: navResult.error ?? "open_thread failed" };
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error ?? "open_thread failed");
+    return { ok: false, error: message };
+  }
+
+  return waitForTargetComposer(targetChatKey, {
+    documentImpl,
+    windowImpl,
+    timeoutMs: mountTimeoutMs,
+    pollIntervalMs,
+  }).then((located) => {
+    if (!located) {
+      return { ok: false, error: "composer_not_found" };
+    }
+    return isSend
+      ? bridge.send({
+          source,
+          targetChatKey,
+          text: valid.value.text,
+          mode: valid.value.mode,
+          requestId: valid.value.requestId,
+        })
+      : bridge.draft({
+          source,
+          targetChatKey,
+          text: valid.value.text,
+          mode: valid.value.mode,
+          requestId: valid.value.requestId,
+        });
+  });
 }
 
 function getFrameSandboxTokens(frame) {
@@ -483,14 +767,37 @@ function composerTargetOriginFor(origin) {
   return origin;
 }
 
+function isEmbedWidgetFrame(source, documentImpl) {
+  const frame = findIframeElement(source, documentImpl);
+  if (!frame) return false;
+  const embedOrigin = frame.dataset?.t3ComposerEmbedOrigin
+    ?? (typeof frame.getAttribute === "function" ? frame.getAttribute("data-t3-composer-embed-origin") : null);
+  return typeof embedOrigin === "string" && embedOrigin.length > 0 && embedOrigin !== "null";
+}
+
 export function createComposerMessageListener({
   windowImpl = globalThis.window ?? null,
   documentImpl = globalThis.document ?? null,
   composerBridge = null,
+  openThread = undefined,
+  resolveThreadId = null,
   isTrustedFrame = (source, event) => isTrustedComposerFrame(source, documentImpl, event, windowImpl),
 } = {}) {
   const bridge = composerBridge ?? createComposerBridge({ documentImpl, windowImpl });
   let started = false;
+
+  function replyResult(source, origin, requestId, outcome) {
+    if (typeof source.postMessage === "function" && !source.closed) {
+      try {
+        source.postMessage(
+          { type: "t3:composer_result", requestId, ...outcome },
+          composerTargetOriginFor(origin),
+        );
+      } catch {
+        // Ignore postMessage failures when the frame has detached.
+      }
+    }
+  }
 
   function onMessage(event) {
     const data = event?.data;
@@ -500,24 +807,28 @@ export function createComposerMessageListener({
     const source = event.source;
     if (!source || source === windowImpl) return;
     if (!isTrustedFrame(source, event)) return;
+    // Mounted t3.widget.v1 embed iframes handle protocol-tagged composer messages
+    // inside EmbedWidgetFrame to avoid double-handling.
+    if (data.protocol === WIDGET_PROTOCOL && isEmbedWidgetFrame(source, documentImpl)) return;
 
-    const requestId = typeof data.requestId === "string" && data.requestId.trim()
-      ? data.requestId.trim()
-      : null;
-    const outcome = data.type === "t3:send_message"
-      ? bridge.send({ source, text: data.text, mode: data.mode, requestId })
-      : bridge.draft({ source, text: data.text, mode: data.mode, requestId });
+    const requestId = normaliseRequestId(data.requestId);
+    const outcome = deliverComposerMessage({
+      action: data.type === "t3:send_message" ? "send" : "draft",
+      source,
+      data,
+      composerBridge: bridge,
+      documentImpl,
+      windowImpl,
+      openThread: openThread === undefined ? getHostOpenThreadHandler() : openThread,
+      resolveThreadId,
+    });
 
-    if (typeof source.postMessage === "function" && !source.closed) {
-      try {
-        source.postMessage(
-          { type: "t3:composer_result", requestId, ...outcome },
-          composerTargetOriginFor(event.origin),
-        );
-      } catch {
-        // Ignore postMessage failures when the frame has detached.
-      }
+    if (outcome && typeof outcome.then === "function") {
+      outcome.then((resolved) => replyResult(source, event.origin, requestId, resolved));
+      return;
     }
+
+    replyResult(source, event.origin, requestId, outcome);
   }
 
   function start() {

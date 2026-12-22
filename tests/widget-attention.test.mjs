@@ -1,0 +1,675 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  ATTENTION_FEEDS_STORAGE_KEY,
+  ATTENTION_STORAGE_KEY,
+  WIDGET_PROTOCOL,
+  buildAttentionFeedContextMessage,
+  createAttentionFeedRegistry,
+  createWidgetAttentionStore,
+  handleAttentionFeedMessage,
+  parseAllowedAttentionFeedUrl,
+  parseWidgetAttentionMessage,
+} from "../src/widget-attention.mjs";
+import {
+  createPinnedWidgetStore,
+  handleEmbedWidgetMessage,
+} from "../src/composer-widget-slot.mjs";
+import {
+  createComposerBridge,
+  createComposerMessageListener,
+  deliverComposerMessage,
+} from "../src/t3-composer-bridge.mjs";
+import { createTrialPendingAtom, pendingThreadGroups } from "../src/pending-requests.js";
+import { partitionSidebarThreads } from "../src/sidebar-sections.js";
+import { extractWidgetDirectives } from "../src/reply-chips.mjs";
+
+function makeMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem(key) {
+      return map.has(key) ? map.get(key) : null;
+    },
+    setItem(key, value) {
+      map.set(key, String(value));
+    },
+    removeItem(key) {
+      map.delete(key);
+    },
+    dump() {
+      return Object.fromEntries(map.entries());
+    },
+  };
+}
+
+function makeFakeTextarea(initial = "") {
+  const events = [];
+  return {
+    tagName: "TEXTAREA",
+    value: initial,
+    focused: false,
+    events,
+    focus() {
+      this.focused = true;
+    },
+    dispatchEvent(event) {
+      events.push(event);
+      return true;
+    },
+    closest() {
+      return null;
+    },
+    getAttribute() {
+      return null;
+    },
+  };
+}
+
+function makeFakePane({ chatKey, active = false, hidden = false, composer = null, submitButton = null }) {
+  return {
+    dataset: { t3SplitChat: chatKey },
+    hidden,
+    inert: false,
+    getAttribute(name) {
+      if (name === "data-t3-split-chat") return chatKey;
+      if (name === "data-split-active") return active ? "true" : null;
+      if (name === "data-split-hidden") return hidden ? "true" : null;
+      return null;
+    },
+    closest() {
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector.includes("textarea") && composer) return [composer];
+      if (selector.includes("button") && submitButton) return [submitButton];
+      return [];
+    },
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] ?? null;
+    },
+  };
+}
+
+function makeFakeDocument({ panes = [], frames = [] } = {}) {
+  return {
+    body: {},
+    querySelectorAll(selector) {
+      if (selector === "iframe") return frames;
+      if (selector === "[data-t3-split-chat]") return panes;
+      return [];
+    },
+    querySelector(selector) {
+      if (selector === "[data-t3-split-chat][data-split-active]") {
+        return panes.find((p) => p.getAttribute("data-split-active") !== null) ?? null;
+      }
+      return null;
+    },
+  };
+}
+
+function makeFakeEmbedFrame({ origin, pane }) {
+  const posted = [];
+  const contentWindow = {
+    closed: false,
+    postMessage(message, targetOrigin) {
+      posted.push({ message, targetOrigin });
+    },
+  };
+  const frame = {
+    contentWindow,
+    dataset: { t3ComposerEmbedOrigin: origin },
+    getAttribute(name) {
+      if (name === "data-t3-composer-embed-origin") return origin;
+      return null;
+    },
+    closest(selector) {
+      if (selector === "[data-t3-split-chat]") return pane ?? null;
+      return null;
+    },
+  };
+  return { frame, contentWindow, posted };
+}
+
+test("parseWidgetAttentionMessage supports all 4 target formats and single/batch modes", () => {
+  const resolver = (threadId) => (threadId === "t-bare" ? "env-9:t-bare" : null);
+
+  // Single-chat with defaultChatKey
+  const single = parseWidgetAttentionMessage({
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    state: "needs_input",
+    count: 2,
+    label: "Review needed",
+  }, { defaultChatKey: "env-1:t-1" });
+  assert.equal(single.kind, "single");
+  assert.equal(single.item.chatKey, "env-1:t-1");
+  assert.equal(single.item.count, 2);
+  assert.equal(single.item.label, "Review needed");
+
+  // Batch with all 4 target formats
+  const batch = parseWidgetAttentionMessage({
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    items: [
+      { chatKey: "env-1:t-chatkey", state: "needs_input", count: 1 },
+      { environmentId: "env-2", threadId: "t-pair", state: "needs_input", label: "Question" },
+      { href: "t3-thread://v2/env-3/t-href", state: "needs_input" },
+      { threadLink: "t3-thread://v2/env-4/t-link", state: "needs_input" },
+      { threadId: "t-bare", state: "needs_input" },
+      { threadId: "t-unresolved", state: "needs_input" },
+      // Invalid targets / states are ignored cleanly
+      { href: "javascript:alert(1)", state: "needs_input" },
+      { chatKey: "env-1:t-bad-state", state: "bogus" },
+    ],
+  }, { resolveThreadId: resolver });
+
+  assert.equal(batch.kind, "batch");
+  assert.equal(batch.mode, "replace");
+  assert.equal(batch.items.length, 6);
+  assert.equal(batch.items[0].chatKey, "env-1:t-chatkey");
+  assert.equal(batch.items[1].chatKey, "env-2:t-pair");
+  assert.equal(batch.items[2].chatKey, "env-3:t-href");
+  assert.equal(batch.items[3].chatKey, "env-4:t-link");
+  assert.equal(batch.items[4].chatKey, "env-9:t-bare");
+  assert.equal(batch.items[5].chatKey, null);
+  assert.equal(batch.items[5].threadId, "t-unresolved");
+});
+
+test("createWidgetAttentionStore handles single, replace, patch, persistence, and unpin/unregister cleanup", () => {
+  const storage = makeMemoryStorage();
+  let tick = 1000;
+  const store = createWidgetAttentionStore({ storage, now: () => (tick += 10) });
+
+  let notifications = 0;
+  const unsub = store.subscribe(() => {
+    notifications += 1;
+  });
+
+  // Single-chat needs_input from widget
+  assert.equal(
+    store.applyMessage("widget-a", {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      state: "needs_input",
+      count: 1,
+      label: "Question",
+    }, { defaultChatKey: "env-1:t-1" }),
+    true,
+  );
+  assert.equal(store.getEntries().length, 1);
+  assert.equal(store.getNeedsInputForChat("env-1:t-1").length, 1);
+  assert.equal(notifications, 1);
+
+  // Batch replace from background feed
+  assert.equal(
+    store.applyMessage("feed-1", {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      items: [
+        { chatKey: "env-1:t-2", state: "needs_input", count: 2, label: "Approval" },
+        { href: "t3-thread://v2/env-1/t-3", state: "needs_input" },
+      ],
+    }),
+    true,
+  );
+  assert.equal(store.getEntries().length, 3);
+
+  // Persistence survives reload
+  const rawStored = storage.getItem(ATTENTION_STORAGE_KEY);
+  assert.ok(rawStored);
+  const rehydrated = createWidgetAttentionStore({ storage });
+  assert.equal(rehydrated.getEntries().length, 3);
+
+  // Patch clears one item and adds another without removing untouched items
+  assert.equal(
+    store.applyMessage("feed-1", {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "patch",
+      items: [
+        { chatKey: "env-1:t-2", state: "none" },
+        { environmentId: "env-2", threadId: "t-4", state: "needs_input" },
+      ],
+    }),
+    true,
+  );
+  assert.equal(store.getNeedsInputForChat("env-1:t-2").length, 0);
+  assert.equal(store.getNeedsInputForChat("env-1:t-3").length, 1);
+  assert.equal(store.getNeedsInputForChat("env-2:t-4").length, 1);
+
+  // Replace with empty items clears all entries for feed-1 only
+  assert.equal(
+    store.applyMessage("feed-1", {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      items: [],
+    }),
+    true,
+  );
+  assert.equal(store.getEntries().length, 1);
+  assert.equal(store.getEntries()[0].sourceId, "widget-a");
+
+  // Unpin clears widget-a's entry automatically
+  const pinnedStore = createPinnedWidgetStore({
+    storage: makeMemoryStorage(),
+    attentionStore: store,
+  });
+  pinnedStore.pin("env-1:t-1", { id: "widget-a", url: "https://widgets.example.com/q" });
+  assert.equal(pinnedStore.unpin("env-1:t-1", "widget-a"), true);
+  assert.equal(store.getEntries().length, 0);
+  assert.equal(storage.getItem(ATTENTION_STORAGE_KEY), null);
+  unsub();
+});
+
+test("attention feed registry validates URLs, persists feeds, handles pin_widget + directives, and clears attention on unregister", () => {
+  const win = { location: { origin: "http://t3.internal:3000" } };
+  assert.ok(parseAllowedAttentionFeedUrl("https://widgets.example.com/feed", { windowImpl: win }));
+  assert.ok(parseAllowedAttentionFeedUrl("http://localhost:8080/feed", { windowImpl: win }));
+  assert.ok(parseAllowedAttentionFeedUrl("http://127.0.0.1:8080/feed", { windowImpl: win }));
+  assert.ok(parseAllowedAttentionFeedUrl("http://t3.internal:3000/feed", { windowImpl: win }));
+  assert.equal(parseAllowedAttentionFeedUrl("http://remote-insecure.example.com/feed", { windowImpl: win }), null);
+  assert.equal(parseAllowedAttentionFeedUrl("javascript:alert(1)", { windowImpl: win }), null);
+  assert.equal(parseAllowedAttentionFeedUrl("data:text/html,hi", { windowImpl: win }), null);
+
+  const feedStorage = makeMemoryStorage();
+  const attentionStorage = makeMemoryStorage();
+  const attentionStore = createWidgetAttentionStore({ storage: attentionStorage });
+  const registry = createAttentionFeedRegistry({
+    windowImpl: win,
+    storage: feedStorage,
+    isTrustedFrame: (source, event) => event.origin === "https://widgets.example.com" && source?.trusted === true,
+    onUnregister: (id) => attentionStore.clearSource(id),
+  });
+
+  // Untrusted frame is ignored
+  registry.onMessage({
+    source: { trusted: false },
+    origin: "https://evil.example.com",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:register_attention_feed",
+      id: "evil-feed",
+      url: "https://evil.example.com/feed",
+    },
+  });
+  assert.equal(registry.getFeeds().length, 0);
+
+  // Trusted postMessage registers feed
+  registry.onMessage({
+    source: { trusted: true },
+    origin: "https://widgets.example.com",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:register_attention_feed",
+      id: "main-feed",
+      url: "https://widgets.example.com/attention-feed",
+    },
+  });
+  assert.equal(registry.getFeeds().length, 1);
+  assert.equal(registry.getFeeds()[0].origin, "https://widgets.example.com");
+  assert.ok(feedStorage.getItem(ATTENTION_FEEDS_STORAGE_KEY));
+
+  // Rehydrates from storage
+  const rehydrated = createAttentionFeedRegistry({ windowImpl: win, storage: feedStorage });
+  assert.equal(rehydrated.getFeeds().length, 1);
+  assert.equal(rehydrated.getFeeds()[0].id, "main-feed");
+
+  // Pinning a widget with attentionFeed registers in one step
+  const pinnedStore = createPinnedWidgetStore({
+    storage: makeMemoryStorage(),
+    attentionStore,
+    attentionFeedRegistry: registry,
+  });
+  pinnedStore.pin("env-1:t-1", {
+    id: "q-widget",
+    url: "https://widgets.example.com/q",
+    attentionFeed: { id: "pinned-feed", url: "https://widgets.example.com/pinned-feed" },
+  });
+  assert.equal(registry.getFeeds().length, 2);
+
+  // Hidden iframe message validation: wrong source or wrong origin rejected
+  const feedPosted = [];
+  const feedWin = {
+    closed: false,
+    postMessage(msg, targetOrigin) {
+      feedPosted.push({ msg, targetOrigin });
+    },
+  };
+  assert.equal(
+    handleAttentionFeedMessage({
+      source: {},
+      origin: "https://widgets.example.com",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:widget_attention", items: [{ chatKey: "env-1:t-9", state: "needs_input" }] },
+    }, { iframeWindow: feedWin, feedId: "main-feed", feedOrigin: "https://widgets.example.com", attentionStore }),
+    false,
+  );
+  assert.equal(
+    handleAttentionFeedMessage({
+      source: feedWin,
+      origin: "https://evil.example.com",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:widget_attention", items: [{ chatKey: "env-1:t-9", state: "needs_input" }] },
+    }, { iframeWindow: feedWin, feedId: "main-feed", feedOrigin: "https://widgets.example.com", attentionStore }),
+    false,
+  );
+  assert.equal(attentionStore.getEntries().length, 0);
+
+  // Valid widget_ready triggers attention_feed_context handshake
+  let readyCalled = false;
+  assert.equal(
+    handleAttentionFeedMessage({
+      source: feedWin,
+      origin: "https://widgets.example.com",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:widget_ready" },
+    }, {
+      iframeWindow: feedWin,
+      feedId: "main-feed",
+      feedOrigin: "https://widgets.example.com",
+      onReady: () => {
+        readyCalled = true;
+        feedWin.postMessage(
+          buildAttentionFeedContextMessage({ feedId: "main-feed", origin: "http://t3.internal:3000" }),
+          "https://widgets.example.com",
+        );
+      },
+      attentionStore,
+    }),
+    true,
+  );
+  assert.equal(readyCalled, true);
+  assert.deepEqual(feedPosted[0], {
+    targetOrigin: "https://widgets.example.com",
+    msg: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:attention_feed_context",
+      feedId: "main-feed",
+      origin: "http://t3.internal:3000",
+    },
+  });
+
+  // Valid t3:widget_attention updates store, and unregister clears it
+  assert.equal(
+    handleAttentionFeedMessage({
+      source: feedWin,
+      origin: "https://widgets.example.com",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:widget_attention",
+        items: [{ chatKey: "env-1:t-9", state: "needs_input" }],
+      },
+    }, { iframeWindow: feedWin, feedId: "main-feed", feedOrigin: "https://widgets.example.com", attentionStore }),
+    true,
+  );
+  assert.equal(attentionStore.getNeedsInputForChat("env-1:t-9").length, 1);
+
+  registry.unregister("main-feed");
+  assert.equal(attentionStore.getNeedsInputForChat("env-1:t-9").length, 0);
+
+  // Chat directives register & unregister attention feeds and strip from markdown
+  const md = [
+    "Hello world",
+    "[[register-attention-feed:dir-feed|https://widgets.example.com/dir-feed]]",
+    "```text",
+    "[[register-attention-feed:ignored|https://widgets.example.com/ignored]]",
+    "```",
+  ].join("\n");
+  const extracted = extractWidgetDirectives(md, { messageId: "m-1" });
+  assert.equal(extracted.text, "Hello world\n```text\n[[register-attention-feed:ignored|https://widgets.example.com/ignored]]\n```");
+  assert.equal(extracted.directives.length, 1);
+  assert.equal(extracted.directives[0].action, "register_attention_feed");
+  assert.equal(registry.applyDirectives("env-1:t-1", extracted.directives), true);
+  assert.ok(registry.getFeeds().some((f) => f.id === "dir-feed"));
+
+  const unregExtracted = extractWidgetDirectives("[[unregister-attention-feed:dir-feed]]", { messageId: "m-2" });
+  assert.equal(unregExtracted.text, "");
+  assert.equal(registry.applyDirectives("env-1:t-1", unregExtracted.directives), true);
+  assert.equal(registry.getFeeds().some((f) => f.id === "dir-feed"), false);
+});
+
+test("Pending sidebar integration surfaces closed/unmounted thread on needs_input and returns it when cleared", () => {
+  const atoms = new Map();
+  const makeAtom = (initial) => {
+    const atom = typeof initial === "function" ? { compute: initial } : { value: initial };
+    atoms.set(atom, atom.value);
+    return atom;
+  };
+  const registry = {
+    set(atom, value) {
+      atom.value = value;
+      atoms.set(atom, value);
+    },
+  };
+  const get = (atom) => (typeof atom.compute === "function" ? atom.compute(get) : atom.value);
+
+  const threadA = { id: "t-closed", environmentId: "env-1", title: "Closed Worker Thread", source: {} };
+  const threadB = { id: "t-bare-id", environmentId: "env-2", title: "Bare ID Thread", source: {} };
+  const threadArchived = { id: "t-arch", environmentId: "env-1", title: "Archived Thread", source: { archivedAt: 123 } };
+
+  const shellsAtom = makeAtom([threadA, threadB, threadArchived]);
+  const connectedIdsAtom = makeAtom(["env-1", "env-2"]);
+  const knownIdsAtom = makeAtom(["env-1", "env-2"]);
+  const detailAtom = () => makeAtom(null);
+
+  const attentionStore = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+
+  // Bare threadId arrives BEFORE pendingAtom computes
+  attentionStore.applyMessage("bg-feed", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    items: [
+      { chatKey: "env-1:t-closed", state: "needs_input", label: "Needs your answer" },
+      { threadId: "t-bare-id", state: "needs_input" },
+      { chatKey: "env-1:t-arch", state: "needs_input" },
+    ],
+  });
+
+  const pendingAtom = createTrialPendingAtom(
+    makeAtom,
+    registry,
+    shellsAtom,
+    connectedIdsAtom,
+    detailAtom,
+    knownIdsAtom,
+    attentionStore,
+  );
+
+  const initialPending = get(pendingAtom);
+  const groups = pendingThreadGroups(initialPending);
+  assert.equal(groups.length, 2);
+  assert.ok(groups.some((g) => g.ref.environmentId === "env-1" && g.ref.threadId === "t-closed"));
+  assert.ok(groups.some((g) => g.ref.environmentId === "env-2" && g.ref.threadId === "t-bare-id"));
+
+  // Verify sidebar partitioning moves threadA out of active into Pending
+  const pendingKeys = new Set(initialPending.map((r) => `${r.ref.environmentId}:${r.ref.threadId}`));
+  const partitionedActive = partitionSidebarThreads({
+    pinned: [],
+    active: [threadA, threadB],
+    working: [],
+    snoozed: [],
+    settled: [],
+    allThreads: [threadA, threadB],
+    connectedEnvironmentIds: ["env-1", "env-2"],
+    isSnoozed: () => false,
+    pendingKeys,
+    getKey: (t) => `${t.environmentId}:${t.id}`,
+  });
+  assert.equal(partitionedActive.active.length, 0);
+
+  // Clearing state to "none" removes threadA from Pending immediately and returns it to active
+  attentionStore.applyMessage("bg-feed", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "patch",
+    items: [{ chatKey: "env-1:t-closed", state: "none" }],
+  });
+
+  const afterClear = get(pendingAtom);
+  assert.equal(afterClear.length, 1);
+  assert.equal(afterClear[0].ref.threadId, "t-bare-id");
+
+  const pendingKeysAfter = new Set(afterClear.map((r) => `${r.ref.environmentId}:${r.ref.threadId}`));
+  const partitionedAfter = partitionSidebarThreads({
+    pinned: [],
+    active: [threadA, threadB],
+    working: [],
+    snoozed: [],
+    settled: [],
+    allThreads: [threadA, threadB],
+    connectedEnvironmentIds: ["env-1", "env-2"],
+    isSnoozed: () => false,
+    pendingKeys: pendingKeysAfter,
+    getKey: (t) => `${t.environmentId}:${t.id}`,
+  });
+  assert.equal(partitionedAfter.active.length, 1);
+  assert.equal(partitionedAfter.active[0].id, "t-closed");
+});
+
+test("handleEmbedWidgetMessage delivers t3:send_message and t3:draft_message with origin checks and avoids double-handling", async () => {
+  let submitsA = 0;
+  const textareaA = makeFakeTextarea();
+  const submitA = {
+    disabled: false,
+    getAttribute: () => null,
+    click() {
+      submitsA += 1;
+    },
+  };
+  const paneA = makeFakePane({ chatKey: "env-1:t-a", active: true, composer: textareaA, submitButton: submitA });
+  const { frame: embedFrame, contentWindow: embedWin, posted } = makeFakeEmbedFrame({
+    origin: "https://widgets.example.com",
+    pane: paneA,
+  });
+
+  const panes = [paneA];
+  const doc = makeFakeDocument({ panes, frames: [embedFrame] });
+  const bridge = createComposerBridge({ documentImpl: doc, windowImpl: {} });
+
+  // Wrong origin rejected
+  assert.equal(
+    handleEmbedWidgetMessage({
+      source: embedWin,
+      origin: "https://evil.example.com",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:send_message", text: "blocked", requestId: "r-bad" },
+    }, {
+      iframeWindow: embedWin,
+      widgetOrigin: "https://widgets.example.com",
+      widgetId: "w-1",
+      chatKey: "env-1:t-a",
+      composerBridge: bridge,
+      documentImpl: doc,
+    }),
+    false,
+  );
+  assert.equal(textareaA.value, "");
+  assert.equal(posted.length, 0);
+
+  // Same-thread draft & send succeed with protocol ack
+  assert.equal(
+    handleEmbedWidgetMessage({
+      source: embedWin,
+      origin: "https://widgets.example.com",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:draft_message", text: "Option A", requestId: "r-draft" },
+    }, {
+      iframeWindow: embedWin,
+      widgetOrigin: "https://widgets.example.com",
+      widgetId: "w-1",
+      chatKey: "env-1:t-a",
+      composerBridge: bridge,
+      documentImpl: doc,
+    }),
+    true,
+  );
+  assert.equal(textareaA.value, "Option A");
+  assert.deepEqual(posted.at(-1), {
+    targetOrigin: "https://widgets.example.com",
+    message: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:composer_result",
+      requestId: "r-draft",
+      ok: true,
+      action: "draft",
+    },
+  });
+
+  // createComposerMessageListener does NOT double-handle protocol-tagged messages from EmbedWidgetFrame
+  const listener = createComposerMessageListener({
+    windowImpl: {},
+    documentImpl: doc,
+    composerBridge: bridge,
+  });
+  listener.onMessage({
+    source: embedWin,
+    origin: "https://widgets.example.com",
+    data: { protocol: WIDGET_PROTOCOL, type: "t3:send_message", text: "Should be skipped by global listener", requestId: "r-skip" },
+  });
+  assert.equal(submitsA, 0);
+
+  // Cross-thread send navigates to target thread, waits for composer mount, delivers, and posts ack
+  let submitsB = 0;
+  const textareaB = makeFakeTextarea();
+  const submitB = {
+    disabled: false,
+    getAttribute: () => null,
+    click() {
+      submitsB += 1;
+    },
+  };
+  const openedTargets = [];
+  const openThread = (target) => {
+    openedTargets.push(target);
+    setTimeout(() => {
+      panes.push(makeFakePane({
+        chatKey: `${target.environmentId}:${target.threadId}`,
+        active: true,
+        composer: textareaB,
+        submitButton: submitB,
+      }));
+    }, 25);
+    return { ok: true };
+  };
+
+  const crossResult = await deliverComposerMessage({
+    action: "send",
+    source: embedWin,
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:send_message",
+      href: "t3-thread://v2/env-2/t-b",
+      text: "Approved from Inbox",
+      requestId: "r-cross-1",
+    },
+    owningChatKey: "env-1:t-a",
+    composerBridge: bridge,
+    documentImpl: doc,
+    windowImpl: {},
+    openThread,
+    mountTimeoutMs: 500,
+    pollIntervalMs: 10,
+  });
+
+  assert.deepEqual(openedTargets, [{ environmentId: "env-2", threadId: "t-b" }]);
+  assert.deepEqual(crossResult, { ok: true, action: "send" });
+  assert.equal(textareaB.value, "Approved from Inbox");
+  assert.equal(submitsB, 1);
+
+  // Cross-thread send timeout returns composer_not_found cleanly
+  const timeoutResult = await deliverComposerMessage({
+    action: "send",
+    source: embedWin,
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:send_message",
+      chatKey: "env-3:t-missing",
+      text: "Will timeout",
+      requestId: "r-cross-timeout",
+    },
+    owningChatKey: "env-1:t-a",
+    composerBridge: bridge,
+    documentImpl: doc,
+    windowImpl: {},
+    openThread: () => ({ ok: true }),
+    mountTimeoutMs: 60,
+    pollIntervalMs: 15,
+  });
+  assert.deepEqual(timeoutResult, { ok: false, error: "composer_not_found" });
+});
