@@ -10,6 +10,7 @@ def patch_pending(patch, add_module):
         ("function Yae(e){", "const trialPendingAtom=createTrialPendingAtom("
          "oo,Y,km.threadShellsAtom,$d.connectedEnvironmentIdsAtom,E1.quietThreadAtom,$d.environmentIdsAtom);"
          "function trialUsePendingRequests(){return vf(trialPendingAtom);}"
+         "function trialUseThreadShells(){return vf(km.threadShellsAtom);}"
          "function Yae(e){"),
     ], prefix='import {createTrialPendingAtom,pendingThreadGroups,pendingFallbackRow,selectPendingThread}'
     ' from "./trial-pending-requests.js";\n'
