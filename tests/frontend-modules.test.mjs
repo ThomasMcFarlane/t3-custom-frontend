@@ -3311,3 +3311,62 @@ test("mo-kxzlvr: 3-level recursive expand/collapse chevrons toggle subtrees at e
     assert.equal(l2Reopened.hasSubagentToggle, true);
   });
 });
+
+test("mo-2x0tyc: level-1 chevron aligns over project icon in compact and non-compact modes; nested chevrons sit inside the row", () => {
+  const css = readFileSync(new URL("../src/chat-splits.css", import.meta.url), "utf8");
+
+  // Shared .t3-orchestrator-toggle rule: inside-row left >= 0 aligned over the 16px project icon,
+  // and top anchored to Row 1 (not 50% of multi-line non-compact card height).
+  const toggleMatch = css.match(/^\.t3-orchestrator-toggle\s*\{([^}]+)\}/m);
+  assert.ok(toggleMatch, "expected .t3-orchestrator-toggle rule");
+  const toggleBody = toggleMatch[1];
+  assert.match(toggleBody, /left:\s*calc\(var\(--sidebar-row-content-inset,\s*0\.625rem\)\s*-\s*3px\)/);
+  assert.doesNotMatch(toggleBody, /left:\s*-/);
+  assert.match(toggleBody, /top:\s*calc\(0\.125rem\s*\+\s*var\(--sidebar-content-inset,\s*0\.5rem\)\s*\+\s*0\.625rem\)/);
+  assert.doesNotMatch(toggleBody, /top:\s*50%/);
+  assert.match(toggleBody, /width:\s*22px/);
+  assert.match(toggleBody, /height:\s*22px/);
+  // Opaque row-matched surface so project icon / nested title text never bleeds through.
+  assert.match(toggleBody, /background-color:\s*var\(--sidebar,/);
+  assert.match(toggleBody, /background-image:\s*linear-gradient\(/);
+
+  // Nested chevrons must NOT be placed in the negative left indentation gutter,
+  // and .t3-orchestrator-child keeps overflow-x: clip without an overflow: visible hack.
+  assert.doesNotMatch(css, /\.t3-orchestrator-child[^{]*\.t3-orchestrator-toggle\s*\{[^}]*left:\s*-/);
+  assert.doesNotMatch(css, /\.t3-orchestrator-child\.t3-orchestrator-has-children\s*\{[^}]*overflow:\s*visible/);
+
+  // Both compact and non-compact modes render .t3-orchestrator-toggle inside level-1 and nested rows.
+  const jsx = (type, props, key) => ({ type, props, key });
+  const findNodes = (node, predicate, out = []) => {
+    if (!node || typeof node !== "object") return out;
+    if (Array.isArray(node)) {
+      for (const item of node) findNodes(item, predicate, out);
+      return out;
+    }
+    if (predicate(node)) out.push(node);
+    if (node.props?.children) findNodes(node.props.children, predicate, out);
+    return out;
+  };
+
+  for (const compact of [false, true]) {
+    const parentEl = orchestratorParentRow(jsx, "hq0:l1", jsx("div", { "data-testid": "sidebar-row-card" }), {
+      expanded: true,
+      childCount: 1,
+      compact,
+    });
+    assert.equal(parentEl.props["data-t3-compact"], compact ? "true" : "false");
+    assert.equal(parentEl.props.className.includes("t3-compact-row"), compact);
+    const parentToggle = findNodes(parentEl, (n) => n.type === "button" && n.props?.className === "t3-orchestrator-toggle");
+    assert.equal(parentToggle.length, 1);
+
+    const childEl = orchestratorChildRow(jsx, "hq0:l1", "hq0:l2", jsx("div", { "data-testid": "sidebar-row-card" }), {
+      expanded: true,
+      childCount: 1,
+      compact,
+    });
+    assert.equal(childEl.props["data-t3-compact"], compact ? "true" : "false");
+    assert.equal(childEl.props.className.includes("t3-compact-row"), compact);
+    const childToggle = findNodes(childEl, (n) => n.type === "button" && n.props?.className === "t3-orchestrator-toggle");
+    assert.equal(childToggle.length, 1);
+  }
+});

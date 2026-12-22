@@ -601,9 +601,9 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 }
 .t3-orchestrator-toggle {
   position: absolute;
-  left: 4px;
-  top: 50%;
-  z-index: 2;
+  left: calc(var(--sidebar-row-content-inset, 0.625rem) - 3px);
+  top: calc(0.125rem + var(--sidebar-content-inset, 0.5rem) + 0.625rem);
+  z-index: 20;
   display: inline-grid;
   flex: none;
   place-items: center;
@@ -612,7 +612,9 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   padding: 0;
   border: 0;
   border-radius: 5px;
-  background: var(--sidebar-accent, var(--accent));
+  background-color: var(--sidebar, var(--card, var(--background)));
+  background-image: linear-gradient(var(--sidebar-accent, var(--accent)), var(--sidebar-accent, var(--accent)));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent);
   color: var(--muted-foreground);
   font-size: 11px;
   line-height: 1;
@@ -642,7 +644,11 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   pointer-events: auto;
 }
 .t3-orchestrator-toggle:hover {
-  background: var(--accent);
+  background-color: var(--sidebar, var(--card, var(--background)));
+  background-image: linear-gradient(
+    color-mix(in srgb, var(--foreground) 12%, var(--sidebar-accent, var(--accent))),
+    color-mix(in srgb, var(--foreground) 12%, var(--sidebar-accent, var(--accent)))
+  );
   color: var(--foreground);
 }
 .t3-orchestrator-toggle:focus-visible {
@@ -664,6 +670,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
     transform: none;
     margin-right: 2px;
     background: transparent;
+    box-shadow: none;
     opacity: 1;
     pointer-events: auto;
   }
@@ -750,18 +757,6 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   min-width: 0;
   padding-left: 0;
   overflow-x: clip;
-}
-.t3-orchestrator-child.t3-orchestrator-has-children {
-  overflow: visible;
-}
-.t3-orchestrator-child.t3-orchestrator-has-children > .t3-thread-drag > .t3-orchestrator-main {
-  overflow-x: clip;
-}
-.t3-orchestrator-child > .t3-thread-drag > .t3-orchestrator-toggle {
-  left: -14px;
-  top: 15px;
-  width: 20px;
-  height: 20px;
 }
 .t3-orchestrator-child[data-t3-active="true"] {
   border-radius: 6px;
