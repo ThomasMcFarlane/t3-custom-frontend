@@ -547,6 +547,7 @@ export function createAttentionFeedRegistry({
   const listeners = new Set();
   let snapshot = EMPTY_LIST;
   let listening = false;
+  let explicitStartCount = 0;
 
   function rebuildSnapshot() {
     const list = [...feedsById.values()];
@@ -718,24 +719,35 @@ export function createAttentionFeedRegistry({
     unregister(data.id ?? data.feedId);
   }
 
+  function syncListening() {
+    const shouldListen = explicitStartCount > 0 || listeners.size > 0;
+    if (shouldListen && !listening) {
+      listening = true;
+      windowImpl?.addEventListener?.("message", onMessage);
+    } else if (!shouldListen && listening) {
+      listening = false;
+      windowImpl?.removeEventListener?.("message", onMessage);
+    }
+  }
+
   function start() {
-    if (listening) return;
-    listening = true;
-    windowImpl?.addEventListener?.("message", onMessage);
+    explicitStartCount += 1;
+    syncListening();
   }
 
   function stop() {
-    if (!listening) return;
-    listening = false;
-    windowImpl?.removeEventListener?.("message", onMessage);
+    if (explicitStartCount > 0) {
+      explicitStartCount -= 1;
+    }
+    syncListening();
   }
 
   function subscribe(listener) {
-    if (listeners.size === 0) start();
     listeners.add(listener);
+    syncListening();
     return () => {
       listeners.delete(listener);
-      if (listeners.size === 0) stop();
+      syncListening();
     };
   }
 

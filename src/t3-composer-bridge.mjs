@@ -824,7 +824,15 @@ export function createComposerMessageListener({
     });
 
     if (outcome && typeof outcome.then === "function") {
-      outcome.then((resolved) => replyResult(source, event.origin, requestId, resolved));
+      outcome
+        .then((resolved) => replyResult(source, event.origin, requestId, resolved))
+        .catch((err) => {
+          replyResult(source, event.origin, requestId, {
+            protocol: WIDGET_PROTOCOL,
+            ok: false,
+            error: err?.message || "Delivery failed",
+          });
+        });
       return;
     }
 

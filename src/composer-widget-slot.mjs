@@ -758,7 +758,9 @@ export function handleEmbedWidgetMessage(event, {
     };
 
     if (outcome && typeof outcome.then === "function") {
-      outcome.then(sendAck);
+      outcome.then(sendAck).catch((err) => {
+        sendAck({ ok: false, error: err?.message || "Delivery failed" });
+      });
     } else {
       sendAck(outcome);
     }

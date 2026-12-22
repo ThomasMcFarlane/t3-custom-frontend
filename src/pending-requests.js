@@ -175,6 +175,7 @@ function scopedRequest(request, ref, title) {
 // The unfiltered shell feed includes children and hidden projects.
 // Only shells with a request or threads with a known outstanding request need detail streams.
 let publishOpenCards = () => {};
+const activeAttentionUnsubscribes = new WeakMap();
 
 export function createTrialPendingAtom(
   makeAtom,
@@ -188,10 +189,22 @@ export function createTrialPendingAtom(
   const openCards = new Map();
   const openCardsAtom = makeAtom(empty);
   const widgetAttentionAtom = makeAtom(attentionStore?.getSnapshot?.() ?? empty);
-  if (typeof attentionStore?.subscribe === "function") {
-    attentionStore.subscribe(() => {
+  let unsubscribeAttention = null;
+  const dispose = () => {
+    if (!unsubscribeAttention) return;
+    const unsub = unsubscribeAttention;
+    unsubscribeAttention = null;
+    if (attentionStore && activeAttentionUnsubscribes.get(attentionStore) === dispose) {
+      activeAttentionUnsubscribes.delete(attentionStore);
+    }
+    unsub();
+  };
+  if (attentionStore && typeof attentionStore.subscribe === "function") {
+    activeAttentionUnsubscribes.get(attentionStore)?.();
+    unsubscribeAttention = attentionStore.subscribe(() => {
       registry.set(widgetAttentionAtom, attentionStore.getSnapshot());
     });
+    activeAttentionUnsubscribes.set(attentionStore, dispose);
   }
   const latestShellKeyByThreadId = new Map();
   setHostThreadIdResolver((threadId) => {
@@ -204,7 +217,7 @@ export function createTrialPendingAtom(
     registry.set(openCardsAtom, [...openCards.values()].flat());
   };
   let previous = [];
-  return makeAtom(get => {
+  const pendingAtom = makeAtom(get => {
     const connected = new Set(get(connectedIdsAtom));
     const known = new Set(get(knownIdsAtom));
     const visibleCards = get(openCardsAtom).filter(card => connected.has(card.ref.environmentId));
@@ -313,6 +326,15 @@ export function createTrialPendingAtom(
     latestRequests = next;
     return next;
   });
+  if (
+    pendingAtom
+    && (typeof pendingAtom === "object" || typeof pendingAtom === "function")
+    && Object.isExtensible(pendingAtom)
+    && !("dispose" in pendingAtom)
+  ) {
+    pendingAtom.dispose = dispose;
+  }
+  return pendingAtom;
 }
 
 // Opening a chat discovers cards absent from the shell. Keep watching while they are pending.
@@ -380,7 +402,7 @@ function entryMatches(entry, request) {
 
 export function revealTrialTimelineRequest(React, request, threadKey, rows, hasFallback, listRef, viewportRef, toggleGroup) {
   const revealed = React.useRef(null);
-  const index = request && request.kind !== "question" ? rows.findIndex(row =>
+  const index = request && request.kind !== "question" && request.kind !== "widget_attention" ? rows.findIndex(row =>
     row.projectedItem?.item.id === request.id ||
     (row.kind === "work" && row.groupedEntries.some(entry => entryMatches(entry, request))) ||
     (row.kind === "work-live" && entryMatches(row.entry, request))) : -1;
@@ -390,7 +412,7 @@ export function revealTrialTimelineRequest(React, request, threadKey, rows, hasF
         row.groupedEntries.some(entry => entryMatches(entry, request)))
     : undefined;
   React.useEffect(() => {
-    if (!request || revealed.current === request || (index < 0 && !hasFallback && !group)) return;
+    if (!request || request.kind === "widget_attention" || revealed.current === request || (index < 0 && !hasFallback && !group)) return;
     if (group) {
       toggleGroup(group.groupId, group.id);
       return;

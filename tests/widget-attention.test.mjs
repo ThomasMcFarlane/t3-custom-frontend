@@ -21,7 +21,11 @@ import {
   createComposerMessageListener,
   deliverComposerMessage,
 } from "../src/t3-composer-bridge.mjs";
-import { createTrialPendingAtom, pendingThreadGroups } from "../src/pending-requests.js";
+import {
+  createTrialPendingAtom,
+  pendingThreadGroups,
+  revealTrialTimelineRequest,
+} from "../src/pending-requests.js";
 import { partitionSidebarThreads } from "../src/sidebar-sections.js";
 import { extractWidgetDirectives } from "../src/reply-chips.mjs";
 
@@ -672,4 +676,282 @@ test("handleEmbedWidgetMessage delivers t3:send_message and t3:draft_message wit
     pollIntervalMs: 15,
   });
   assert.deepEqual(timeoutResult, { ok: false, error: "composer_not_found" });
+});
+
+test("revealTrialTimelineRequest no-ops safely for widget_attention requests even with hasFallback=true", () => {
+  const prevRaf = globalThis.requestAnimationFrame;
+  let rafCalls = 0;
+  let queryCalls = 0;
+  let navigateCalls = 0;
+  let scrollCalls = 0;
+  let toggleCalls = 0;
+
+  globalThis.requestAnimationFrame = () => {
+    rafCalls += 1;
+    return 1;
+  };
+
+  try {
+    const fakeReact = {
+      useRef(initial) {
+        return { current: initial };
+      },
+      useEffect(fn) {
+        fn();
+      },
+    };
+    const request = {
+      id: "widget-attention:inbox-feed",
+      kind: "widget_attention",
+      ref: { environmentId: "env-1", threadId: "t-1" },
+      threadKey: "env-1:t-1",
+      key: JSON.stringify(["env-1", "t-1", "widget-attention:inbox-feed"]),
+    };
+    const rows = [
+      {
+        id: "row-1",
+        projectedItem: { item: { id: "widget-attention:inbox-feed" } },
+      },
+    ];
+    const listRef = {
+      current: {
+        getScrollableNode() {
+          return {
+            isConnected: true,
+            querySelector() {
+              queryCalls += 1;
+              return null;
+            },
+          };
+        },
+        scrollToIndex() {
+          scrollCalls += 1;
+          return Promise.resolve();
+        },
+      },
+    };
+    const viewportRef = {
+      current: {
+        navigate() {
+          navigateCalls += 1;
+        },
+      },
+    };
+
+    revealTrialTimelineRequest(
+      fakeReact,
+      request,
+      "env-1:t-1",
+      rows,
+      true,
+      listRef,
+      viewportRef,
+      () => {
+        toggleCalls += 1;
+      },
+    );
+
+    assert.equal(rafCalls, 0);
+    assert.equal(queryCalls, 0);
+    assert.equal(navigateCalls, 0);
+    assert.equal(scrollCalls, 0);
+    assert.equal(toggleCalls, 0);
+  } finally {
+    globalThis.requestAnimationFrame = prevRaf;
+  }
+});
+
+test("createAttentionFeedRegistry keeps window message listener active across subscribe/unsubscribe while start() holds it", () => {
+  const listeners = new Set();
+  const addCalls = [];
+  const removeCalls = [];
+  const fakeWindow = {
+    location: { origin: "https://t3.example.com" },
+    addEventListener(type, fn) {
+      addCalls.push(type);
+      listeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      removeCalls.push(type);
+      listeners.delete(fn);
+    },
+  };
+
+  const registry = createAttentionFeedRegistry({
+    windowImpl: fakeWindow,
+    storage: makeMemoryStorage(),
+    isTrustedFrame: () => true,
+  });
+
+  // Explicit start attaches listener once.
+  registry.start();
+  assert.equal(listeners.size, 1);
+  assert.equal(addCalls.length, 1);
+  assert.equal(removeCalls.length, 0);
+
+  // Subscribing and unsubscribing must NOT tear down the listener while start() is active.
+  const unsub = registry.subscribe(() => {});
+  assert.equal(listeners.size, 1);
+  assert.equal(addCalls.length, 1);
+
+  unsub();
+  assert.equal(listeners.size, 1);
+  assert.equal(removeCalls.length, 0);
+
+  // Stop while no subscribers remain detaches the listener.
+  registry.stop();
+  assert.equal(listeners.size, 0);
+  assert.equal(removeCalls.length, 1);
+
+  // Conversely, stop() must NOT detach while a subscriber is still active.
+  registry.start();
+  const unsub2 = registry.subscribe(() => {});
+  assert.equal(listeners.size, 1);
+  registry.stop();
+  assert.equal(listeners.size, 1);
+  unsub2();
+  assert.equal(listeners.size, 0);
+});
+
+test("createTrialPendingAtom disposes previous attentionStore subscription and exposes dispose()", () => {
+  let subscriberCount = 0;
+  const storeListeners = new Set();
+  const fakeStore = {
+    getSnapshot() {
+      return [];
+    },
+    subscribe(fn) {
+      storeListeners.add(fn);
+      subscriberCount = storeListeners.size;
+      return () => {
+        storeListeners.delete(fn);
+        subscriberCount = storeListeners.size;
+      };
+    },
+  };
+
+  const makeAtom = (val) => (typeof val === "function" ? { read: val } : { value: val });
+  const registry = { set() {} };
+  const shellsAtom = makeAtom([]);
+  const connectedIdsAtom = makeAtom([]);
+  const knownIdsAtom = makeAtom([]);
+  const detailAtom = () => makeAtom(null);
+
+  const atom1 = createTrialPendingAtom(makeAtom, registry, shellsAtom, connectedIdsAtom, detailAtom, knownIdsAtom, fakeStore);
+  assert.equal(subscriberCount, 1);
+  assert.equal(typeof atom1.dispose, "function");
+
+  // Re-invoking with the same store replaces the prior subscription rather than leaking.
+  const atom2 = createTrialPendingAtom(makeAtom, registry, shellsAtom, connectedIdsAtom, detailAtom, knownIdsAtom, fakeStore);
+  assert.equal(subscriberCount, 1);
+
+  atom2.dispose();
+  assert.equal(subscriberCount, 0);
+});
+
+test("handleEmbedWidgetMessage and createComposerMessageListener catch async delivery rejections and post error result", async () => {
+  const textareaA = makeFakeTextarea();
+  const paneA = makeFakePane({ chatKey: "env-1:t-a", active: true, composer: textareaA });
+  const { frame: embedFrame, contentWindow: embedWin, posted: embedPosted } = makeFakeEmbedFrame({
+    origin: "https://widgets.example.com",
+    pane: paneA,
+  });
+
+  const panes = [paneA];
+  const doc = makeFakeDocument({ panes, frames: [embedFrame] });
+
+  const rejectingBridge = {
+    hasSeenSendId: () => false,
+    draft() {
+      throw new Error("Boom draft failure");
+    },
+    send() {
+      throw new Error("Boom send failure");
+    },
+  };
+
+  const openThreadMountLater = (target) => {
+    setTimeout(() => {
+      panes.push(makeFakePane({
+        chatKey: `${target.environmentId}:${target.threadId}`,
+        active: true,
+        composer: makeFakeTextarea(),
+      }));
+    }, 15);
+    return { ok: true };
+  };
+
+  // 1) handleEmbedWidgetMessage catches async rejection and posts t3:composer_result with error.
+  const handled = handleEmbedWidgetMessage({
+    source: embedWin,
+    origin: "https://widgets.example.com",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:send_message",
+      chatKey: "env-2:t-reject-embed",
+      text: "Trigger async rejection",
+      requestId: "req-err-1",
+    },
+  }, {
+    iframeWindow: embedWin,
+    widgetOrigin: "https://widgets.example.com",
+    widgetId: "w-err",
+    chatKey: "env-1:t-a",
+    composerBridge: rejectingBridge,
+    documentImpl: doc,
+    windowImpl: {},
+    openThread: openThreadMountLater,
+  });
+  assert.equal(handled, true);
+
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(embedPosted.at(-1), {
+    targetOrigin: "https://widgets.example.com",
+    message: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:composer_result",
+      requestId: "req-err-1",
+      ok: false,
+      error: "Boom send failure",
+    },
+  });
+
+  // 2) createComposerMessageListener catches async rejection and posts t3:composer_result with error.
+  const listenerPosted = [];
+  const sandboxWin = {
+    closed: false,
+    postMessage(message, targetOrigin) {
+      listenerPosted.push({ message, targetOrigin });
+    },
+  };
+  const listener = createComposerMessageListener({
+    windowImpl: {},
+    documentImpl: doc,
+    composerBridge: rejectingBridge,
+    openThread: openThreadMountLater,
+    isTrustedFrame: (src) => src === sandboxWin,
+  });
+
+  listener.onMessage({
+    source: sandboxWin,
+    origin: "null",
+    data: {
+      type: "t3:draft_message",
+      chatKey: "env-2:t-reject-listener",
+      text: "Trigger listener rejection",
+      requestId: "req-err-2",
+    },
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(listenerPosted.at(-1), {
+    targetOrigin: "*",
+    message: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:composer_result",
+      requestId: "req-err-2",
+      ok: false,
+      error: "Boom draft failure",
+    },
+  });
 });
