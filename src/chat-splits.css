@@ -168,6 +168,16 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   border-radius: 6px;
   background: color-mix(in srgb, var(--ring) 12%, transparent);
 }
+.t3-thread-drag-host[data-t3-thread-drop="before"],
+.t3-custom-thread-row[data-t3-thread-drop="before"],
+.t3-orchestrator-row[data-t3-thread-drop="before"] {
+  box-shadow: inset 0 2px 0 var(--ring);
+}
+.t3-thread-drag-host[data-t3-thread-drop="after"],
+.t3-custom-thread-row[data-t3-thread-drop="after"],
+.t3-orchestrator-row[data-t3-thread-drop="after"] {
+  box-shadow: inset 0 -2px 0 var(--ring);
+}
 
 .t3-section-actions {
   display: inline-flex;
