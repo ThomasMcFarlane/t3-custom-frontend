@@ -10,7 +10,39 @@ export const ACTIVE_VOICE_PHASES = new Set([
   "post-processing",
 ]);
 
+export const VOICE_ACTIVE_REGISTRY_KEY = Symbol.for("t3.custom.hasActiveVoiceSession");
+
 const pendingDisposeCleanups = new WeakMap();
+const trackedSessionMaps = new Set();
+
+export function hasActiveVoiceSession(sessionMaps = trackedSessionMaps) {
+  for (const sessions of sessionMaps) {
+    if (!sessions || typeof sessions.keys !== "function") continue;
+    for (const session of sessions.keys()) {
+      if (shouldPreserveVoiceSession(session)) return true;
+    }
+  }
+  return false;
+}
+
+export function getActiveVoiceSessionPhases(sessionMaps = trackedSessionMaps) {
+  const phases = [];
+  for (const sessions of sessionMaps) {
+    if (!sessions || typeof sessions.keys !== "function") continue;
+    for (const session of sessions.keys()) {
+      if (shouldPreserveVoiceSession(session)) {
+        phases.push(session?.state?.phase ?? "active");
+      }
+    }
+  }
+  return phases;
+}
+
+export function resetTrackedVoiceSessionsForTests() {
+  trackedSessionMaps.clear();
+}
+
+globalThis[VOICE_ACTIVE_REGISTRY_KEY] = () => hasActiveVoiceSession();
 
 export function isVoiceSessionActive(session) {
   const phase = session?.state?.phase;
@@ -86,6 +118,7 @@ export function selectVoiceSession(sessions, key, ready) {
 }
 
 export function acquireVoiceSession(sessions, listeners, key, createSession) {
+  trackedSessionMaps.add(sessions);
   let session = null;
   for (const existing of sessions.keys()) {
     if (matchVoiceSession(existing, key)) {

@@ -197,5 +197,6 @@ def apply_splits(dist: Path, write_changed) -> None:
         '    <link rel="stylesheet" href="/assets/chat-splits.css">\n'
         '    <link rel="stylesheet" href="/assets/reply-chips.css">\n'
         '    <link rel="stylesheet" href="/assets/composer-widget-slot.css">\n'
+        '    <link rel="stylesheet" href="/assets/reload-guard.css">\n'
         '  </head>',
     ))
