@@ -5,6 +5,7 @@ import {
   getAttentionFeedRegistry,
   getHostThreadIdResolver,
 } from "./widget-attention.mjs";
+import { getRuntimeConfigStore } from "./composer-widget-slot.mjs";
 
 const storageKey = "t3code:hosted-chat-splits:v1";
 const maxSavedTreeDepth = 256;
@@ -648,6 +649,7 @@ export function createSplitWorkspace({
       };
       const feedRegistry = getAttentionFeedRegistry();
       feedRegistry.start();
+      void getRuntimeConfigStore().load();
       const disposeOpenThread = setHostOpenThreadHandler(openThread);
       const disposeComposer = installComposerBridge({
         openThread,

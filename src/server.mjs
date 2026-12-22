@@ -7,10 +7,17 @@ import {
   challengeHeader, heartbeatMs, isBackendPath, keyHeader, keyType, maxAssetBytes,
   proof, proofHeader, watchPath,
 } from "./protocol.mjs";
+import {
+  RUNTIME_CONFIG_PATH,
+  extractDefaultWidgetsFromPayload,
+  mergeDefaultWidgetLists,
+} from "./t3-composer-bridge.mjs";
 
 const {
   ASSET_DIR, FRONTEND_HOST, FRONTEND_PORT, METRICS_PORT, SIGNING_KEY_FILE,
+  T3_INFINITY_CONFIG_FILE, T3_INFINITY_DEFAULT_WIDGETS,
 } = process.env;
+const configFilePath = T3_INFINITY_CONFIG_FILE || "/etc/t3-infinity/config.json";
 const assetDir = ASSET_DIR ?? "/assets";
 const manifest = readFileSync(join(assetDir, "assets.json"));
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
@@ -79,6 +86,47 @@ const heartbeat = setInterval(() => {
 }, heartbeatMs);
 heartbeat.unref();
 
+function loadRuntimeConfig() {
+  let fileWidgets = [];
+  if (configFilePath) {
+    try {
+      const rawFile = readFileSync(configFilePath, "utf8");
+      fileWidgets = extractDefaultWidgetsFromPayload(JSON.parse(rawFile));
+    } catch (error) {
+      if (error?.code !== "ENOENT") {
+        console.warn(`t3-infinity: failed to load config file ${configFilePath}: ${error?.message ?? error}`);
+      }
+    }
+  }
+
+  let envWidgets = [];
+  if (typeof T3_INFINITY_DEFAULT_WIDGETS === "string" && T3_INFINITY_DEFAULT_WIDGETS.trim()) {
+    try {
+      envWidgets = extractDefaultWidgetsFromPayload(JSON.parse(T3_INFINITY_DEFAULT_WIDGETS));
+    } catch (error) {
+      console.warn(`t3-infinity: failed to parse T3_INFINITY_DEFAULT_WIDGETS: ${error?.message ?? error}`);
+    }
+  }
+
+  const defaultWidgets = mergeDefaultWidgetLists(fileWidgets, envWidgets);
+  return { defaultWidgets };
+}
+
+function sendRuntimeConfig(response, challenge, target) {
+  const type = "application/json; charset=utf-8";
+  const body = Buffer.from(JSON.stringify(loadRuntimeConfig()), "utf8");
+  const digest = sha256(body);
+  response.writeHead(200, {
+    [challengeHeader]: instance,
+    [proofHeader]: signature(challenge, instance, target, 200, type, digest),
+    "Cache-Control": "no-store",
+    "Content-Type": type,
+    "Content-Length": body.byteLength,
+  });
+  count(200);
+  response.end(body);
+}
+
 function sendAsset(request, response, challenge, target, path) {
   const asset = assets.get(path === "/" ? "/index.html" : path) ??
     (request.headers.accept?.includes("text/html") && !path.startsWith("/assets/") && !extname(path)
@@ -130,6 +178,10 @@ const frontend = createServer({ headersTimeout: 5_000, requestTimeout: 10_000 },
   }
   if (target === watchPath) {
     openWatch(response, challenge);
+    return;
+  }
+  if (path === RUNTIME_CONFIG_PATH) {
+    sendRuntimeConfig(response, challenge, target);
     return;
   }
   sendAsset(request, response, challenge, target, path);

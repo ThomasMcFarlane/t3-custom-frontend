@@ -3,19 +3,27 @@ import test from "node:test";
 
 import {
   DEFAULT_EMBED_HEIGHT,
+  DEFAULT_WIDGETS_STORAGE_KEY,
   MIN_WIDGET_HEIGHT,
   PINNED_WIDGET_STORAGE_PREFIX,
+  RUNTIME_CONFIG_PATH,
   WIDGET_PROTOCOL,
   buildEmbedUrl,
   buildWidgetContextMessage,
   createPinnedWidgetStore,
+  createRuntimeConfigStore,
   createThemeStore,
   deriveProjectKey,
+  deriveWidgetScope,
+  expandWidgetUrlTemplate,
   handleEmbedWidgetMessage,
+  mergeDefaultAndPinnedWidgets,
   normalisePinnedWidget,
   parseAllowedWidgetUrl,
   parseWidgetStateMessage,
+  validateDefaultWidgetEntry,
 } from "../src/composer-widget-slot.mjs";
+import { createAttentionFeedRegistry } from "../src/widget-attention.mjs";
 import {
   parseOpenThreadTarget,
   parseT3ThreadHref,
@@ -742,4 +750,261 @@ test("handleEmbedWidgetMessage enforces source/origin/protocol for t3:open_threa
   );
   assert.equal(posted.at(-1).message.ok, false);
   assert.equal(posted.at(-1).message.requestId, "nav-after-dispose");
+});
+
+test("deriveWidgetScope and expandWidgetUrlTemplate handle inbox, project, thread scopes and plain URLs", () => {
+  assert.equal(deriveWidgetScope({ threadTitle: "Inbox" }), "inbox");
+  assert.equal(deriveWidgetScope({ threadTitle: "  inbox  " }), "inbox");
+  assert.equal(deriveWidgetScope({ threadTitle: "t3-infinity Orchestrator" }), "project");
+  assert.equal(deriveWidgetScope({ threadTitle: ".cluster orchestrator" }), "project");
+  assert.equal(deriveWidgetScope({ threadTitle: "Implement default dock" }), "thread");
+  assert.equal(deriveWidgetScope({}), "thread");
+
+  const plainUrl = "https://widgets.example.com/dock?static=1";
+  assert.equal(
+    expandWidgetUrlTemplate(plainUrl, {
+      threadTitle: "Inbox",
+      projectKey: "Org/Repo",
+      threadId: "t-1",
+      environmentId: "hq0",
+      chatKey: "hq0:t-1",
+    }),
+    plainUrl,
+  );
+
+  const template = "https://widgets.example.com/dock?scope={scope}&project={project}&thread={threadId}&env={environmentId}&chat={chatKey}";
+  assert.equal(
+    expandWidgetUrlTemplate(template, {
+      threadTitle: "Inbox",
+      projectKey: "Org/Repo",
+      threadId: "mcp:launch:1",
+      environmentId: "hq0",
+      chatKey: "hq0:mcp:launch:1",
+    }),
+    "https://widgets.example.com/dock?scope=inbox&project=Org%2FRepo&thread=mcp%3Alaunch%3A1&env=hq0&chat=hq0%3Amcp%3Alaunch%3A1",
+  );
+  assert.equal(
+    expandWidgetUrlTemplate(template, {
+      threadTitle: "Momento Orchestrator",
+      projectKey: "DynacomSolutions/momento",
+      threadId: "t-orch",
+      environmentId: "eu3",
+      chatKey: "eu3:t-orch",
+    }),
+    "https://widgets.example.com/dock?scope=project&project=DynacomSolutions%2Fmomento&thread=t-orch&env=eu3&chat=eu3%3At-orch",
+  );
+  assert.equal(
+    expandWidgetUrlTemplate(template, {
+      threadTitle: "Fix unit tests",
+      projectName: "My Project",
+      threadId: "t-9",
+      environmentId: "hq1",
+      chatKey: "hq1:t-9",
+    }),
+    "https://widgets.example.com/dock?scope=thread&project=My%20Project&thread=t-9&env=hq1&chat=hq1%3At-9",
+  );
+});
+
+test("validateDefaultWidgetEntry rejects unsafe schemes and non-url kinds", () => {
+  assert.equal(validateDefaultWidgetEntry({ widgetId: "x", kind: "url", title: "X", url: "javascript:alert(1)" }), null);
+  assert.equal(validateDefaultWidgetEntry({ widgetId: "x", kind: "url", title: "X", url: "data:text/html,hi" }), null);
+  assert.equal(validateDefaultWidgetEntry({ widgetId: "x", kind: "html", title: "X", url: "https://ok.example.com" }), null);
+  assert.equal(validateDefaultWidgetEntry({ widgetId: "", kind: "url", title: "X", url: "https://ok.example.com" }), null);
+  assert.equal(
+    validateDefaultWidgetEntry({
+      widgetId: "x",
+      kind: "url",
+      title: "X",
+      url: "https://ok.example.com",
+      attentionFeed: "javascript:alert(1)",
+    }),
+    null,
+  );
+  const valid = validateDefaultWidgetEntry({
+    widgetId: "dock-1",
+    kind: "url",
+    title: "Dock",
+    url: "https://widgets.example.com/dock?scope={scope}",
+    attentionFeed: "https://widgets.example.com/feed",
+    defaultCollapsed: true,
+    scopes: ["inbox", "project", "invalid-scope"],
+  });
+  assert.deepEqual(valid, {
+    widgetId: "dock-1",
+    kind: "url",
+    title: "Dock",
+    url: "https://widgets.example.com/dock?scope={scope}",
+    attentionFeed: "https://widgets.example.com/feed",
+    defaultCollapsed: true,
+    scopes: ["inbox", "project"],
+  });
+});
+
+test("mergeDefaultAndPinnedWidgets renders defaultWidgets when pinnedWidgets is empty, filters scopes, and overrides by widgetId", () => {
+  const defaults = [
+    {
+      widgetId: "global-dock",
+      kind: "url",
+      title: "Global Dock",
+      url: "https://widgets.example.com/dock?scope={scope}&project={project}",
+      defaultCollapsed: false,
+    },
+    {
+      widgetId: "project-only",
+      kind: "url",
+      title: "Project Dock",
+      url: "https://widgets.example.com/project?project={project}",
+      scopes: ["project"],
+    },
+  ];
+
+  // Empty pinnedWidgets on a normal thread: only global-dock renders (project-only filtered out).
+  const threadMerged = mergeDefaultAndPinnedWidgets(defaults, [], {
+    chatKey: "hq0:t-1",
+    threadId: "t-1",
+    environmentId: "hq0",
+    projectKey: "Org/Repo",
+    threadTitle: "Feature work",
+  });
+  assert.equal(threadMerged.length, 1);
+  assert.equal(threadMerged[0].widgetId, "global-dock");
+  assert.equal(threadMerged[0].isDefault, true);
+  assert.equal(threadMerged[0].url, "https://widgets.example.com/dock?scope=thread&project=Org%2FRepo");
+
+  // Orchestrator thread includes project-only widget.
+  const projectMerged = mergeDefaultAndPinnedWidgets(defaults, [], {
+    chatKey: "hq0:t-orch",
+    threadId: "t-orch",
+    environmentId: "hq0",
+    projectKey: "Org/Repo",
+    threadTitle: "Repo Orchestrator",
+  });
+  assert.equal(projectMerged.length, 2);
+  assert.equal(projectMerged[0].url, "https://widgets.example.com/dock?scope=project&project=Org%2FRepo");
+  assert.equal(projectMerged[1].widgetId, "project-only");
+  assert.equal(projectMerged[1].url, "https://widgets.example.com/project?project=Org%2FRepo");
+
+  // Per-chat pinned widget with same widgetId overrides the default entry; extra pinned widgets append.
+  const customPinned = [
+    normalisePinnedWidget({
+      widgetId: "global-dock",
+      url: "https://custom.example.com/override",
+      title: "Custom Override",
+    }),
+    normalisePinnedWidget({
+      widgetId: "chat-notes",
+      html: "<p>Notes</p>",
+      title: "Notes",
+    }),
+  ];
+  const overridden = mergeDefaultAndPinnedWidgets(defaults, customPinned, {
+    chatKey: "hq0:t-1",
+    threadId: "t-1",
+    environmentId: "hq0",
+    projectKey: "Org/Repo",
+    threadTitle: "Feature work",
+  });
+  assert.equal(overridden.length, 2);
+  assert.equal(overridden[0].widgetId, "global-dock");
+  assert.equal(overridden[0].title, "Custom Override");
+  assert.equal(overridden[0].url, "https://custom.example.com/override");
+  assert.equal(overridden[0].isDefault, undefined);
+  assert.equal(overridden[1].widgetId, "chat-notes");
+  assert.equal(overridden[1].kind, "html");
+});
+
+test("createRuntimeConfigStore loads server config, merges window/localStorage overrides, and auto-registers attentionFeeds", async () => {
+  const storage = createMemoryStorage();
+  storage.setItem(
+    DEFAULT_WIDGETS_STORAGE_KEY,
+    JSON.stringify([
+      {
+        widgetId: "local-dock",
+        kind: "url",
+        title: "Local Dock",
+        url: "https://local.example.com/dock",
+        attentionFeed: "https://local.example.com/feed",
+      },
+    ]),
+  );
+
+  const feedRegistry = createAttentionFeedRegistry({
+    windowImpl: { location: { origin: "https://t3.example.com" } },
+    storage: createMemoryStorage(),
+  });
+
+  let fetchCalls = 0;
+  const fetchImpl = async (url) => {
+    fetchCalls += 1;
+    assert.equal(url, RUNTIME_CONFIG_PATH);
+    return {
+      ok: true,
+      async json() {
+        return {
+          globalWidgets: [
+            {
+              widgetId: "server-dock",
+              kind: "url",
+              title: "Server Dock",
+              url: "https://server.example.com/dock?scope={scope}",
+              attentionFeed: "https://server.example.com/attention",
+            },
+          ],
+        };
+      },
+    };
+  };
+
+  const windowImpl = {
+    location: { origin: "https://t3.example.com" },
+    __T3_INFINITY_CONFIG__: {
+      defaultWidgets: [
+        {
+          widgetId: "window-dock",
+          kind: "url",
+          title: "Window Dock",
+          url: "https://window.example.com/dock",
+        },
+      ],
+    },
+  };
+
+  const store = createRuntimeConfigStore({
+    windowImpl,
+    storage,
+    fetchImpl,
+    attentionFeedRegistry: feedRegistry,
+  });
+
+  // Sync window + localStorage widgets are immediately available and their attentionFeed is already registered.
+  assert.deepEqual(
+    store.getSnapshot().map((w) => w.widgetId),
+    ["window-dock", "local-dock"],
+  );
+  assert.deepEqual(
+    feedRegistry.getFeeds().map((f) => ({ id: f.id, url: f.url })),
+    [{ id: "local-dock", url: "https://local.example.com/feed" }],
+  );
+
+  let notifications = 0;
+  const unsub = store.subscribe(() => {
+    notifications += 1;
+  });
+  await store.load();
+  await store.load(); // Cached: only fetches once.
+  unsub();
+
+  assert.equal(fetchCalls, 1);
+  assert.equal(notifications, 1);
+  assert.deepEqual(
+    store.getSnapshot().map((w) => w.widgetId),
+    ["server-dock", "window-dock", "local-dock"],
+  );
+  assert.deepEqual(
+    feedRegistry.getFeeds().map((f) => ({ id: f.id, url: f.url })),
+    [
+      { id: "local-dock", url: "https://local.example.com/feed" },
+      { id: "server-dock", url: "https://server.example.com/attention" },
+    ],
+  );
 });

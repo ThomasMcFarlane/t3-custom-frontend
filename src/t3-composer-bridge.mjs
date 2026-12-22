@@ -1,4 +1,7 @@
 export const WIDGET_PROTOCOL = "t3.widget.v1";
+export const RUNTIME_CONFIG_PATH = "/t3-infinity-config.json";
+export const DEFAULT_WIDGETS_STORAGE_KEY = "t3-infinity.defaultWidgets";
+export const ALLOWED_WIDGET_SCOPES = Object.freeze(["inbox", "project", "thread"]);
 export const TIMELINE_MARKER_MESSAGE_TYPES = Object.freeze(["timeline_marker", "t3:timeline_marker"]);
 export const MAX_COMPOSER_TEXT_LENGTH = 65536;
 export const ALLOWED_COMPOSER_MODES = Object.freeze(["replace", "append"]);
@@ -6,6 +9,171 @@ export const ALLOWED_COMPOSER_MODES = Object.freeze(["replace", "append"]);
 const SAFE_MARKER_ICON_URL_PATTERN =
   /^(?:https?:\/\/|data:image\/(?:png|svg\+xml|webp|x-icon|vnd\.microsoft\.icon);base64,)/i;
 const UNSAFE_MARKER_ID_PATTERN = /[\u0000-\u001f\u007f]/;
+const ORCHESTRATOR_SCOPE_TITLE_PATTERN = /\bOrchestrator$/i;
+const WIDGET_URL_TEMPLATE_TOKEN_PATTERN = /\{(scope|project|threadId|environmentId|chatKey)\}/g;
+
+export function isSafeHttpUrlTemplate(rawUrl) {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || UNSAFE_MARKER_ID_PATTERN.test(trimmed)) return null;
+  const probe = trimmed.replace(WIDGET_URL_TEMPLATE_TOKEN_PATTERN, "placeholder");
+  try {
+    const parsed = new URL(probe);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (!parsed.hostname) return null;
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
+export function deriveWidgetScope({
+  scope = null,
+  threadTitle = null,
+  isInbox = false,
+  isOrchestrator = false,
+} = {}) {
+  if (typeof scope === "string" && ALLOWED_WIDGET_SCOPES.includes(scope)) {
+    return scope;
+  }
+  if (isInbox) return "inbox";
+  if (isOrchestrator) return "project";
+  const title = typeof threadTitle === "string" ? threadTitle.trim() : "";
+  if (title.toLowerCase() === "inbox") return "inbox";
+  if (ORCHESTRATOR_SCOPE_TITLE_PATTERN.test(title)) return "project";
+  return "thread";
+}
+
+export function expandWidgetUrlTemplate(templateUrl, context = {}) {
+  if (typeof templateUrl !== "string") return null;
+  const trimmed = templateUrl.trim();
+  if (!trimmed) return null;
+  if (!trimmed.includes("{")) return trimmed;
+
+  const scope = deriveWidgetScope(context);
+  const project = context.project ?? context.projectKey ?? context.projectName ?? "";
+  const replacements = {
+    scope,
+    project: String(project ?? ""),
+    threadId: String(context.threadId ?? ""),
+    environmentId: String(context.environmentId ?? ""),
+    chatKey: String(context.chatKey ?? ""),
+  };
+
+  return trimmed.replace(WIDGET_URL_TEMPLATE_TOKEN_PATTERN, (_, key) =>
+    encodeURIComponent(replacements[key] ?? ""));
+}
+
+export function validateDefaultWidgetEntry(rawEntry) {
+  if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) return null;
+
+  const rawId = typeof rawEntry.widgetId === "string" ? rawEntry.widgetId.trim() : "";
+  if (!rawId || rawId.length > 256 || UNSAFE_MARKER_ID_PATTERN.test(rawId)) return null;
+
+  if (rawEntry.kind !== undefined && rawEntry.kind !== "url") return null;
+
+  const safeUrl = isSafeHttpUrlTemplate(rawEntry.url);
+  if (!safeUrl) return null;
+
+  if (rawEntry.title !== undefined && rawEntry.title !== null && typeof rawEntry.title !== "string") {
+    return null;
+  }
+  const title = typeof rawEntry.title === "string" ? rawEntry.title.trim() : "";
+
+  let attentionFeed;
+  if (rawEntry.attentionFeed !== undefined && rawEntry.attentionFeed !== null) {
+    if (typeof rawEntry.attentionFeed !== "string") return null;
+    const trimmedFeed = rawEntry.attentionFeed.trim();
+    if (trimmedFeed) {
+      const safeFeed = isSafeHttpUrlTemplate(trimmedFeed);
+      if (!safeFeed) return null;
+      attentionFeed = safeFeed;
+    }
+  }
+
+  let defaultCollapsed;
+  if (rawEntry.defaultCollapsed !== undefined && rawEntry.defaultCollapsed !== null) {
+    if (typeof rawEntry.defaultCollapsed !== "boolean") return null;
+    defaultCollapsed = rawEntry.defaultCollapsed;
+  }
+
+  let height;
+  if (rawEntry.height !== undefined && rawEntry.height !== null) {
+    const numericHeight = Number(rawEntry.height);
+    if (Number.isFinite(numericHeight) && numericHeight > 0) {
+      height = Math.round(numericHeight);
+    }
+  }
+
+  let scopes;
+  if (rawEntry.scopes !== undefined && rawEntry.scopes !== null) {
+    if (!Array.isArray(rawEntry.scopes)) return null;
+    const seen = new Set();
+    const validScopes = [];
+    for (const scope of rawEntry.scopes) {
+      if (typeof scope !== "string") continue;
+      const trimmedScope = scope.trim();
+      if (ALLOWED_WIDGET_SCOPES.includes(trimmedScope) && !seen.has(trimmedScope)) {
+        seen.add(trimmedScope);
+        validScopes.push(trimmedScope);
+      }
+    }
+    scopes = Object.freeze(validScopes);
+  }
+
+  const entry = {
+    widgetId: rawId,
+    kind: "url",
+    title,
+    url: safeUrl,
+  };
+  if (attentionFeed !== undefined) entry.attentionFeed = attentionFeed;
+  if (defaultCollapsed !== undefined) entry.defaultCollapsed = defaultCollapsed;
+  if (height !== undefined) entry.height = height;
+  if (scopes !== undefined) entry.scopes = scopes;
+  return Object.freeze(entry);
+}
+
+export function extractDefaultWidgetsFromPayload(payload) {
+  let rawEntries = [];
+  if (Array.isArray(payload)) {
+    rawEntries = payload;
+  } else if (payload && typeof payload === "object") {
+    if (Array.isArray(payload.globalWidgets)) {
+      rawEntries = rawEntries.concat(payload.globalWidgets);
+    }
+    if (Array.isArray(payload.defaultWidgets)) {
+      rawEntries = rawEntries.concat(payload.defaultWidgets);
+    }
+  } else {
+    return Object.freeze([]);
+  }
+
+  const byId = new Map();
+  for (const raw of rawEntries) {
+    const validated = validateDefaultWidgetEntry(raw);
+    if (!validated) continue;
+    byId.set(validated.widgetId, validated);
+  }
+  return Object.freeze([...byId.values()]);
+}
+
+export function mergeDefaultWidgetLists(...lists) {
+  const order = [];
+  const byId = new Map();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) {
+      const validated = validateDefaultWidgetEntry(raw);
+      if (!validated) continue;
+      if (!byId.has(validated.widgetId)) {
+        order.push(validated.widgetId);
+      }
+      byId.set(validated.widgetId, validated);
+    }
+  }
+  return Object.freeze(order.map((id) => byId.get(id)));
+}
 
 export function parseTimelineMarkerMessage(data) {
   if (!data || typeof data !== "object" || Array.isArray(data)) return null;
