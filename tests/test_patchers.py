@@ -618,6 +618,8 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("trialGetSharedReloadGuard();", patched_preload)
         self.assertIn("trialGuardedReload(", patched_preload)
         self.assertIn("reason:`vite:preloadError`", patched_preload)
+        self.assertIn("return Boolean(trialRes.reloaded&&trialRes.result)", patched_preload)
+        self.assertNotIn("trialRes.deferred", patched_preload)
 
         patched_router = ns["ROUTER_IMPORTS"] + ns["patch_router_lazy_reload"](router_sample)
         self.assertIn("trialGuardedReload(", patched_router)

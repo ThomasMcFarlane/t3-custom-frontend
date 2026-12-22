@@ -55,7 +55,7 @@ export const ACTIVE_VOICE_DOM_SELECTORS = Object.freeze([
 ]);
 
 const COMPOSER_SCOPE_SELECTOR =
-  '[data-testid*="composer"], [data-workspace-area="composer"], [data-lexical-editor="true"], [data-t3-split-chat]';
+  '[data-testid*="composer"], [data-workspace-area="composer"], [data-lexical-editor="true"]';
 
 function isElementHiddenOrInert(element) {
   if (!element) return true;
@@ -156,11 +156,20 @@ export function hasUnsentComposerText(documentImpl = globalThis.document ?? null
 }
 
 export function hasActiveVoiceDomIndicator(documentImpl = globalThis.document ?? null) {
-  if (!documentImpl || typeof documentImpl.querySelector !== "function") return false;
+  if (!documentImpl) return false;
   for (const selector of ACTIVE_VOICE_DOM_SELECTORS) {
     try {
-      const match = documentImpl.querySelector(selector);
-      if (match && !isElementHiddenOrInert(match)) return true;
+      if (typeof documentImpl.querySelectorAll === "function") {
+        const matches = documentImpl.querySelectorAll(selector);
+        if (matches) {
+          for (const match of matches) {
+            if (match && !isElementHiddenOrInert(match)) return true;
+          }
+        }
+      } else if (typeof documentImpl.querySelector === "function") {
+        const match = documentImpl.querySelector(selector);
+        if (match && !isElementHiddenOrInert(match)) return true;
+      }
     } catch {
       continue;
     }
@@ -203,7 +212,7 @@ export function createReloadGuard({
   function isComposerFocusedAndRecentlyTyped() {
     if (now() - lastTypingAt > typingGraceMs) return false;
     const active = documentImpl?.activeElement ?? null;
-    if (!active) return false;
+    if (!active || isIgnoredInputElement(active) || isElementHiddenOrInert(active)) return false;
     return isComposerElement(active) || Boolean(active.closest?.(COMPOSER_SCOPE_SELECTOR));
   }
 
@@ -304,7 +313,7 @@ export function createReloadGuard({
     }
   }
 
-  function executeReload(run) {
+  function executeReload(run, { fallbackToLocationReload = false } = {}) {
     clearIdleTimer();
     stopPolling();
     pendingReload = null;
@@ -313,10 +322,22 @@ export function createReloadGuard({
     try {
       const result = run();
       if (result === false) {
+        if (fallbackToLocationReload && typeof windowImpl?.location?.reload === "function") {
+          windowImpl.location.reload();
+          return true;
+        }
         bypassBeforeUnload = false;
       }
       return result;
     } catch {
+      if (fallbackToLocationReload && typeof windowImpl?.location?.reload === "function") {
+        try {
+          windowImpl.location.reload();
+          return true;
+        } catch {
+          // Fall through and restore guard.
+        }
+      }
       bypassBeforeUnload = false;
       return false;
     }
@@ -325,7 +346,7 @@ export function createReloadGuard({
   function triggerPendingReloadNow() {
     if (!pendingReload) return false;
     const { run } = pendingReload;
-    return executeReload(run);
+    return executeReload(run, { fallbackToLocationReload: true });
   }
 
   function dismissPendingReload() {
@@ -407,7 +428,10 @@ export function createReloadGuard({
 
   function noteUserActivity(event) {
     const target = event?.target ?? null;
-    if (target && !isComposerElement(target) && !target.closest?.(COMPOSER_SCOPE_SELECTOR)) {
+    if (!target || isIgnoredInputElement(target) || isElementHiddenOrInert(target)) {
+      return;
+    }
+    if (!isComposerElement(target) && !target.closest?.(COMPOSER_SCOPE_SELECTOR)) {
       return;
     }
     lastTypingAt = now();

@@ -87,6 +87,9 @@ function makeFakeDom({ editors = [], voiceIndicators = [], activeElement = null 
       return makeFakeElement({ tagName: tag.toUpperCase() });
     },
     querySelectorAll(selector) {
+      if (selector.includes("speech") || selector.includes("aria-pressed")) {
+        return voiceIndicators;
+      }
       if (selector.includes("composer") || selector.includes("textbox") || selector.includes("textarea") || selector.includes("lexical") || selector.includes("split-chat")) {
         return editors;
       }
@@ -94,7 +97,7 @@ function makeFakeDom({ editors = [], voiceIndicators = [], activeElement = null 
     },
     querySelector(selector) {
       if (selector.includes("speech") || selector.includes("aria-pressed")) {
-        return voiceIndicators.find((el) => !el.hidden) ?? null;
+        return voiceIndicators[0] ?? null;
       }
       return null;
     },
@@ -465,4 +468,92 @@ test("reload-guard.css constrains banner width and wrapping for desktop and 360p
   assert.match(css, /min-width:\s*0/);
   assert.match(css, /overflow-wrap:\s*anywhere/);
   assert.match(css, /@media\s*\(max-width:\s*480px\)/);
+});
+
+test("xterm helper textarea and non-composer controls inside split panes never trip typing guard", () => {
+  const xtermTextarea = makeFakeElement({
+    tagName: "TEXTAREA",
+    value: "",
+    className: "xterm-helper-textarea",
+    closestMatches: { "data-t3-split-chat": true },
+  });
+  const splitButton = makeFakeElement({
+    tagName: "BUTTON",
+    closestMatches: { "data-t3-split-chat": true },
+  });
+  const { documentImpl, windowImpl } = makeFakeDom({
+    editors: [xtermTextarea],
+    activeElement: xtermTextarea,
+  });
+  const clock = makeFakeClock();
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+    ...clock,
+  });
+  guard.install();
+
+  documentImpl.dispatch("keydown", { target: xtermTextarea, key: "x" });
+  documentImpl.dispatch("input", { target: xtermTextarea });
+  assert.equal(guard.getBlockReason(), null);
+
+  documentImpl.activeElement = splitButton;
+  documentImpl.dispatch("keydown", { target: splitButton, key: "Enter" });
+  assert.equal(guard.getBlockReason(), null);
+
+  let ran = 0;
+  const res = guard.requestReload(() => {
+    ran += 1;
+    return true;
+  });
+  assert.equal(res.reloaded, true);
+  assert.equal(ran, 1);
+  guard.uninstall();
+});
+
+test("hasActiveVoiceDomIndicator checks all matches so a hidden split pane cannot mask a visible active indicator", () => {
+  const hiddenIndicator = makeFakeElement({
+    tagName: "BUTTON",
+    hidden: true,
+    attrs: { "data-speech-state": "recording" },
+  });
+  const visibleIndicator = makeFakeElement({
+    tagName: "BUTTON",
+    hidden: false,
+    attrs: { "data-speech-state": "recording" },
+  });
+  const { documentImpl } = makeFakeDom({
+    voiceIndicators: [hiddenIndicator, visibleIndicator],
+  });
+
+  // Even though querySelector would return the hidden first match, querySelectorAll finds the visible one.
+  assert.equal(hasActiveVoiceDomIndicator(documentImpl), true);
+});
+
+test("manual Reload now falls back to window.location.reload when deferred run() returns false", () => {
+  const composer = makeFakeElement({ tagName: "TEXTAREA", value: "Unsent text" });
+  const { documentImpl, windowImpl, body } = makeFakeDom({ editors: [composer] });
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+  });
+  guard.install();
+
+  let runCalls = 0;
+  guard.requestReload(() => {
+    runCalls += 1;
+    // Simulate sessionStorage["t3code:chunk-load-reloaded"] already set from a prior deploy.
+    return false;
+  });
+
+  assert.equal(body.children.length, 1);
+  const reloadBtn = body.children[0].children[1].children[0];
+  reloadBtn.click();
+
+  assert.equal(runCalls, 1);
+  assert.equal(windowImpl.reloadCount, 1);
+  assert.equal(body.children.length, 0);
+  guard.uninstall();
 });
