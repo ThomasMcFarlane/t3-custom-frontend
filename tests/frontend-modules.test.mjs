@@ -21,6 +21,7 @@ import { trialOrderProviders } from "../src/provider-order.js";
 import {
   CustomGroupCreator,
   appendCustomGroupContextMenu,
+  applyManualThreadOrder,
   applyOrchestratorDisplayTitle,
   assignThreadToCustomGroup,
   closeRenameCustomGroup,
@@ -40,6 +41,7 @@ import {
   getCustomGroupForThread,
   getEffectiveSectionOrder,
   getSidebarState,
+  getThreadOrderForSection,
   inboxTopRow,
   isGroupPinned,
   isInboxThread,
@@ -59,15 +61,18 @@ import {
   pinnedSection,
   reloadSidebarState,
   renameCustomGroup,
+  reorderThreadInSection,
   revealStuckHeader,
   sectionDragType,
   sectionDragWrap,
   sectionIds,
   sectionMenuPopoverStyle,
+  setNativeThreadDropHandler,
   setSectionCompact,
   sortThreadsOrchestratorFirst,
   threadDragType,
   threadDragWrap,
+  threadOrderKey,
   toggleCustomGroupExpanded,
   toggleGroupPin,
   toggleOrchestratorGroup,
@@ -428,7 +433,7 @@ test("custom groups support CRUD, localStorage persistence, and thread drag-and-
   });
 });
 
-test("priority invariants keep pending > pinned > custom groups > orchestrator hierarchy and sort orchestrators first", () => {
+test("priority invariants keep pending > custom groups > pinned > orchestrator hierarchy and sort orchestrators first", () => {
   const mk = (id, title, { projectId = "p1", updatedAt = 1000, lineage = null } = {}) => ({
     environmentId: "e1",
     id,
@@ -479,10 +484,10 @@ test("priority invariants keep pending > pinned > custom groups > orchestrator h
     customGroups: {
       groups: [{ id: "g1", name: "Focus", expanded: true }],
       assignments: {
-        // Pending and pinned threads must NOT be pulled into custom group.
+        // Pending threads must NOT be pulled into custom group (Pending urgency always wins).
         "e1:t-pend-orch": "g1",
+        // Pinned and regular threads assigned to a custom group move into that custom group.
         "e1:t-pin-new": "g1",
-        // Non-pending, non-pinned threads ARE overridden into custom group.
         "e1:t-cust-orch": "g1",
         "e1:t-cust-new": "g1",
         "e1:t-cust-old": "g1",
@@ -492,15 +497,16 @@ test("priority invariants keep pending > pinned > custom groups > orchestrator h
     routeKey: null,
   });
 
-  // Pending is excluded from pinned, custom, orchestrators, and active.
+  // Pending is excluded from pinned, custom, orchestrators, and active;
+  // custom-assigned pinned thread moved into g1.
   assert.deepEqual(
     result.pinned.map((t) => t.id),
-    ["t-pin-orch", "t-pin-new", "t-pin-old"],
+    ["t-pin-orch", "t-pin-old"],
   );
-  // Custom group has orchestrator first, then date descending, and excludes pending/pinned.
+  // Custom group has orchestrator first, then date descending (including assigned pinned thread), excluding pending.
   assert.deepEqual(
     result.customGroupThreads.get("g1").map((e) => e.thread.id),
-    ["t-cust-orch", "t-cust-new", "t-cust-old"],
+    ["t-cust-orch", "t-pin-new", "t-cust-new", "t-cust-old"],
   );
   // Orchestrator hierarchy nests same-project & lineage children in date desc order,
   // excluding custom-group-assigned threads of that project.
@@ -1739,4 +1745,474 @@ test("compact row rendering applies .t3-compact-row and preserves full title too
     assert.equal(compactChild.props["data-t3-compact"], "true");
     assert.equal(compactChild.props.title, "Child Task Full Title");
   });
+});
+
+function makeDragHarness() {
+  const data = new Map();
+  return {
+    data,
+    makeDataTransfer({ restrictGetData = false } = {}) {
+      return {
+        get types() {
+          return [...data.keys()];
+        },
+        setData: (type, value) => data.set(type, value),
+        getData: (type) => (restrictGetData ? "" : (data.get(type) ?? "")),
+        effectAllowed: "",
+        dropEffect: "",
+      };
+    },
+    makeTarget({ top = 100, height = 40 } = {}) {
+      const attrs = new Map();
+      const dataset = new Proxy({}, {
+        get: (_, prop) => attrs.get(String(prop)),
+        set: (_, prop, val) => {
+          attrs.set(String(prop), String(val));
+          return true;
+        },
+      });
+      return {
+        dataset,
+        getBoundingClientRect: () => ({ top, bottom: top + height, height, left: 0, right: 200, width: 200 }),
+        contains: () => false,
+        removeAttribute: (name) => {
+          if (name === "data-t3-thread-drop") attrs.delete("t3ThreadDrop");
+          if (name === "data-t3-section-drop") attrs.delete("t3SectionDrop");
+        },
+      };
+    },
+  };
+}
+
+test("Working and Pinned threads drag cleanly into custom groups and appear in the custom group", () => {
+  withMemoryStorage(() => {
+    const jsx = (type, props, key) => ({ type, props, key });
+    const fakeReact = {
+      createElement: (type, props, ...children) => ({
+        type,
+        key: props?.key,
+        props: { ...props, children: children.length === 1 ? children[0] : children },
+      }),
+      cloneElement: (el, props) => ({ ...el, props: { ...el.props, ...props } }),
+    };
+
+    const group = createCustomGroup("Focus");
+    const customSecId = customSectionId(group.id);
+    const workingThread = { environmentId: "e1", id: "w-1", title: "Working Build", updatedAt: 5000 };
+    const pinnedThread = { environmentId: "e1", id: "p-1", title: "Pinned Spec", updatedAt: 4000 };
+    const inboxThread = { environmentId: "e1", id: "inbox-1", title: "Inbox", updatedAt: 9000 };
+    const pendingThread = { environmentId: "e1", id: "pend-1", title: "Pending Approval", updatedAt: 8000 };
+
+    const ordered = orderSidebarSections(
+      fakeReact,
+      [
+        { key: "trial-pinned-header", props: { className: "base" } },
+        { key: "e1:p-1", props: { sortableId: "e1:p-1", thread: pinnedThread } },
+        { key: "working-shelf-header", props: { className: "base" } },
+        { key: "e1:w-1", props: { sortableId: "e1:w-1", thread: workingThread } },
+      ],
+      getSidebarState().order,
+      getSidebarState().pinnedGroups,
+      getSidebarState().customGroups.groups,
+    );
+
+    const pinnedRow = ordered.find((el) => el.key === "e1:p-1");
+    const workingRow = ordered.find((el) => el.key === "e1:w-1");
+    assert.equal(pinnedRow.props.draggable, true);
+    assert.equal(pinnedRow.props["data-t3-thread-section"], "pinned");
+    assert.equal(workingRow.props.draggable, true);
+    assert.equal(workingRow.props["data-t3-thread-section"], "working");
+
+    // Drag Working thread onto custom group header (with Electron/Chromium dragover getData restriction).
+    const harness = makeDragHarness();
+    workingRow.props.onDragStart({ dataTransfer: harness.makeDataTransfer() });
+    assert.equal(harness.data.get(threadDragType), "e1:w-1");
+
+    const customHeader = sectionDragWrap(jsx, customSecId, "Focus");
+    const hdrTarget = harness.makeTarget();
+    let dragOverPrevented = false;
+    customHeader.props.onDragOver({
+      dataTransfer: harness.makeDataTransfer({ restrictGetData: true }),
+      currentTarget: hdrTarget,
+      preventDefault: () => { dragOverPrevented = true; },
+    });
+    assert.equal(dragOverPrevented, true);
+    assert.equal(hdrTarget.dataset.t3ThreadDrop, "into");
+
+    let dropPrevented = false;
+    customHeader.props.onDrop({
+      dataTransfer: harness.makeDataTransfer(),
+      currentTarget: hdrTarget,
+      preventDefault: () => { dropPrevented = true; },
+    });
+    assert.equal(dropPrevented, true);
+    assert.equal(getSidebarState().customGroups.assignments["e1:w-1"], group.id);
+
+    // Drag Pinned thread onto custom group empty body.
+    harness.data.clear();
+    pinnedRow.props.onDragStart({ dataTransfer: harness.makeDataTransfer() });
+    const emptyBody = customGroupEmptyRow(jsx, group.id);
+    const bodyTarget = harness.makeTarget();
+    emptyBody.props.onDragOver({
+      dataTransfer: harness.makeDataTransfer({ restrictGetData: true }),
+      currentTarget: bodyTarget,
+      preventDefault: () => {},
+    });
+    assert.equal(bodyTarget.dataset.t3ThreadDrop, "into");
+    emptyBody.props.onDrop({
+      dataTransfer: harness.makeDataTransfer(),
+      currentTarget: bodyTarget,
+      preventDefault: () => {},
+    });
+    assert.equal(getSidebarState().customGroups.assignments["e1:p-1"], group.id);
+
+    // partitionSidebarThreads places both Working and Pinned threads into the custom group
+    // while keeping Inbox at top and Pending in Pending.
+    const partitioned = partitionSidebarThreads({
+      pinned: [pinnedThread, inboxThread],
+      active: [pendingThread],
+      working: [workingThread],
+      pendingKeys: new Set(["e1:pend-1"]),
+      customGroups: getSidebarState().customGroups,
+      threadOrder: getSidebarState().threadOrder,
+    });
+    assert.equal(partitioned.inboxKey, "e1:inbox-1");
+    assert.deepEqual(partitioned.pinned, []);
+    assert.deepEqual(partitioned.working, []);
+    assert.deepEqual(
+      partitioned.customGroupThreads.get(group.id).map((e) => e.key),
+      ["e1:w-1", "e1:p-1"],
+    );
+  });
+});
+
+test("dragging a thread out of a custom group onto any built-in section unassigns it and invokes native actions", () => {
+  withMemoryStorage(() => {
+    const jsx = (type, props, key) => ({ type, props, key });
+    const group = createCustomGroup("Triage");
+    assignThreadToCustomGroup("e1:t-1", group.id);
+    assignThreadToCustomGroup("e1:t-2", group.id);
+    assignThreadToCustomGroup("e1:t-3", group.id);
+
+    const nativeCalls = [];
+    setNativeThreadDropHandler((threadKey, targetSection, sourceSection) => {
+      nativeCalls.push({ threadKey, targetSection, sourceSection });
+    });
+
+    try {
+      const harness = makeDragHarness();
+
+      // Drop onto Settled header -> unassigns from custom group + invokes native settle.
+      const row1 = customGroupThreadRow(jsx, "e1:t-1", "child", group.id);
+      row1.props.children.props.onDragStart({ dataTransfer: harness.makeDataTransfer() });
+      const settledHeader = sectionDragWrap(jsx, "settled", "Settled");
+      const settledTarget = harness.makeTarget();
+      settledHeader.props.onDragOver({
+        dataTransfer: harness.makeDataTransfer({ restrictGetData: true }),
+        currentTarget: settledTarget,
+        preventDefault: () => {},
+      });
+      assert.equal(settledTarget.dataset.t3ThreadDrop, "into");
+      settledHeader.props.onDrop({
+        dataTransfer: harness.makeDataTransfer(),
+        currentTarget: settledTarget,
+        preventDefault: () => {},
+      });
+      assert.equal(getSidebarState().customGroups.assignments["e1:t-1"], undefined);
+      assert.deepEqual(nativeCalls.at(-1), {
+        threadKey: "e1:t-1",
+        targetSection: "settled",
+        sourceSection: customSectionId(group.id),
+      });
+
+      // Drop onto Pinned header -> unassigns + invokes native pin.
+      harness.data.clear();
+      const row2 = customGroupThreadRow(jsx, "e1:t-2", "child", group.id);
+      row2.props.children.props.onDragStart({ dataTransfer: harness.makeDataTransfer() });
+      const pinnedHeader = sectionDragWrap(jsx, "pinned", "Pinned");
+      const pinnedTarget = harness.makeTarget();
+      pinnedHeader.props.onDrop({
+        dataTransfer: harness.makeDataTransfer(),
+        currentTarget: pinnedTarget,
+        preventDefault: () => {},
+      });
+      assert.equal(getSidebarState().customGroups.assignments["e1:t-2"], undefined);
+      assert.deepEqual(nativeCalls.at(-1), {
+        threadKey: "e1:t-2",
+        targetSection: "pinned",
+        sourceSection: customSectionId(group.id),
+      });
+
+      // Drop onto Working header -> unassigns cleanly.
+      harness.data.clear();
+      const row3 = customGroupThreadRow(jsx, "e1:t-3", "child", group.id);
+      row3.props.children.props.onDragStart({ dataTransfer: harness.makeDataTransfer() });
+      const workingHeader = sectionDragWrap(jsx, "working", "Working");
+      workingHeader.props.onDrop({
+        dataTransfer: harness.makeDataTransfer(),
+        currentTarget: harness.makeTarget(),
+        preventDefault: () => {},
+      });
+      assert.equal(getSidebarState().customGroups.assignments["e1:t-3"], undefined);
+      assert.deepEqual(nativeCalls.at(-1), {
+        threadKey: "e1:t-3",
+        targetSection: "working",
+        sourceSection: customSectionId(group.id),
+      });
+    } finally {
+      setNativeThreadDropHandler(null);
+    }
+  });
+});
+
+test("intra-group drag-to-sort shows before/after indicators, persists in localStorage, and cleans up on group delete", () => {
+  withMemoryStorage((store) => {
+    const jsx = (type, props, key) => ({ type, props, key });
+    const fakeReact = {
+      createElement: (type, props, ...children) => ({
+        type,
+        key: props?.key,
+        props: { ...props, children: children.length === 1 ? children[0] : children },
+      }),
+      cloneElement: (el, props) => ({ ...el, props: { ...el.props, ...props } }),
+    };
+
+    const group = createCustomGroup("Sprint");
+    const customSecId = customSectionId(group.id);
+    assignThreadToCustomGroup("e1:c1", group.id);
+    assignThreadToCustomGroup("e1:c2", group.id);
+    assignThreadToCustomGroup("e1:c3", group.id);
+
+    const rowKeys = ["e1:c1", "e1:c2", "e1:c3"];
+    const c1 = customGroupThreadRow(jsx, "e1:c1", "c1", group.id, { sectionRowKeys: rowKeys });
+    const c3 = customGroupThreadRow(jsx, "e1:c3", "c3", group.id, { sectionRowKeys: rowKeys });
+
+    const harness = makeDragHarness();
+    // Drag c3 above c1 (clientY above midpoint of [100, 140]).
+    c3.props.children.props.onDragStart({ dataTransfer: harness.makeDataTransfer() });
+    const c1Target = harness.makeTarget({ top: 100, height: 40 });
+    c1.props.onDragOver({
+      dataTransfer: harness.makeDataTransfer({ restrictGetData: true }),
+      currentTarget: c1Target,
+      clientY: 110,
+      preventDefault: () => {},
+    });
+    assert.equal(c1Target.dataset.t3ThreadDrop, "before");
+
+    // Hover below midpoint -> switches to "after".
+    c1.props.onDragOver({
+      dataTransfer: harness.makeDataTransfer({ restrictGetData: true }),
+      currentTarget: c1Target,
+      clientY: 130,
+      preventDefault: () => {},
+    });
+    assert.equal(c1Target.dataset.t3ThreadDrop, "after");
+
+    // Drop above midpoint -> c3 moves before c1.
+    c1.props.onDrop({
+      dataTransfer: harness.makeDataTransfer(),
+      currentTarget: c1Target,
+      clientY: 110,
+      preventDefault: () => {},
+    });
+    assert.deepEqual(getThreadOrderForSection(customSecId), ["e1:c3", "e1:c1", "e1:c2"]);
+    assert.deepEqual(JSON.parse(store.get(threadOrderKey))[customSecId], ["e1:c3", "e1:c1", "e1:c2"]);
+
+    // Also reorder inside native Pinned section via orderSidebarSections-wrapped rows.
+    const pinnedOrdered = orderSidebarSections(
+      fakeReact,
+      [
+        { key: "trial-pinned-header", props: { className: "base" } },
+        { key: "e1:p1", props: { sortableId: "e1:p1", thread: { environmentId: "e1", id: "p1", title: "P1", updatedAt: 3000 } } },
+        { key: "e1:p2", props: { sortableId: "e1:p2", thread: { environmentId: "e1", id: "p2", title: "P2", updatedAt: 2000 } } },
+        { key: "e1:p3", props: { sortableId: "e1:p3", thread: { environmentId: "e1", id: "p3", title: "P3", updatedAt: 1000 } } },
+      ],
+      getSidebarState().order,
+      getSidebarState().pinnedGroups,
+      getSidebarState().customGroups.groups,
+    );
+    const p1Row = pinnedOrdered.find((el) => el.key === "e1:p1");
+    const p3Row = pinnedOrdered.find((el) => el.key === "e1:p3");
+    harness.data.clear();
+    p1Row.props.onDragStart({ dataTransfer: harness.makeDataTransfer() });
+    p3Row.props.onDrop({
+      dataTransfer: harness.makeDataTransfer(),
+      currentTarget: harness.makeTarget({ top: 200, height: 40 }),
+      clientY: 230, // below midpoint -> after p3
+      preventDefault: () => {},
+    });
+    assert.deepEqual(getThreadOrderForSection("pinned"), ["e1:p2", "e1:p3", "e1:p1"]);
+
+    // Reload from localStorage and verify partitionSidebarThreads respects saved orders.
+    reloadSidebarState();
+    const state = getSidebarState();
+    assert.deepEqual(getThreadOrderForSection(customSecId), ["e1:c3", "e1:c1", "e1:c2"]);
+    assert.deepEqual(getThreadOrderForSection("pinned"), ["e1:p2", "e1:p3", "e1:p1"]);
+
+    const partitioned = partitionSidebarThreads({
+      pinned: [
+        { environmentId: "e1", id: "p1", title: "P1", updatedAt: 3000 },
+        { environmentId: "e1", id: "p2", title: "P2", updatedAt: 2000 },
+        { environmentId: "e1", id: "p3", title: "P3", updatedAt: 1000 },
+      ],
+      active: [
+        { environmentId: "e1", id: "c1", title: "C1", updatedAt: 3000 },
+        { environmentId: "e1", id: "c2", title: "C2", updatedAt: 2000 },
+        { environmentId: "e1", id: "c3", title: "C3", updatedAt: 1000 },
+      ],
+      customGroups: state.customGroups,
+      threadOrder: state.threadOrder,
+    });
+    assert.deepEqual(partitioned.pinned.map((t) => t.id), ["p2", "p3", "p1"]);
+    assert.deepEqual(partitioned.customGroupThreads.get(group.id).map((e) => e.thread.id), ["c3", "c1", "c2"]);
+
+    // Deleting the custom group cleans up its threadOrder entry while preserving Pinned order.
+    assert.equal(deleteCustomGroup(group.id), true);
+    assert.deepEqual(getThreadOrderForSection(customSecId), []);
+    assert.equal(JSON.parse(store.get(threadOrderKey))[customSecId], undefined);
+    assert.deepEqual(JSON.parse(store.get(threadOrderKey)).pinned, ["e1:p2", "e1:p3", "e1:p1"]);
+  });
+});
+
+test("section header drag and thread drag stay isolated via distinct MIME types and in-memory state", () => {
+  withMemoryStorage(() => {
+    const jsx = (type, props, key) => ({ type, props, key });
+    const group = createCustomGroup("Alpha");
+    const customSecId = customSectionId(group.id);
+    assignThreadToCustomGroup("e1:t1", group.id);
+    assignThreadToCustomGroup("e1:t2", group.id);
+
+    const harness = makeDragHarness();
+
+    // Start a SECTION drag (working header) and hover/drop over a thread row -> ignored.
+    const workingHeader = sectionDragWrap(jsx, "working", "Working");
+    workingHeader.props.onDragStart({ dataTransfer: harness.makeDataTransfer() });
+    assert.equal(harness.data.get(sectionDragType), "working");
+
+    const row = customGroupThreadRow(jsx, "e1:t1", "t1", group.id, { sectionRowKeys: ["e1:t1", "e1:t2"] });
+    const rowTarget = harness.makeTarget();
+    let rowDragOverPrevented = false;
+    row.props.onDragOver({
+      dataTransfer: harness.makeDataTransfer({ restrictGetData: true }),
+      currentTarget: rowTarget,
+      clientY: 110,
+      preventDefault: () => { rowDragOverPrevented = true; },
+    });
+    assert.equal(rowDragOverPrevented, false);
+    assert.equal(rowTarget.dataset.t3ThreadDrop, undefined);
+    row.props.onDrop({
+      dataTransfer: harness.makeDataTransfer(),
+      currentTarget: rowTarget,
+      clientY: 110,
+      preventDefault: () => {},
+    });
+    assert.deepEqual(getThreadOrderForSection(customSecId), []);
+    workingHeader.props.onDragEnd();
+
+    // Start a THREAD drag and hover over a section header -> sets t3ThreadDrop="into", NOT t3SectionDrop.
+    harness.data.clear();
+    const orderBefore = [...getSidebarState().order];
+    row.props.children.props.onDragStart({ dataTransfer: harness.makeDataTransfer() });
+    const customHeader = sectionDragWrap(jsx, customSecId, "Alpha");
+    const hdrTarget = harness.makeTarget();
+    customHeader.props.onDragOver({
+      dataTransfer: harness.makeDataTransfer({ restrictGetData: true }),
+      currentTarget: hdrTarget,
+      clientY: 130,
+      preventDefault: () => {},
+    });
+    assert.equal(hdrTarget.dataset.t3ThreadDrop, "into");
+    assert.equal(hdrTarget.dataset.t3SectionDrop, undefined);
+    assert.deepEqual(getSidebarState().order, orderBefore);
+    row.props.children.props.onDragEnd();
+
+    // Helpers export sanity check.
+    assert.deepEqual(
+      applyManualThreadOrder([{ key: "a" }, { key: "b" }, { key: "c" }], ["c", "a"]).map((x) => x.key),
+      ["c", "a", "b"],
+    );
+    assert.equal(reorderThreadInSection("pinned", "e1:x", "e1:y", true, ["e1:x", "e1:y"]), true);
+  });
+});
+
+test("assignThreadToCustomGroup prunes stale threadOrder from previous custom group", () => {
+  withMemoryStorage(() => {
+    const groupA = createCustomGroup("Alpha");
+    const groupB = createCustomGroup("Beta");
+    const secA = customSectionId(groupA.id);
+    const secB = customSectionId(groupB.id);
+
+    assignThreadToCustomGroup("e1:t1", groupA.id);
+    assignThreadToCustomGroup("e1:t2", groupA.id);
+    reorderThreadInSection(secA, "e1:t2", "e1:t1", false, ["e1:t1", "e1:t2"]);
+    assert.deepEqual(getThreadOrderForSection(secA), ["e1:t2", "e1:t1"]);
+
+    // Reassigning within the same group keeps its order intact.
+    assignThreadToCustomGroup("e1:t2", groupA.id);
+    assert.deepEqual(getThreadOrderForSection(secA), ["e1:t2", "e1:t1"]);
+
+    // Moving t2 from group A to group B prunes t2 from custom:A's threadOrder.
+    assignThreadToCustomGroup("e1:t2", groupB.id);
+    assert.equal(getSidebarState().customGroups.assignments["e1:t2"], groupB.id);
+    assert.deepEqual(getThreadOrderForSection(secA), ["e1:t1"]);
+    assert.deepEqual(getThreadOrderForSection(secB), []);
+
+    // Moving the last ordered thread out removes the empty custom:A entry completely.
+    assignThreadToCustomGroup("e1:t1", groupB.id);
+    assert.equal(getSidebarState().threadOrder[secA], undefined);
+  });
+});
+
+test("native drop handler unpins a pinned thread dragged from a custom group onto working", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const src = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/build-assets.py"),
+    "utf8",
+  );
+  // Extract the registered drop handler body from build-assets.py and execute it directly.
+  const match = src.match(/\(0,Z\.useEffect\)\(\(\)=>\{[\s\S]*?return \(\)=>setNativeThreadDropHandler\(null\);\s*\}\);/);
+  assert.ok(match, "setNativeThreadDropHandler must be registered inside an unconditional Z.useEffect");
+  assert.match(match[0], /if\(!Zt\)\{setNativeThreadDropHandler\(null\);return;\}/);
+
+  const handlerMatch = match[0].match(/setNativeThreadDropHandler\((\(threadKey,targetSec\)=>\{[\s\S]*?\})\);\s*return \(\)=>/);
+  assert.ok(handlerMatch, "expected drop handler arrow function inside useEffect");
+
+  const calls = [];
+  const thread = {
+    environmentId: "e1",
+    id: "t-pinned-working",
+    pinnedAt: 12345,
+    settledOverride: "settled",
+  };
+  const fn = new Function(
+    "trialThreadByKey",
+    "Nd",
+    "Xa",
+    "Ja",
+    "ia",
+    "ma",
+    "ga",
+    "Ph",
+    "er",
+    `return (${handlerMatch[1]});`,
+  );
+  const dropHandler = fn(
+    new Map([["e1:t-pinned-working", thread]]),
+    (env, id) => ({ env, id }),
+    (ref) => calls.push(["unpin", ref]),
+    (ref) => calls.push(["pin", ref]),
+    (ref) => calls.push(["settle", ref]),
+    (ref) => calls.push(["unsettle", ref]),
+    (ref) => calls.push(["wake", ref]),
+    () => true,
+    99999,
+  );
+
+  dropHandler("e1:t-pinned-working", "working");
+  assert.deepEqual(calls, [
+    ["unpin", { env: "e1", id: "t-pinned-working" }],
+    ["unsettle", { env: "e1", id: "t-pinned-working" }],
+    ["wake", { env: "e1", id: "t-pinned-working" }],
+  ]);
 });

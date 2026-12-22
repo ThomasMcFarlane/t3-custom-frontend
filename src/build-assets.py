@@ -59,6 +59,7 @@ def main(argv=None):
         pendingKeys,
         customGroups: trialSections.customGroups,
         orchestratorExpanded: trialSections.orchestratorExpanded,
+        threadOrder: trialSections.threadOrder,
         routeKey,
         getKey: RX,
       });
@@ -93,7 +94,7 @@ def main(argv=None):
     )
     assert code.count('Gn.length+qn.length+Jn.length+Yn.length') == 2
     code = code.replace('Gn.length+qn.length+Jn.length+Yn.length', '(trialInboxThread?1:0)+trialCount+trialCustomGroupThreads.size+Gn.length+qn.length+Jn.length+Yn.length')
-    replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded,...g.visibleChildren.map(c=>c.key)]).join("\\n"),JSON.stringify(trialSections.customGroups),...yo.slice(1)].join(`\\0`)')
+    replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded,...g.visibleChildren.map(c=>c.key)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.threadOrder),...yo.slice(1)].join(`\\0`)')
     replace_once('let Do=Eo.join(`:`)', 'let Do=[trialExpanded,JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.compactSections),...Eo].join(`:`)')
     replace_once('s=r||!o?hY:gY,c;', 's=r==="all"?trialOrchestratorSortDisabled:r||!o?hY:gY,c;')
     replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 'trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
@@ -105,7 +106,7 @@ def main(argv=None):
     # inTrialShelf names the Pending or Orchestrators shelf. A thread can show in
     # both, so shelf rows get their own React key and sortable id.
     replace_once('sortableId:i,contextDrag:Ca,', 'sortableId:inTrialShelf?inTrialShelf+":"+i:i,contextDrag:Ca,')
-    replace_once('sortableDisabled:dt===i||!Kn.has(i)||Be!==null,', 'sortableDisabled:inTrialShelf?"all":dt===i||!Kn.has(i)||Be!==null,')
+    replace_once('sortableDisabled:dt===i||!Kn.has(i)||Be!==null,', 'sortableDisabled:"all",')
     replace_once('groupTint:he?pm(o?.group.icon):void 0,layout:Cn,section:n,', 'groupTint:he?pm(o?.group.icon):void 0,layout:trialLayout??Cn,section:n,')
     replace_once('navigationParent:o?.id??r??', 'navigationParent:(inTrialShelf?"shelf:"+inTrialShelf:undefined)??o?.id??r??')
     replace_once('onThreadClick:ea,onThreadActivate:Ii,',
@@ -122,7 +123,7 @@ def main(argv=None):
         'el=applyOrchestratorDisplayTitle(Z,el,thread);'
         'if(inTrialShelf)return el;'
         'const key=RX(thread),grp=trialOrchestratorGroupsByKey.get(key),'
-        'parent=orchestratorParentRow(Q.jsx,key,el,{expanded:Boolean(grp?.expanded),childCount:grp?.children.length??0,originalTitle:thread.title,compact:rowCompact});'
+        'parent=orchestratorParentRow(Q.jsx,key,el,{expanded:Boolean(grp?.expanded),childCount:grp?.children.length??0,originalTitle:thread.title,sectionId:n,compact:rowCompact});'
         'if(!grp||grp.visibleChildren.length===0)return parent;'
         'return [parent,orchestratorChildrenGroup(Q.jsx,key,grp.visibleChildren.map(child=>'
         'orchestratorChildRow(Q.jsx,key,child.key,trialBaseRow(child.thread,child.section,undefined,"orch-child:"+key,rowCompact?orchestratorCardLayout:void 0),{isSubagent:Boolean(child.isSubagent),compact:rowCompact,originalTitle:child.thread.title})'
@@ -136,6 +137,33 @@ def main(argv=None):
     replace_once(':null]})})}):null,Is;', ':null],trialSections.order,trialSections.pinnedGroups,trialSections.customGroups.groups,trialSections.compactSections)})})}):null,Is;')
     replace_once('(0,Q.jsx)(DX,{marker:r,"data-testid":i,className:a,children:u})',
                  '(0,Q.jsx)(DX,{marker:r,"data-testid":i,className:a,children:sectionDragWrap(Q.jsx,n,u)})')
+    # Register the native thread drop handler in an unconditional effect at the component
+    # top level so it never mutates module state during render and cleans up on unmount.
+    replace_once(
+        'let Fs=Zt?',
+        '''(0,Z.useEffect)(()=>{
+          if(!Zt){setNativeThreadDropHandler(null);return;}
+          const trialThreadByKey=new Map([...trialAllThreads,...$t].map(e=>[RX(e),e]));
+          setNativeThreadDropHandler((threadKey,targetSec)=>{
+            const thread=trialThreadByKey.get(threadKey);
+            if(!thread)return;
+            const ref=Nd(thread.environmentId,thread.id);
+            if(targetSec==="pinned"){
+              if(thread.settledOverride==="settled")ma(ref);
+              if(Ph(thread,{now:er}))ga(ref);
+              if(thread.pinnedAt==null)Ja(ref);
+            }else if(targetSec==="settled"){
+              if(thread.settledOverride!=="settled")ia(ref);
+            }else if(targetSec==="everything"||targetSec==="orchestrators"||targetSec==="working"){
+              if(thread.pinnedAt!=null)Xa(ref);
+              if(thread.settledOverride==="settled")ma(ref);
+              if(Ph(thread,{now:er}))ga(ref);
+            }
+          });
+          return ()=>setNativeThreadDropHandler(null);
+        });
+        let Fs=Zt?''',
+    )
     replace_once('},`draft-sessions`)];for(let e of mo)', '''},`draft-sessions`)];
         const trialHeader=(id,key,label,count,expanded,onToggle)=>(0,Q.jsx)("li",{
           "data-thread-selection-safe":true,className:"relative mx-0.5 h-8 list-none",
@@ -178,7 +206,7 @@ def main(argv=None):
             if(isOrchestratorThread(pendingThread)){
               const orchGroup=trialOrchestratorGroupsByKey.get(key);
               a.push(orchestratorParentRow(Q.jsx,key,t(pendingThread,"active",undefined,"pending",trialPendingLayout),{
-                expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:pendingThread.title,compact:trialPendingCompact,
+                expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:pendingThread.title,sectionId:"pending",compact:trialPendingCompact,
               }));
               if(orchGroup&&orchGroup.visibleChildren.length>0){
                 a.push(orchestratorChildrenGroup(Q.jsx,key,orchGroup.visibleChildren.map(child=>

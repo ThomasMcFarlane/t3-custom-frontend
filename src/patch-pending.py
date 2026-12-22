@@ -26,7 +26,7 @@ def patch_pending(patch, add_module):
     'customGroupCreatorRow,isOrchestratorThread,applyOrchestratorDisplayTitle,'
     'inboxTopRow,isSectionCompact,orchestratorCardLayout,orchestratorParentRow,'
     'orchestratorChildrenGroup,orchestratorChildRow,'
-    'appendCustomGroupContextMenu,unassignThreadFromCustomGroup}'
+    'appendCustomGroupContextMenu,unassignThreadFromCustomGroup,setNativeThreadDropHandler}'
     ' from "./trial-sidebar-sections.js";\n')
 
     patch("ChatView", [
