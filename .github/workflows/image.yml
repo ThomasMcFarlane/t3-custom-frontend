@@ -20,7 +20,30 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  build-pr:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          tags: ghcr.io/thomasmcfarlane/t3-custom-frontend:sha-${{ github.sha }}
+          cache-from: type=gha
+
+  publish:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -34,34 +57,63 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Determine image tags
+        id: meta
+        run: |
+          {
+            echo "tags<<EOF"
+            echo "ghcr.io/thomasmcfarlane/t3-custom-frontend:sha-${GITHUB_SHA}"
+            if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+              echo "ghcr.io/thomasmcfarlane/t3-custom-frontend:main"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build and push container image
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: |
-            ghcr.io/thomasmcfarlane/t3-custom-frontend:main
-            ghcr.io/thomasmcfarlane/t3-custom-frontend:sha-${{ github.sha }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
+          cache-to: type=gha,mode=max
 
   ci-gate:
     if: always()
-    needs: [build]
+    needs: [build-pr, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
-      - name: Check build job result
+      - name: Check image job results
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BUILD_PR_RESULT: ${{ needs.build-pr.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
         run: |
-          if [ "${{ needs.build.result }}" != "success" ] && [ "${{ needs.build.result }}" != "skipped" ]; then
-            echo "Build job failed with result: ${{ needs.build.result }}"
-            exit 1
+          for result in "$BUILD_PR_RESULT" "$PUBLISH_RESULT"; do
+            if [ "$result" = "failure" ] || [ "$result" = "cancelled" ]; then
+              echo "Image job did not succeed (build-pr=${BUILD_PR_RESULT}, publish=${PUBLISH_RESULT})"
+              exit 1
+            fi
+          done
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ "$BUILD_PR_RESULT" != "success" ]; then
+              echo "Expected build-pr to succeed on pull_request, got: ${BUILD_PR_RESULT}"
+              exit 1
+            fi
+          else
+            if [ "$PUBLISH_RESULT" != "success" ]; then
+              echo "Expected publish to succeed on ${EVENT_NAME}, got: ${PUBLISH_RESULT}"
+              exit 1
+            fi
           fi
