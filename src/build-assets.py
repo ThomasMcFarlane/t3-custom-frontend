@@ -94,7 +94,7 @@ def main(argv=None):
     assert code.count('Gn.length+qn.length+Jn.length+Yn.length') == 2
     code = code.replace('Gn.length+qn.length+Jn.length+Yn.length', '(trialInboxThread?1:0)+trialCount+trialCustomGroupThreads.size+Gn.length+qn.length+Jn.length+Yn.length')
     replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded,...g.visibleChildren.map(c=>c.key)]).join("\\n"),JSON.stringify(trialSections.customGroups),...yo.slice(1)].join(`\\0`)')
-    replace_once('let Do=Eo.join(`:`)', 'let Do=[trialExpanded,JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),...Eo].join(`:`)')
+    replace_once('let Do=Eo.join(`:`)', 'let Do=[trialExpanded,JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.compactSections),...Eo].join(`:`)')
     replace_once('s=r||!o?hY:gY,c;', 's=r==="all"?trialOrchestratorSortDisabled:r||!o?hY:gY,c;')
     replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 'trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
     # The thread context menu looks the thread up in the visible list (tr). Pending,
@@ -106,7 +106,7 @@ def main(argv=None):
     # both, so shelf rows get their own React key and sortable id.
     replace_once('sortableId:i,contextDrag:Ca,', 'sortableId:inTrialShelf?inTrialShelf+":"+i:i,contextDrag:Ca,')
     replace_once('sortableDisabled:dt===i||!Kn.has(i)||Be!==null,', 'sortableDisabled:inTrialShelf?"all":dt===i||!Kn.has(i)||Be!==null,')
-    replace_once('groupTint:he?pm(o?.group.icon):void 0,layout:Cn,section:n,', 'groupTint:he?pm(o?.group.icon):void 0,layout:trialLayout??(isOrchestratorThread(t)?orchestratorCardLayout:Cn),section:n,')
+    replace_once('groupTint:he?pm(o?.group.icon):void 0,layout:Cn,section:n,', 'groupTint:he?pm(o?.group.icon):void 0,layout:trialLayout??Cn,section:n,')
     replace_once('navigationParent:o?.id??r??', 'navigationParent:(inTrialShelf?"shelf:"+inTrialShelf:undefined)??o?.id??r??')
     replace_once('onThreadClick:ea,onThreadActivate:Ii,',
                  'onThreadClick:inTrialShelf==="pending"?(...x)=>(selectPendingThread(t),ea(...x)):ea,'
@@ -115,15 +115,17 @@ def main(argv=None):
         'onFileDropThreads:Bi},i)},n=Ca||e?',
         'onFileDropThreads:Bi},inTrialShelf?inTrialShelf+":"+i:i)},'
         't=(thread,n,r,inTrialShelf=false,trialLayout=void 0)=>{'
-        'let el=trialBaseRow(thread,n,r,inTrialShelf,trialLayout);'
+        'const rowCompact=!inTrialShelf&&isSectionCompact(n,trialSections.compactSections);'
+        'const effectiveLayout=trialLayout??(rowCompact?orchestratorCardLayout:void 0);'
+        'let el=trialBaseRow(thread,n,r,inTrialShelf,effectiveLayout);'
         'if(!isOrchestratorThread(thread))return el;'
         'el=applyOrchestratorDisplayTitle(Z,el,thread);'
         'if(inTrialShelf)return el;'
         'const key=RX(thread),grp=trialOrchestratorGroupsByKey.get(key),'
-        'parent=orchestratorParentRow(Q.jsx,key,el,{expanded:Boolean(grp?.expanded),childCount:grp?.children.length??0,originalTitle:thread.title});'
+        'parent=orchestratorParentRow(Q.jsx,key,el,{expanded:Boolean(grp?.expanded),childCount:grp?.children.length??0,originalTitle:thread.title,compact:rowCompact});'
         'if(!grp||grp.visibleChildren.length===0)return parent;'
         'return [parent,orchestratorChildrenGroup(Q.jsx,key,grp.visibleChildren.map(child=>'
-        'orchestratorChildRow(Q.jsx,key,child.key,trialBaseRow(child.thread,child.section,undefined,"orch-child:"+key),{isSubagent:Boolean(child.isSubagent)})'
+        'orchestratorChildRow(Q.jsx,key,child.key,trialBaseRow(child.thread,child.section,undefined,"orch-child:"+key,rowCompact?orchestratorCardLayout:void 0),{isSubagent:Boolean(child.isSubagent),compact:rowCompact,originalTitle:child.thread.title})'
         '))];'
         '},n=Ca||e?',
     )
@@ -131,7 +133,7 @@ def main(argv=None):
     # pinned and active rows, Vt is the route thread key and tr lists the sidebar threads.
     replace_once('children:[(()=>{let e=Et===null||Ca?void 0:Ur.get(Et.activeKey)',
                  'children:orderSidebarSections(Z,[(()=>{let e=Et===null||Ca?void 0:Ur.get(Et.activeKey)')
-    replace_once(':null]})})}):null,Is;', ':null],trialSections.order,trialSections.pinnedGroups,trialSections.customGroups.groups)})})}):null,Is;')
+    replace_once(':null]})})}):null,Is;', ':null],trialSections.order,trialSections.pinnedGroups,trialSections.customGroups.groups,trialSections.compactSections)})})}):null,Is;')
     replace_once('(0,Q.jsx)(DX,{marker:r,"data-testid":i,className:a,children:u})',
                  '(0,Q.jsx)(DX,{marker:r,"data-testid":i,className:a,children:sectionDragWrap(Q.jsx,n,u)})')
     replace_once('},`draft-sessions`)];for(let e of mo)', '''},`draft-sessions`)];
@@ -172,6 +174,8 @@ def main(argv=None):
         a.push(trialHeader("pending","trial-pending-header",
           r({$_hash:"ad1e0b7a93c4f268",$_tree:"Pending",context:"sidebar section"}),
           trialFilteredPending.length,trialPendingExpanded,()=>toggleSection("pending")));
+        const trialPendingCompact=isSectionCompact("pending",trialSections.compactSections);
+        const trialPendingLayout=trialPendingCompact?orchestratorCardLayout:void 0;
         for(const group of pendingThreadGroups(trialFilteredPending)){
           const key=lc(Nd(group.ref.environmentId,group.ref.threadId)),thread=trialThreadByKey.get(key);
           if(!trialPendingExpanded&&!shownInView(key,Vt))continue;
@@ -179,16 +183,16 @@ def main(argv=None):
             const pendingThread=trialPendingThread(thread);
             if(isOrchestratorThread(pendingThread)){
               const orchGroup=trialOrchestratorGroupsByKey.get(key);
-              a.push(orchestratorParentRow(Q.jsx,key,t(pendingThread,"active",undefined,"pending",orchestratorCardLayout),{
-                expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:pendingThread.title,
+              a.push(orchestratorParentRow(Q.jsx,key,t(pendingThread,"active",undefined,"pending",trialPendingLayout),{
+                expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:pendingThread.title,compact:trialPendingCompact,
               }));
               if(orchGroup&&orchGroup.visibleChildren.length>0){
                 a.push(orchestratorChildrenGroup(Q.jsx,key,orchGroup.visibleChildren.map(child=>
-                  orchestratorChildRow(Q.jsx,key,child.key,t(child.thread,child.section,undefined,"pending-child:"+key),{isSubagent:Boolean(child.isSubagent)})
+                  orchestratorChildRow(Q.jsx,key,child.key,t(child.thread,child.section,undefined,"pending-child:"+key,trialPendingLayout),{isSubagent:Boolean(child.isSubagent),compact:trialPendingCompact,originalTitle:child.thread.title})
                 )));
               }
             }else{
-              a.push(t(pendingThread,"active",undefined,"pending"));
+              a.push(t(pendingThread,"active",undefined,"pending",trialPendingLayout));
             }
           }else{
             a.push(pendingFallbackRow({jsx:Q,group,labelsById:p,navigate:Ii,current:key===Vt}));
@@ -197,22 +201,25 @@ def main(argv=None):
         for(const customGroup of trialSections.customGroups.groups){
           const entries=trialCustomGroupThreads.get(customGroup.id)??[];
           const expanded=customGroup.expanded!==false;
-          a.push(trialHeader(customSectionId(customGroup.id),customHeaderKey(customGroup.id),
+          const customSecId=customSectionId(customGroup.id);
+          const customCompact=isSectionCompact(customSecId,trialSections.compactSections);
+          const customLayout=customCompact?orchestratorCardLayout:void 0;
+          a.push(trialHeader(customSecId,customHeaderKey(customGroup.id),
             customGroup.name,entries.length,expanded,()=>toggleCustomGroupExpanded(customGroup.id)));
           const visibleEntries=expanded?entries:entries.filter(({key})=>shownInView(key,Vt));
           for(const {key,thread,section} of visibleEntries){
             if(isOrchestratorThread(thread)){
               const orchGroup=trialOrchestratorGroupsByKey.get(key);
-              a.push(orchestratorParentRow(Q.jsx,key,t(thread,section,undefined,"custom:"+customGroup.id,orchestratorCardLayout),{
-                expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:thread.title,customGroupId:customGroup.id,
+              a.push(orchestratorParentRow(Q.jsx,key,t(thread,section,undefined,customSecId,customLayout),{
+                expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:thread.title,customGroupId:customGroup.id,compact:customCompact,
               }));
               if(orchGroup&&orchGroup.visibleChildren.length>0){
                 a.push(orchestratorChildrenGroup(Q.jsx,key,orchGroup.visibleChildren.map(child=>
-                  orchestratorChildRow(Q.jsx,key,child.key,t(child.thread,child.section,undefined,"custom-child:"+customGroup.id+":"+key),{isSubagent:Boolean(child.isSubagent)})
+                  orchestratorChildRow(Q.jsx,key,child.key,t(child.thread,child.section,undefined,"custom-child:"+customGroup.id+":"+key,customLayout),{isSubagent:Boolean(child.isSubagent),compact:customCompact,originalTitle:child.thread.title})
                 )));
               }
             }else{
-              a.push(customGroupThreadRow(Q.jsx,key,t(thread,section,undefined,"custom:"+customGroup.id),customGroup.id));
+              a.push(customGroupThreadRow(Q.jsx,key,t(thread,section,undefined,customSecId,customLayout),customGroup.id,{compact:customCompact,originalTitle:thread.title}));
             }
           }
           if(expanded&&entries.length===0){
@@ -220,16 +227,18 @@ def main(argv=None):
           }
         }
         if(trialCount>0){
+          const trialOrchCompact=isSectionCompact("orchestrators",trialSections.compactSections);
+          const trialOrchLayout=trialOrchCompact?orchestratorCardLayout:void 0;
           a.push(trialHeader("orchestrators","orchestrator-shelf-header",
             r({$_hash:"d20a07c5586c88aa",$_tree:"Orchestrators",context:"sidebar section"}),
             trialCount,trialExpanded,trialToggle));
           for(const group of trialVisible){
-            a.push(orchestratorParentRow(Q.jsx,group.key,t(group.thread,group.section,undefined,"orchestrators",orchestratorCardLayout),{
-              expanded:group.expanded,childCount:group.children.length,originalTitle:group.thread.title,
+            a.push(orchestratorParentRow(Q.jsx,group.key,t(group.thread,group.section,undefined,"orchestrators",trialOrchLayout),{
+              expanded:group.expanded,childCount:group.children.length,originalTitle:group.thread.title,compact:trialOrchCompact,
             }));
             if(group.visibleChildren.length>0){
               a.push(orchestratorChildrenGroup(Q.jsx,group.key,group.visibleChildren.map(child=>
-                orchestratorChildRow(Q.jsx,group.key,child.key,t(child.thread,child.section,undefined,"orchestrators"),{isSubagent:Boolean(child.isSubagent)})
+                orchestratorChildRow(Q.jsx,group.key,child.key,t(child.thread,child.section,undefined,"orchestrators",trialOrchLayout),{isSubagent:Boolean(child.isSubagent),compact:trialOrchCompact,originalTitle:child.thread.title})
               )));
             }
           }

@@ -223,7 +223,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   transition: opacity 120ms ease;
 }
 .t3-section-drag:hover .t3-section-actions,
-.t3-section-drag:focus-within .t3-section-actions,
+.t3-section-drag:has(:focus-visible) .t3-section-actions,
 .t3-section-actions[data-pinned="true"] {
   opacity: 1;
 }
@@ -245,8 +245,28 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   background: var(--accent);
   color: var(--foreground);
 }
+.t3-section-action-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
 .t3-section-action-btn[aria-pressed="true"] {
   color: var(--foreground);
+}
+.t3-section-compact-btn {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.t3-section-drag:hover .t3-section-compact-btn,
+.t3-section-drag:has(:focus-visible) .t3-section-compact-btn,
+.t3-section-compact-btn:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.t3-section-compact-icon {
+  display: block;
+  width: 12px;
+  height: 12px;
 }
 
 /* Locked top sections and pinned group headers stick to the top of the list in section order. */
@@ -278,9 +298,14 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 .t3-thread-drag > * {
   min-width: 0;
 }
+.t3-thread-drag-host {
+  min-width: 0;
+  overflow-x: clip;
+}
 .t3-custom-thread-row,
 .t3-orchestrator-row,
-.t3-orchestrator-child {
+.t3-orchestrator-child,
+.t3-compact-row {
   min-width: 0;
 }
 .t3-custom-thread-main,
@@ -378,6 +403,44 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   font-size: 13px;
   outline: none;
 }
+.t3-custom-group-compact-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+.t3-custom-group-compact-option:hover {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.t3-custom-group-compact-checkbox {
+  flex: none;
+  margin-top: 2px;
+  accent-color: var(--ring, var(--primary, var(--foreground)));
+  cursor: pointer;
+}
+.t3-custom-group-compact-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.t3-custom-group-compact-label {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--foreground);
+}
+.t3-custom-group-compact-hint {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
 .t3-custom-group-modal-actions {
   display: flex;
   justify-content: flex-end;
@@ -462,7 +525,8 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 }
 @media (prefers-reduced-motion: reduce) {
   .t3-orchestrator-toggle,
-  .t3-orchestrator-chevron {
+  .t3-orchestrator-chevron,
+  .t3-section-compact-btn {
     transition: none;
   }
 }
@@ -475,53 +539,62 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
     opacity: 1;
     pointer-events: auto;
   }
+  .t3-section-compact-btn {
+    opacity: 0.7;
+    pointer-events: auto;
+  }
 }
 
-/* Single-line resting orchestrator row: project icon + truncated title + status icon only. */
-.t3-orchestrator-row [data-testid="sidebar-row-card"],
-.t3-orchestrator-row [data-testid="sidebar-row-card"] > div {
+/* Single-line resting compact row (shared by compact sections and compact orchestrator rows):
+   project icon + truncated title + compact status icon/dot only. */
+.t3-compact-row {
   min-width: 0;
   overflow-x: clip;
 }
-/* Hide any secondary/tertiary metadata rows (e.g. model badge, branch) on orchestrator rows. */
-.t3-orchestrator-row [data-testid="sidebar-row-card"] > div > div:nth-child(n+2) {
+.t3-compact-row [data-testid="sidebar-row-card"],
+.t3-compact-row [data-testid="sidebar-row-card"] > div {
+  min-width: 0;
+  overflow-x: clip;
+}
+/* Hide any secondary/tertiary metadata rows (e.g. model badge, branch) on compact rows. */
+.t3-compact-row [data-testid="sidebar-row-card"] > div > div:nth-child(n+2) {
   display: none;
 }
 /* Strip status label text and elapsed duration text at rest; keep compact status icon SVG or dot only. */
-.t3-orchestrator-row .group\/sidebar-status-slot > :first-child {
+.t3-compact-row .group\/sidebar-status-slot > :first-child {
   font-size: 0;
   line-height: 0;
 }
-.t3-orchestrator-row .group\/sidebar-status-slot > :first-child > span,
-.t3-orchestrator-row .group\/sidebar-status-slot > :first-child > button {
+.t3-compact-row .group\/sidebar-status-slot > :first-child > span,
+.t3-compact-row .group\/sidebar-status-slot > :first-child > button {
   gap: 0;
   font-size: 0;
   line-height: 0;
 }
-.t3-orchestrator-row .group\/sidebar-status-slot > :first-child > span > span:not(.rounded-full),
-.t3-orchestrator-row .group\/sidebar-status-slot > :first-child > button > span:not(.rounded-full) {
+.t3-compact-row .group\/sidebar-status-slot > :first-child > span > span:not(.rounded-full),
+.t3-compact-row .group\/sidebar-status-slot > :first-child > button > span:not(.rounded-full) {
   display: none;
 }
-.t3-orchestrator-row .group\/sidebar-status-slot > :first-child svg {
+.t3-compact-row .group\/sidebar-status-slot > :first-child svg {
   display: block;
   width: 14px;
   height: 14px;
   flex-shrink: 0;
 }
 /* Keep trailing action buttons hidden at rest and reveal them on row hover or keyboard focus. */
-.t3-orchestrator-row .group\/sidebar-status-slot > :nth-child(2):not([data-jump-hint]) {
+.t3-compact-row .group\/sidebar-status-slot > :nth-child(2):not([data-jump-hint]) {
   opacity: 0;
   pointer-events: none;
 }
-.t3-orchestrator-row:hover .group\/sidebar-status-slot:has(> :nth-child(2):not([data-jump-hint])) > :first-child,
-.t3-orchestrator-row:has(:focus-visible) .group\/sidebar-status-slot:has(> :nth-child(2):not([data-jump-hint])) > :first-child {
+.t3-compact-row:hover .group\/sidebar-status-slot:has(> :nth-child(2):not([data-jump-hint])) > :first-child,
+.t3-compact-row:has(:focus-visible) .group\/sidebar-status-slot:has(> :nth-child(2):not([data-jump-hint])) > :first-child {
   position: absolute;
   right: 0;
   opacity: 0;
   pointer-events: none;
 }
-.t3-orchestrator-row:hover .group\/sidebar-status-slot > :nth-child(2):not([data-jump-hint]),
-.t3-orchestrator-row:has(:focus-visible) .group\/sidebar-status-slot > :nth-child(2):not([data-jump-hint]) {
+.t3-compact-row:hover .group\/sidebar-status-slot > :nth-child(2):not([data-jump-hint]),
+.t3-compact-row:has(:focus-visible) .group\/sidebar-status-slot > :nth-child(2):not([data-jump-hint]) {
   position: static;
   opacity: 1;
   pointer-events: auto;

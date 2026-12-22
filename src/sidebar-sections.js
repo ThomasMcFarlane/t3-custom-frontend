@@ -5,6 +5,7 @@ export const expandedKey = "t3code:sidebar:section-expanded:v1";
 export const pinnedGroupsKey = "t3code:sidebar:pinned-groups:v1";
 export const customGroupsKey = "t3code:sidebar:custom-groups:v1";
 export const orchestratorGroupsKey = "t3code:sidebar:orchestrator-groups:v1";
+export const compactSectionsKey = "t3code:sidebar:compact-sections:v1";
 
 export const sectionDragType = "application/x-t3-sidebar-section";
 export const threadDragType = "application/x-t3-sidebar-thread";
@@ -142,6 +143,23 @@ function normaliseOrchestratorExpanded(saved) {
   return result;
 }
 
+function normaliseCompactSectionId(id) {
+  if (typeof id !== "string" || !id) return null;
+  return id === "active" ? "everything" : id;
+}
+
+function normaliseCompactSections(saved) {
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
+  const result = {};
+  for (const [rawKey, value] of Object.entries(saved)) {
+    const key = normaliseCompactSectionId(rawKey);
+    if (key && typeof value === "boolean") {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
 // Compute effective section order:
 // 1. pending (always first)
 // 2. pinned (always second)
@@ -165,6 +183,7 @@ function loadInitialState() {
     pinnedGroups: normalisePinnedGroups(readJson(pinnedGroupsKey), customGroups.groups),
     customGroups,
     orchestratorExpanded: normaliseOrchestratorExpanded(readJson(orchestratorGroupsKey)),
+    compactSections: normaliseCompactSections(readJson(compactSectionsKey)),
   };
 }
 
@@ -184,6 +203,7 @@ function update(next) {
   if (next.pinnedGroups) writeJson(pinnedGroupsKey, state.pinnedGroups);
   if (next.customGroups) writeJson(customGroupsKey, state.customGroups);
   if (next.orchestratorExpanded) writeJson(orchestratorGroupsKey, state.orchestratorExpanded);
+  if (next.compactSections) writeJson(compactSectionsKey, state.compactSections);
   for (const listener of listeners) listener();
 }
 
@@ -245,8 +265,36 @@ export function moveSection(source, target, after) {
   update({ order });
 }
 
+export function isSectionCompact(id, compactSections = state.compactSections) {
+  const key = normaliseCompactSectionId(id);
+  if (!key) return false;
+  if (compactSections && typeof compactSections[key] === "boolean") {
+    return compactSections[key];
+  }
+  return key === "orchestrators";
+}
+
+export function setSectionCompact(id, compact) {
+  const key = normaliseCompactSectionId(id);
+  if (!key) return false;
+  const next = Boolean(compact);
+  update({
+    compactSections: {
+      ...state.compactSections,
+      [key]: next,
+    },
+  });
+  return next;
+}
+
+export function toggleSectionCompact(id) {
+  const key = normaliseCompactSectionId(id);
+  if (!key) return false;
+  return setSectionCompact(key, !isSectionCompact(key));
+}
+
 // Custom named groups CRUD and thread assignment overrides.
-export function createCustomGroup(name) {
+export function createCustomGroup(name, options = {}) {
   const trimmed = typeof name === "string" ? name.trim() : "";
   if (!trimmed) return null;
   customGroupCounter += 1;
@@ -258,7 +306,12 @@ export function createCustomGroup(name) {
   };
   const secId = customSectionId(id);
   const order = normaliseOrder([...state.order, secId], customGroups.groups);
-  update({ customGroups, order });
+  const compact = Boolean(options?.compact);
+  const next = { customGroups, order };
+  if (compact || typeof options?.compact === "boolean") {
+    next.compactSections = { ...state.compactSections, [secId]: compact };
+  }
+  update(next);
   return group;
 }
 
@@ -283,7 +336,13 @@ export function deleteCustomGroup(groupId) {
   const secId = customSectionId(groupId);
   const order = state.order.filter((id) => id !== secId);
   const pinnedGroups = state.pinnedGroups.filter((id) => id !== secId);
-  update({ customGroups: { groups, assignments }, order, pinnedGroups });
+  const next = { customGroups: { groups, assignments }, order, pinnedGroups };
+  if (secId in state.compactSections) {
+    const compactSections = { ...state.compactSections };
+    delete compactSections[secId];
+    next.compactSections = compactSections;
+  }
+  update(next);
   return true;
 }
 
@@ -813,13 +872,21 @@ function makeThreadDropHandlers(groupId) {
   };
 }
 
-export function customGroupThreadRow(jsx, threadKey, child, groupId) {
+export function customGroupThreadRow(jsx, threadKey, child, groupId, {
+  compact = false,
+  originalTitle = undefined,
+} = {}) {
   return jsx("li", {
-    className: "list-none t3-custom-thread-row",
+    className: compact ? "list-none t3-custom-thread-row t3-compact-row" : "list-none t3-custom-thread-row",
     "data-t3-custom-group-id": groupId,
+    "data-t3-compact": compact ? "true" : "false",
     ...makeThreadDropHandlers(groupId),
     children: threadDragWrap(jsx, threadKey, [
-      jsx("div", { className: "t3-custom-thread-main", children: child }, "main"),
+      jsx("div", {
+        className: "t3-custom-thread-main",
+        title: originalTitle || undefined,
+        children: child,
+      }, "main"),
       jsx("button", {
         type: "button",
         className: "t3-section-action-btn t3-custom-thread-unassign",
@@ -828,6 +895,7 @@ export function customGroupThreadRow(jsx, threadKey, child, groupId) {
         "data-t3-unassign-thread": threadKey,
         onClick: (event) => {
           event.stopPropagation();
+          event.currentTarget?.blur?.();
           unassignThreadFromCustomGroup(threadKey);
         },
         children: "×",
@@ -912,7 +980,7 @@ export function inboxTopRow(jsx, thread, {
   }, "trial-inbox-row");
 }
 
-// Single-line resting card layout for orchestrator parent rows:
+// Single-line resting card layout for compact rows and orchestrator parent rows:
 // project icon + truncated title + compact status icon only (no model badge or extra rows).
 export const orchestratorCardLayout = {
   top: [
@@ -925,11 +993,14 @@ export const orchestratorCardLayout = {
   keepLines: [],
 };
 
+export const compactCardLayout = orchestratorCardLayout;
+
 export function orchestratorParentRow(jsx, orchestratorKey, child, {
   expanded = false,
   childCount = 0,
   originalTitle = undefined,
   customGroupId = null,
+  compact = true,
 } = {}) {
   const count = Number(childCount) > 0 ? Number(childCount) : 0;
   const hasChildren = count > 0;
@@ -988,6 +1059,7 @@ export function orchestratorParentRow(jsx, orchestratorKey, child, {
   const rowClasses = [
     "list-none",
     "t3-orchestrator-row",
+    compact ? "t3-compact-row" : "",
     hasChildren ? "t3-orchestrator-has-children" : "",
     customGroupId ? "t3-custom-thread-row" : "",
   ].filter(Boolean).join(" ");
@@ -996,6 +1068,7 @@ export function orchestratorParentRow(jsx, orchestratorKey, child, {
     "data-t3-orchestrator-key": orchestratorKey,
     "data-t3-orchestrator-expanded": expanded ? "true" : "false",
     "data-t3-has-children": hasChildren ? "true" : "false",
+    "data-t3-compact": compact ? "true" : "false",
     ...(customGroupId ? { "data-t3-custom-group-id": customGroupId, ...makeThreadDropHandlers(customGroupId) } : {}),
     children: threadDragWrap(jsx, orchestratorKey, content),
   }, customGroupId ? `orch-parent:${customGroupId}:${orchestratorKey}` : `orch-parent:${orchestratorKey}`);
@@ -1014,7 +1087,11 @@ export function orchestratorChildrenGroup(jsx, orchestratorKey, children) {
   }, `orch-branch:${orchestratorKey}`);
 }
 
-export function orchestratorChildRow(jsx, orchestratorKey, childKey, child, { isSubagent = false } = {}) {
+export function orchestratorChildRow(jsx, orchestratorKey, childKey, child, {
+  isSubagent = false,
+  compact = false,
+  originalTitle = undefined,
+} = {}) {
   const rowContent = isSubagent
     ? [
         jsx("span", {
@@ -1023,12 +1100,24 @@ export function orchestratorChildRow(jsx, orchestratorKey, childKey, child, { is
           title: "Active subagent",
           children: "sub",
         }, "badge"),
-        jsx("div", { className: "t3-orchestrator-main", children: child }, "main"),
+        jsx("div", {
+          className: "t3-orchestrator-main",
+          title: originalTitle || undefined,
+          children: child,
+        }, "main"),
       ]
     : child;
+  const rowClasses = [
+    "list-none",
+    "t3-orchestrator-child",
+    isSubagent ? "t3-orchestrator-subagent" : "",
+    compact ? "t3-compact-row" : "",
+  ].filter(Boolean).join(" ");
   return jsx("li", {
-    className: isSubagent ? "list-none t3-orchestrator-child t3-orchestrator-subagent" : "list-none t3-orchestrator-child",
+    className: rowClasses,
     "data-t3-orchestrator-parent": orchestratorKey,
+    "data-t3-compact": compact ? "true" : "false",
+    title: !isSubagent && originalTitle ? originalTitle : undefined,
     ...(isSubagent ? { "data-t3-subagent": "true" } : {}),
     children: threadDragWrap(jsx, childKey, rowContent),
   }, `orch-child:${orchestratorKey}:${childKey}`);
@@ -1083,6 +1172,7 @@ export function createFooterNewGroupButton(doc, onClick) {
 export function CustomGroupCreator({ React, jsx }) {
   const [creating, setCreating] = React.useState(false);
   const [draft, setDraft] = React.useState("");
+  const [compact, setCompact] = React.useState(false);
   const anchorRef = React.useRef(null);
 
   React.useEffect(() => {
@@ -1122,11 +1212,12 @@ export function CustomGroupCreator({ React, jsx }) {
 
   const close = () => {
     setDraft("");
+    setCompact(false);
     setCreating(false);
   };
 
   const submit = () => {
-    if (draft.trim()) createCustomGroup(draft);
+    if (draft.trim()) createCustomGroup(draft, { compact });
     close();
   };
 
@@ -1165,6 +1256,32 @@ export function CustomGroupCreator({ React, jsx }) {
                     if (event.key === "Escape") close();
                   },
                 }, "input"),
+                jsx("label", {
+                  className: "t3-custom-group-compact-option",
+                  title: "Show threads in this group as single-line rows",
+                  children: [
+                    jsx("input", {
+                      type: "checkbox",
+                      className: "t3-custom-group-compact-checkbox",
+                      "data-t3-custom-group-compact": "true",
+                      checked: compact,
+                      onChange: (event) => setCompact(Boolean(event.target.checked)),
+                    }, "checkbox"),
+                    jsx("span", {
+                      className: "t3-custom-group-compact-text",
+                      children: [
+                        jsx("span", {
+                          className: "t3-custom-group-compact-label",
+                          children: "Compact mode",
+                        }, "label"),
+                        jsx("span", {
+                          className: "t3-custom-group-compact-hint",
+                          children: "Single-line rows with icon, title, and status dot",
+                        }, "hint"),
+                      ],
+                    }, "text"),
+                  ],
+                }, "compact"),
                 jsx("div", {
                   className: "t3-custom-group-modal-actions",
                   children: [
@@ -1194,25 +1311,74 @@ export function customGroupCreatorRow(jsx, React) {
   return jsx(CustomGroupCreator, { React, jsx }, "t3-custom-group-creator");
 }
 
+function compactToggleIcon(jsx, compact) {
+  return jsx("svg", {
+    className: "t3-section-compact-icon",
+    "data-compact": compact ? "true" : "false",
+    viewBox: "0 0 16 16",
+    width: 12,
+    height: 12,
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.6,
+    strokeLinecap: "round",
+    "aria-hidden": true,
+    children: compact
+      ? [
+          jsx("path", { d: "M2.5 5h11" }, "line1"),
+          jsx("path", { d: "M2.5 11h11" }, "line2"),
+        ]
+      : [
+          jsx("path", { d: "M2.5 4h11" }, "line1"),
+          jsx("path", { d: "M2.5 8h11" }, "line2"),
+          jsx("path", { d: "M2.5 12h11" }, "line3"),
+        ],
+  }, "icon");
+}
+
 function sectionActionButtons(jsx, id) {
-  if (LOCKED_TOP_SECTIONS.includes(id)) return null;
-  const pinned = isGroupPinned(id);
+  const locked = LOCKED_TOP_SECTIONS.includes(id);
+  const pinned = !locked && isGroupPinned(id);
+  const compact = isSectionCompact(id);
   const customId = parseCustomGroupId(id);
+  const compactLabel = compact ? "Disable compact mode" : "Enable compact mode";
   const buttons = [
     jsx("button", {
       type: "button",
-      className: "t3-section-action-btn",
-      "data-t3-group-pin": id,
-      "aria-pressed": pinned,
-      "aria-label": pinned ? "Unpin group" : "Pin group",
-      title: pinned ? "Unpin group" : "Pin group",
+      className: compact
+        ? "t3-section-action-btn t3-section-compact-btn t3-section-compact-active"
+        : "t3-section-action-btn t3-section-compact-btn",
+      "data-t3-group-compact": id,
+      "data-compact": compact ? "true" : "false",
+      "aria-pressed": compact,
+      "aria-label": compactLabel,
+      title: compactLabel,
       onClick: (event) => {
         event.stopPropagation();
-        toggleGroupPin(id);
+        event.currentTarget?.blur?.();
+        toggleSectionCompact(id);
       },
-      children: pinned ? "★" : "☆",
-    }, "pin"),
+      children: compactToggleIcon(jsx, compact),
+    }, "compact"),
   ];
+  if (!locked) {
+    buttons.push(
+      jsx("button", {
+        type: "button",
+        className: "t3-section-action-btn",
+        "data-t3-group-pin": id,
+        "aria-pressed": pinned,
+        "aria-label": pinned ? "Unpin group" : "Pin group",
+        title: pinned ? "Unpin group" : "Pin group",
+        onClick: (event) => {
+          event.stopPropagation();
+          event.currentTarget?.blur?.();
+          toggleGroupPin(id);
+        },
+        children: pinned ? "★" : "☆",
+      }, "pin"),
+    );
+  }
   if (customId) {
     const current = state.customGroups.groups.find((g) => g.id === customId);
     buttons.push(
@@ -1224,6 +1390,7 @@ function sectionActionButtons(jsx, id) {
         title: "Rename group",
         onClick: (event) => {
           event.stopPropagation();
+          event.currentTarget?.blur?.();
           const nextName = globalThis.prompt?.("Rename group", current?.name ?? "");
           if (nextName && nextName.trim()) renameCustomGroup(customId, nextName);
         },
@@ -1237,6 +1404,7 @@ function sectionActionButtons(jsx, id) {
         title: "Delete group",
         onClick: (event) => {
           event.stopPropagation();
+          event.currentTarget?.blur?.();
           deleteCustomGroup(customId);
         },
         children: "×",
@@ -1246,6 +1414,7 @@ function sectionActionButtons(jsx, id) {
   return jsx("span", {
     className: "t3-section-actions",
     "data-pinned": pinned ? "true" : "false",
+    "data-compact": compact ? "true" : "false",
     children: buttons,
   }, "actions");
 }
@@ -1258,6 +1427,7 @@ export function sectionDragWrap(jsx, id, child) {
     className: "t3-section-drag",
     "data-t3-section": id,
     "data-t3-section-pinned": isGroupPinned(id) ? "true" : "false",
+    "data-t3-section-compact": isSectionCompact(id) ? "true" : "false",
     draggable: !locked,
     title: locked ? undefined : "Drag to reorder sections",
     onClickCapture: revealStuckHeader,
@@ -1371,16 +1541,21 @@ function extractThreadKeyFromRow(element) {
   return raw;
 }
 
-function wrapNativeThreadRow(React, element) {
+function wrapNativeThreadRow(React, element, { compact = false } = {}) {
   if (typeof React?.createElement !== "function") return element;
   const threadKey = extractThreadKeyFromRow(element);
   if (!threadKey) return element;
+  const title = typeof element?.props?.thread?.title === "string" && element.props.thread.title
+    ? element.props.thread.title
+    : undefined;
   return React.createElement(
     "li",
     {
       key: element.key,
-      className: "list-none t3-thread-drag-host",
+      className: compact ? "list-none t3-thread-drag-host t3-compact-row" : "list-none t3-thread-drag-host",
       "data-t3-thread-key": threadKey,
+      "data-t3-compact": compact ? "true" : "false",
+      ...(compact && title ? { title } : {}),
       draggable: true,
       onDragStart: (event) => {
         draggedThread = threadKey;
@@ -1411,6 +1586,7 @@ export function orderSidebarSections(
   order = state.order,
   pinnedGroups = state.pinnedGroups,
   customGroups = state.customGroups.groups,
+  compactSections = state.compactSections,
 ) {
   const effectiveOrder = getEffectiveSectionOrder(order, pinnedGroups, customGroups);
   const pinnedSet = new Set(normalisePinnedGroups(pinnedGroups, customGroups));
@@ -1445,7 +1621,8 @@ export function orderSidebarSections(
     const items = sections.get(id);
     if (!items?.length) continue;
     const [header, ...rows] = items;
-    const wrappedRows = rows.map((row) => wrapNativeThreadRow(React, row));
+    const isCompact = isSectionCompact(id, compactSections);
+    const wrappedRows = rows.map((row) => wrapNativeThreadRow(React, row, { compact: isCompact }));
     if (sectionIdFromHeaderKey(header.key) !== id) {
       result.push(header, ...wrappedRows);
       continue;
@@ -1475,6 +1652,7 @@ export function orderSidebarSections(
     const extraProps = {
       className,
       style: Object.keys(nextStyle).length > 0 ? nextStyle : undefined,
+      "data-t3-section-compact": isCompact ? "true" : "false",
       ...(isPinned ? { "data-t3-section-pinned": "true" } : {}),
     };
     result.push(React.cloneElement(header, extraProps), ...wrappedRows);

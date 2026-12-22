@@ -19,8 +19,11 @@ import {
 } from "../src/pending-requests.js";
 import { trialOrderProviders } from "../src/provider-order.js";
 import {
+  CustomGroupCreator,
   applyOrchestratorDisplayTitle,
   assignThreadToCustomGroup,
+  compactCardLayout,
+  compactSectionsKey,
   createCustomGroup,
   createFooterNewGroupButton,
   customGroupEmptyRow,
@@ -37,6 +40,7 @@ import {
   isGroupPinned,
   isInboxThread,
   isOrchestratorThread,
+  isSectionCompact,
   isSubagentThread,
   moveSection,
   orchestratorCardLayout,
@@ -53,12 +57,14 @@ import {
   sectionDragType,
   sectionDragWrap,
   sectionIds,
+  setSectionCompact,
   sortThreadsOrchestratorFirst,
   threadDragType,
   threadDragWrap,
   toggleCustomGroupExpanded,
   toggleGroupPin,
   toggleOrchestratorGroup,
+  toggleSectionCompact,
   unassignThreadFromCustomGroup,
 } from "../src/sidebar-sections.js";
 
@@ -1032,7 +1038,10 @@ test("chat-splits.css removes tree guide lines, uses focus-visible, adds section
   // 6. Never use :focus-within to trap hover controls or chevron after click; use :focus-visible.
   assert.doesNotMatch(css, /\.t3-orchestrator-row:focus-within/);
   assert.doesNotMatch(css, /\.t3-custom-thread-row:focus-within/);
+  assert.doesNotMatch(css, /\.t3-section-drag:focus-within/);
+  assert.doesNotMatch(css, /\.t3-compact-row:focus-within/);
   assert.match(css, /\.t3-orchestrator-row:has\(:focus-visible\)\s+\.t3-orchestrator-toggle/);
+  assert.match(css, /\.t3-section-drag:has\(:focus-visible\)\s+\.t3-section-compact-btn/);
 
   // 4. Permanent sticky Inbox row at top.
   assert.match(css, /\.t3-inbox-row\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;/);
@@ -1041,19 +1050,20 @@ test("chat-splits.css removes tree guide lines, uses focus-visible, adds section
   assert.match(css, /\.t3-section-header\s*\{[^}]*margin-top:\s*12px;/);
   assert.match(css, /\.t3-section-header\.t3-section-first\s*\{[^}]*margin-top:\s*2px;/);
 
-  // 8. Footer icon-only New group button right-aligned.
+  // 8. Footer icon-only New group button right-aligned + modal compact option.
   assert.match(css, /\.t3-footer-new-group-item\s*\{[^}]*margin-left:\s*auto;/);
   assert.match(css, /\.t3-footer-new-group-btn\s*\{/);
   assert.doesNotMatch(css, /\.t3-custom-group-add-btn\s*\{/);
+  assert.match(css, /\.t3-custom-group-compact-option\s*\{/);
 
-  // Status icon / dot preservation on orchestrator rows.
+  // Status icon / dot preservation on compact rows (shared by compact sections and orchestrator rows).
   assert.match(
     css,
-    /\.t3-orchestrator-row\s+\.group\\\/sidebar-status-slot\s*>\s*:first-child\s*>\s*span\s*>\s*span:not\(\.rounded-full\)/,
+    /\.t3-compact-row\s+\.group\\\/sidebar-status-slot\s*>\s*:first-child\s*>\s*span\s*>\s*span:not\(\.rounded-full\)/,
   );
   assert.match(
     css,
-    /\.t3-orchestrator-row\s+\.group\\\/sidebar-status-slot\s*>\s*:first-child\s*>\s*button\s*>\s*span:not\(\.rounded-full\)/,
+    /\.t3-compact-row\s+\.group\\\/sidebar-status-slot\s*>\s*:first-child\s*>\s*button\s*>\s*span:not\(\.rounded-full\)/,
   );
   assert.doesNotMatch(
     css,
@@ -1061,7 +1071,7 @@ test("chat-splits.css removes tree guide lines, uses focus-visible, adds section
   );
   assert.match(
     css,
-    /\.t3-orchestrator-row\s+\.group\\\/sidebar-status-slot\s*>\s*:first-child\s+svg\s*\{/,
+    /\.t3-compact-row\s+\.group\\\/sidebar-status-slot\s*>\s*:first-child\s+svg\s*\{/,
   );
 });
 
@@ -1275,4 +1285,246 @@ test("createFooterNewGroupButton builds an icon-only right-aligned footer button
   btn.listeners.click({ stopPropagation: () => {} });
   assert.equal(clicked, true);
   assert.equal(btn.blurred, true);
+});
+
+test("per-group compact mode defaults, localStorage persistence, and custom group creation/deletion", () => {
+  withMemoryStorage((store) => {
+    // Sensible defaults: orchestrators is compact by default; all other sections default to false.
+    assert.equal(isSectionCompact("orchestrators"), true);
+    for (const id of ["pending", "pinned", "everything", "active", "working", "snoozed", "settled"]) {
+      assert.equal(isSectionCompact(id), false, `expected ${id} to default to non-compact`);
+    }
+    assert.strictEqual(compactCardLayout, orchestratorCardLayout);
+
+    // Toggling orchestrators off persists false and survives reload.
+    assert.equal(toggleSectionCompact("orchestrators"), false);
+    assert.equal(isSectionCompact("orchestrators"), false);
+    assert.equal(JSON.parse(store.get(compactSectionsKey)).orchestrators, false);
+
+    // Toggling built-in sections on persists and normalises "active" -> "everything".
+    assert.equal(toggleSectionCompact("pending"), true);
+    assert.equal(toggleSectionCompact("pinned"), true);
+    assert.equal(toggleSectionCompact("active"), true);
+    assert.equal(isSectionCompact("everything"), true);
+    assert.equal(isSectionCompact("active"), true);
+    assert.equal(setSectionCompact("working", true), true);
+    assert.equal(toggleSectionCompact("snoozed"), true);
+    assert.equal(toggleSectionCompact("settled"), true);
+
+    reloadSidebarState();
+    assert.equal(isSectionCompact("orchestrators"), false);
+    assert.equal(isSectionCompact("pending"), true);
+    assert.equal(isSectionCompact("pinned"), true);
+    assert.equal(isSectionCompact("everything"), true);
+    assert.equal(isSectionCompact("working"), true);
+    assert.equal(isSectionCompact("snoozed"), true);
+    assert.equal(isSectionCompact("settled"), true);
+
+    // Custom group created with compact: true persists immediately on creation.
+    const compactGroup = createCustomGroup("Ops Compact", { compact: true });
+    const normalGroup = createCustomGroup("Ops Normal");
+    const compactSecId = customSectionId(compactGroup.id);
+    const normalSecId = customSectionId(normalGroup.id);
+    assert.equal(isSectionCompact(compactSecId), true);
+    assert.equal(isSectionCompact(normalSecId), false);
+    assert.equal(JSON.parse(store.get(compactSectionsKey))[compactSecId], true);
+
+    reloadSidebarState();
+    assert.equal(isSectionCompact(compactSecId), true);
+    assert.equal(isSectionCompact(normalSecId), false);
+
+    // Toggling custom group compact mode updates and persists.
+    assert.equal(toggleSectionCompact(normalSecId), true);
+    assert.equal(isSectionCompact(normalSecId), true);
+    assert.equal(toggleSectionCompact(compactSecId), false);
+    assert.equal(isSectionCompact(compactSecId), false);
+
+    // Deleting a custom group cleans up its compact entry from localStorage.
+    assert.equal(deleteCustomGroup(compactGroup.id), true);
+    assert.equal(JSON.parse(store.get(compactSectionsKey))[compactSecId], undefined);
+  });
+});
+
+test("CustomGroupCreator modal includes Compact mode checkbox and persists initial setting on submit", () => {
+  withMemoryStorage((store) => {
+    const states = [];
+    let stateIdx = 0;
+    const fakeReact = {
+      useState(init) {
+        const idx = stateIdx++;
+        if (states.length <= idx) states.push(init);
+        return [states[idx], (val) => { states[idx] = typeof val === "function" ? val(states[idx]) : val; }];
+      },
+      useRef: (init) => ({ current: init }),
+      useEffect: () => {},
+    };
+    const jsx = (type, props, key) => ({ type, props, key });
+
+    // Open modal (creating = true, draft = "", compact = false).
+    states[0] = true;
+    const render = () => {
+      stateIdx = 0;
+      return CustomGroupCreator({ React: fakeReact, jsx });
+    };
+
+    let tree = render();
+    let form = tree.props.children.props.children.props.children;
+    const nameInput = form.props.children[1];
+    const compactLabel = form.props.children[2];
+    assert.equal(compactLabel.type, "label");
+    assert.equal(compactLabel.props.className, "t3-custom-group-compact-option");
+    const checkbox = compactLabel.props.children[0];
+    assert.equal(checkbox.type, "input");
+    assert.equal(checkbox.props.type, "checkbox");
+    assert.equal(checkbox.props["data-t3-custom-group-compact"], "true");
+    assert.equal(checkbox.props.checked, false);
+    const textWrap = compactLabel.props.children[1];
+    assert.equal(textWrap.props.children[0].props.children, "Compact mode");
+    assert.match(textWrap.props.children[1].props.children, /Single-line rows/);
+
+    // Fill group name and check Compact mode, then submit.
+    nameInput.props.onChange({ target: { value: "Release Train" } });
+    checkbox.props.onChange({ target: { checked: true } });
+    tree = render();
+    form = tree.props.children.props.children.props.children;
+    assert.equal(form.props.children[2].props.children[0].props.checked, true);
+
+    form.props.onSubmit({ preventDefault: () => {} });
+
+    const created = getSidebarState().customGroups.groups.find((g) => g.name === "Release Train");
+    assert.ok(created, "expected custom group to be created");
+    const secId = customSectionId(created.id);
+    assert.equal(isSectionCompact(secId), true);
+    assert.equal(JSON.parse(store.get(compactSectionsKey))[secId], true);
+    // Modal state resets after submit.
+    assert.equal(states[0], false);
+    assert.equal(states[1], "");
+    assert.equal(states[2], false);
+  });
+});
+
+test("sectionDragWrap renders compact toggle button across ALL sections including locked top sections", () => {
+  withMemoryStorage(() => {
+    const jsx = (type, props, key) => ({ type, props, key });
+    const grp = createCustomGroup("Triage");
+    const allIds = [...sectionIds, customSectionId(grp.id)];
+
+    for (const id of allIds) {
+      const wrap = sectionDragWrap(jsx, id, "hdr");
+      const actions = wrap.props.children[1];
+      assert.ok(actions, `expected action buttons for section ${id}`);
+      const buttons = actions.props.children;
+      const compactBtn = buttons.find((b) => b.props["data-t3-group-compact"] === id);
+      assert.ok(compactBtn, `expected compact toggle button on section ${id}`);
+      assert.match(compactBtn.props.className, /\bt3-section-compact-btn\b/);
+
+      const initial = isSectionCompact(id);
+      assert.equal(compactBtn.props["aria-pressed"], initial);
+      assert.equal(compactBtn.props.title, initial ? "Disable compact mode" : "Enable compact mode");
+      assert.equal(compactBtn.props["aria-label"], initial ? "Disable compact mode" : "Enable compact mode");
+
+      // Locked sections (pending, pinned) have compact toggle only (no pin button).
+      const pinBtn = buttons.find((b) => b.props["data-t3-group-pin"] === id);
+      if (id === "pending" || id === "pinned") {
+        assert.equal(pinBtn, undefined);
+      } else {
+        assert.ok(pinBtn, `expected pin button on section ${id}`);
+      }
+
+      // Clicking toggles compact mode and blurs the button so hover never traps.
+      let stopped = false;
+      let blurred = false;
+      compactBtn.props.onClick({
+        stopPropagation: () => { stopped = true; },
+        currentTarget: { blur: () => { blurred = true; } },
+      });
+      assert.equal(stopped, true);
+      assert.equal(blurred, true);
+      assert.equal(isSectionCompact(id), !initial);
+    }
+  });
+});
+
+test("compact row rendering applies .t3-compact-row and preserves full title tooltip across native, custom, and orchestrator rows", () => {
+  withMemoryStorage(() => {
+    const jsx = (type, props, key) => ({ type, props, key });
+    const fakeReact = {
+      cloneElement: (el, props) => ({ ...el, props: { ...el.props, ...props } }),
+      createElement: (type, props, ...children) => ({ type, props, children }),
+    };
+
+    // Enable compact mode on "pinned", keep "everything" non-compact.
+    setSectionCompact("pinned", true);
+    setSectionCompact("everything", false);
+
+    const header = (key) => ({ key, props: { className: "base" } });
+    const nativeRow = (key, title) => ({
+      key,
+      props: { sortableId: key, thread: { title } },
+    });
+
+    const ordered = orderSidebarSections(
+      fakeReact,
+      [
+        header("trial-pinned-header"),
+        nativeRow("e1:pin-1", "Pinned Full Title"),
+        header("everything-else-header"),
+        nativeRow("e1:act-1", "Active Full Title"),
+      ],
+      ["pinned", "everything"],
+      [],
+      [],
+      getSidebarState().compactSections,
+    );
+
+    assert.equal(ordered[0].props["data-t3-section-compact"], "true");
+    assert.match(ordered[1].props.className, /\bt3-compact-row\b/);
+    assert.equal(ordered[1].props["data-t3-compact"], "true");
+    assert.equal(ordered[1].props.title, "Pinned Full Title");
+
+    assert.equal(ordered[2].props["data-t3-section-compact"], "false");
+    assert.doesNotMatch(ordered[3].props.className, /\bt3-compact-row\b/);
+    assert.equal(ordered[3].props["data-t3-compact"], "false");
+    assert.equal(ordered[3].props.title, undefined);
+
+    // Custom group thread row respects compact flag and preserves full title tooltip.
+    const compactCustomRow = customGroupThreadRow(jsx, "e1:c1", "child", "g1", {
+      compact: true,
+      originalTitle: "Full Custom Thread Title",
+    });
+    assert.match(compactCustomRow.props.className, /\bt3-compact-row\b/);
+    assert.equal(compactCustomRow.props["data-t3-compact"], "true");
+    assert.equal(compactCustomRow.props.children.props.children[0].props.title, "Full Custom Thread Title");
+
+    const normalCustomRow = customGroupThreadRow(jsx, "e1:c2", "child", "g1", { compact: false });
+    assert.doesNotMatch(normalCustomRow.props.className, /\bt3-compact-row\b/);
+    assert.equal(normalCustomRow.props["data-t3-compact"], "false");
+
+    // Orchestrator parent and child rows toggle .t3-compact-row based on compact option.
+    const compactOrch = orchestratorParentRow(jsx, "e1:o1", "child", {
+      expanded: false,
+      childCount: 1,
+      originalTitle: "Billing Orchestrator",
+      compact: true,
+    });
+    assert.match(compactOrch.props.className, /\bt3-compact-row\b/);
+    assert.equal(compactOrch.props["data-t3-compact"], "true");
+
+    const expandedNormalOrch = orchestratorParentRow(jsx, "e1:o1", "child", {
+      expanded: false,
+      childCount: 1,
+      originalTitle: "Billing Orchestrator",
+      compact: false,
+    });
+    assert.doesNotMatch(expandedNormalOrch.props.className, /\bt3-compact-row\b/);
+    assert.equal(expandedNormalOrch.props["data-t3-compact"], "false");
+
+    const compactChild = orchestratorChildRow(jsx, "e1:o1", "e1:ch1", "child", {
+      compact: true,
+      originalTitle: "Child Task Full Title",
+    });
+    assert.match(compactChild.props.className, /\bt3-compact-row\b/);
+    assert.equal(compactChild.props["data-t3-compact"], "true");
+    assert.equal(compactChild.props.title, "Child Task Full Title");
+  });
 });
