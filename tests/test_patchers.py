@@ -140,6 +140,12 @@ class PatcherTests(unittest.TestCase):
     def test_build_assets_and_css_wire_pinned_custom_and_orchestrator_groups(self):
         build_assets = (SRC / "build-assets.py").read_text()
         self.assertIn("partitionSidebarThreads(", build_assets)
+        self.assertIn("settled: sections.settled,", build_assets)
+        self.assertIn("settled:j.settledThreads", build_assets)
+        self.assertIn("allThreads,", build_assets)
+        self.assertIn("trialAllThreads=trialUseThreadShells()", build_assets)
+        self.assertIn("trialAllThreads.find(e=>RX(e)===c)", build_assets)
+        self.assertIn("isSubagent:Boolean(child.isSubagent)", build_assets)
         self.assertIn("trialSections.pinnedGroups,trialSections.customGroups.groups", build_assets)
         self.assertIn("orchestratorParentRow(", build_assets)
         self.assertIn("orchestratorChildRow(", build_assets)
@@ -154,9 +160,13 @@ class PatcherTests(unittest.TestCase):
             build_assets,
         )
 
+        patch_pending = (SRC / "patch-pending.py").read_text()
+        self.assertIn("function trialUseThreadShells(){return vf(km.threadShellsAtom);}", patch_pending)
+
         css = (SRC / "chat-splits.css").read_text()
         self.assertIn("--t3-sticky-top-index", css)
         self.assertIn("--t3-sticky-bottom-index", css)
+        self.assertIn(".t3-subagent-badge", css)
         self.assertNotIn(".t3-sticky-top-2 {", css)
 
     def test_patch_reply_chips_registers_module_and_transforms_timeline(self):
@@ -209,6 +219,99 @@ class PatcherTests(unittest.TestCase):
 
         build_assets = (SRC / "build-assets.py").read_text()
         self.assertIn('"reply-chips"', build_assets)
+
+    def test_patch_voice_reconnect_registers_module_and_transforms_bundles(self):
+        ns = runpy.run_path(str(SRC / "patch-voice-reconnect.py"))
+        modules = []
+        bundles = []
+
+        def fake_patch(name, replacements, *, prefix=""):
+            bundles.append((name, replacements, prefix))
+
+        def fake_add_module(source, target):
+            modules.append((source, target))
+            self.assertTrue((SRC / source).is_file(), f"Missing module {source}")
+
+        ns["patch_voice_reconnect"](fake_patch, fake_add_module)
+        self.assertEqual(modules, [("voice-reconnect.mjs", "trial-voice-reconnect.mjs")])
+        self.assertEqual([b[0] for b in bundles], ["useEnvironmentSpeechInput", "collapsible"])
+
+        _, speech_transforms, speech_prefix = bundles[0]
+        _, collapsible_transforms, collapsible_prefix = bundles[1]
+        self.assertIn("shouldPreserveVoiceSession", speech_prefix)
+        self.assertIn("acquireVoiceSession", collapsible_prefix)
+        self.assertEqual(len(speech_transforms), 3)
+        self.assertEqual(len(collapsible_transforms), 2)
+
+        sample_speech = (
+            "let H=oe(V),U=ae(H),W=U.target?.ownerKey===e.ownerKey;"
+            "let Fe=useRef(e.ownerKey);"
+            "(t!==e.ownerKey||e.disabled)&&(Fe.current=e.ownerKey,q.current+=1,"
+            "t===e.ownerKey?H?.ownerKey===e.ownerKey&&H.cancel():H?.ownerChanged(t));"
+            "let o={commitDraft:(e,t)=>{i()?J.current.input.disabled||J.current.input.commitDraft(e,t):r?.commitStoredText(e)}};"
+            "let Ze=(u===null?!!s.offerFirstRunSetup&&e.offerSetup!==!1:l||c!==null)"
+            "&&!pe&&typeof navigator<`u`&&!!navigator.mediaDevices?.getUserMedia&&typeof AudioWorkletNode<`u`;"
+        )
+        patched_speech = sample_speech
+        for transform in speech_transforms:
+            patched_speech = transform(patched_speech)
+
+        self.assertIn("shouldPreserveVoiceSession(H,e.ownerKey)", patched_speech)
+        self.assertIn(
+            "commitDraft:(e,t)=>{i()?J.current.input.commitDraft(e,t):r?.commitStoredText(e)}",
+            patched_speech,
+        )
+        self.assertIn(
+            "Ze=(shouldPreserveVoiceSession(H,e.ownerKey)||(u===null?!!s.offerFirstRunSetup&&e.offerSetup!==!1:l||c!==null))",
+            patched_speech,
+        )
+
+        # Comma-chained let bindings before Ze=(...) must not be swallowed
+        comma_chained_speech = (
+            "let H=oe(V),U=ae(H),W=U.target?.ownerKey===e.ownerKey;"
+            "let x=(a||b),Ze=(u===null?!!s.offerFirstRunSetup&&e.offerSetup!==!1:l||c!==null)"
+            "&&!pe&&typeof navigator<`u`&&!!navigator.mediaDevices?.getUserMedia&&typeof AudioWorkletNode<`u`,"
+            "Qe=s.environmentId;"
+        )
+        patched_comma_speech = ns["patch_speech_available"](comma_chained_speech)
+        self.assertIn(
+            "let x=(a||b),Ze=(shouldPreserveVoiceSession(H,e.ownerKey)||"
+            "(u===null?!!s.offerFirstRunSetup&&e.offerSetup!==!1:l||c!==null))"
+            "&&!pe&&typeof navigator<`u`&&!!navigator.mediaDevices?.getUserMedia&&typeof AudioWorkletNode<`u`,"
+            "Qe=s.environmentId;",
+            patched_comma_speech,
+        )
+
+        sample_collapsible = (
+            "let i=e.prepared?Rae({...r,prepared:e.prepared,cloudProvider:e.cloudProvider,cloudModel:e.cloudModel,onText:fn}):zae(r);"
+            "function Wae(e,t){return e.key.prepared===t.prepared&&e.key.grantId===t.grantId&&e.key.cloudProvider===t.cloudProvider&&e.key.cloudModel===t.cloudModel}"
+            "function mX(e){for(let t of fX.keys())if(Wae(t,e))return t;return null}"
+            "function Gae(e){let t=mX(e)??new Hae(e);fX.set(t,(fX.get(t)??0)+1);for(let e of pX)e();let n=!1;return()=>{if(n)return;n=!0;let e=(fX.get(t)??1)-1;if(e>0)fX.set(t,e);else{fX.delete(t),t.dispose();for(let e of pX)e()}}}"
+            "function qae(e){s=()=>{if(o&&n&&typeof navigator<`u`)return Gae({prepared:a,grantId:n,cloudProvider:r,cloudModel:i})};"
+            "l=()=>o&&n?mX({prepared:a,grantId:n,cloudProvider:r,cloudModel:i}):null;}"
+        )
+        patched_collapsible = sample_collapsible
+        for transform in collapsible_transforms:
+            patched_collapsible = transform(patched_collapsible)
+
+        self.assertIn("get prepared(){return e.prepared},cloudProvider:e.cloudProvider,cloudModel:e.cloudModel,", patched_collapsible)
+        self.assertIn("function Wae(e,t){return matchVoiceSession(e,t)}", patched_collapsible)
+        self.assertIn("acquireVoiceSession(fX,pX,e,trialKey=>new Hae(trialKey))", patched_collapsible)
+        self.assertIn("onDevice:a===null", patched_collapsible)
+        self.assertIn("selectVoiceSession(fX,{prepared:a,grantId:n,cloudProvider:r,cloudModel:i,onDevice:o&&a===null},o)", patched_collapsible)
+
+        # Single-anchor safety: missing or duplicate anchors raise ValueError
+        with self.assertRaises(ValueError):
+            ns["patch_speech_disabled_effect"]("no anchors here")
+        with self.assertRaises(ValueError):
+            ns["patch_speech_commit_draft"](sample_speech + sample_speech)
+        with self.assertRaises(ValueError):
+            ns["patch_collapsible_live_prepared"]("no anchors here")
+        with self.assertRaises(ValueError):
+            ns["patch_collapsible_session_lifecycle"](sample_collapsible + sample_collapsible)
+
+        build_assets = (SRC / "build-assets.py").read_text()
+        self.assertIn('"voice-reconnect"', build_assets)
 
 
 if __name__ == "__main__":
