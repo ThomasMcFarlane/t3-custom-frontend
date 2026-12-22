@@ -91,6 +91,46 @@ export function formatStaleLabel(staleness) {
   return age ? `${label} (${age})` : label;
 }
 
+export function projectMonogram(projectKey) {
+  if (typeof projectKey !== "string") return "?";
+  const trimmed = projectKey.trim();
+  if (!trimmed) return "?";
+  const slash = trimmed.lastIndexOf("/");
+  const name = (slash >= 0 ? trimmed.slice(slash + 1) : trimmed) || trimmed;
+  const parts = name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  const single = parts[0] ?? name.replace(/[^A-Za-z0-9]/g, "");
+  if (!single) return "?";
+  return single.slice(0, 2).toUpperCase();
+}
+
+export function projectMonogramTone(projectKey) {
+  const text = typeof projectKey === "string" ? projectKey.trim() : "";
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return String((hash >>> 0) % 8);
+}
+
+export function resolveProjectIconSrc(projectKey, projectIcons) {
+  if (typeof projectKey !== "string" || !projectKey || !projectIcons || typeof projectIcons !== "object") {
+    return null;
+  }
+  const entry = projectIcons[projectKey];
+  if (!entry || typeof entry !== "object") return null;
+  if (typeof entry.objectUrl === "string" && entry.objectUrl) return entry.objectUrl;
+  if (typeof entry.dataUrl === "string" && entry.dataUrl) return entry.dataUrl;
+  if (typeof entry.iconDataUrl === "string" && entry.iconDataUrl) return entry.iconDataUrl;
+  return null;
+}
+
 export function buildMomentoStripModel(state) {
   const summary = state?.snapshot?.summary ?? {};
   const scopeLabel = state?.project ? state.project : "Inbox";
@@ -122,6 +162,8 @@ export function buildMomentoStripModel(state) {
   ];
   return {
     status: state?.connectionState ?? "unconfigured",
+    project: state?.project ?? null,
+    projectIconSrc: resolveProjectIconSrc(state?.project, state?.projectIcons),
     scopeLabel,
     badges,
   };
@@ -209,6 +251,36 @@ function renderDeclarativeOpenUiDrawer({ jsx, widget }) {
 function createMomentoWidget({ React, jsx, store }) {
   const { useState } = React;
 
+  function ProjectIcon({ project, projectIcons, size = 18 }) {
+    const [failedSrc, setFailedSrc] = useState(null);
+    const src = resolveProjectIconSrc(project, projectIcons);
+    const showImg = Boolean(src) && failedSrc !== src;
+    const sizeToken = size <= 16 ? "sm" : "md";
+
+    return jsx("span", {
+      className: "t3-project-icon",
+      "data-size": sizeToken,
+      "data-tone": showImg ? undefined : projectMonogramTone(project),
+      "data-has-image": showImg || undefined,
+      title: project || undefined,
+      "aria-hidden": "true",
+      children: showImg
+        ? jsx("img", {
+            className: "t3-project-icon-img",
+            src,
+            alt: "",
+            width: size,
+            height: size,
+            decoding: "async",
+            onError: () => setFailedSrc(src),
+          })
+        : jsx("span", {
+            className: "t3-project-icon-monogram",
+            children: projectMonogram(project),
+          }),
+    });
+  }
+
   function MomentoStrip({ state }) {
     const model = buildMomentoStripModel(state);
     return jsx("div", {
@@ -220,6 +292,11 @@ function createMomentoWidget({ React, jsx, store }) {
           title: `Momento stream: ${model.status}`,
           "aria-label": `Momento connection ${model.status}`,
         }, "dot"),
+        model.project && jsx(ProjectIcon, {
+          project: model.project,
+          projectIcons: state?.projectIcons,
+          size: 16,
+        }, "project-icon"),
         jsx("span", {
           className: "t3-sticky-scope",
           title: model.scopeLabel,
@@ -243,6 +320,8 @@ function createMomentoWidget({ React, jsx, store }) {
     const workers = snapshot?.workers ?? [];
     const blockedIssues = snapshot?.blockedIssues ?? [];
     const issues = snapshot?.issues ?? [];
+    const projects = snapshot?.projects ?? [];
+    const projectIcons = state.projectIcons ?? {};
 
     function handleToggleSettings() {
       const nextOpen = !showSettings;
@@ -283,6 +362,7 @@ function createMomentoWidget({ React, jsx, store }) {
       { id: "workers", label: `Workers (${workers.length})` },
       { id: "blocked", label: `Blocked (${blockedIssues.length})` },
       { id: "issues", label: `Issues (${issues.length})` },
+      ...(projects.length > 0 ? [{ id: "projects", label: `Projects (${projects.length})` }] : []),
     ];
 
     return jsx("div", {
@@ -482,6 +562,11 @@ function createMomentoWidget({ React, jsx, store }) {
                     jsx("div", {
                       className: "t3-sticky-row-main",
                       children: [
+                        issue.project && jsx(ProjectIcon, {
+                          project: issue.project,
+                          projectIcons,
+                          size: 16,
+                        }, "project-icon"),
                         jsx("span", { className: "t3-sticky-ref", children: issue.ref }, "ref"),
                         jsx("span", {
                           className: "t3-sticky-row-title",
@@ -528,6 +613,11 @@ function createMomentoWidget({ React, jsx, store }) {
                     jsx("div", {
                       className: "t3-sticky-row-main",
                       children: [
+                        issue.project && jsx(ProjectIcon, {
+                          project: issue.project,
+                          projectIcons,
+                          size: 16,
+                        }, "project-icon"),
                         jsx("span", { className: "t3-sticky-ref", children: issue.ref }, "ref"),
                         jsx("span", {
                           className: "t3-sticky-row-title",
@@ -585,6 +675,48 @@ function createMomentoWidget({ React, jsx, store }) {
                 }, issue.issueId);
               }),
         }, "issues-list"),
+
+        !showSettings && activeTab === "projects" && jsx("div", {
+          className: "t3-sticky-list",
+          children: projects.length === 0
+            ? jsx("div", { className: "t3-sticky-empty", children: "No projects available." })
+            : projects.map((entry) =>
+                jsx("div", {
+                  className: "t3-sticky-row",
+                  children: [
+                    jsx("div", {
+                      className: "t3-sticky-row-main",
+                      children: [
+                        jsx(ProjectIcon, {
+                          project: entry.key,
+                          projectIcons,
+                          size: 18,
+                        }, "project-icon"),
+                        jsx("span", {
+                          className: "t3-sticky-row-title",
+                          title: entry.key,
+                          children: entry.key,
+                        }, "title"),
+                        typeof entry.percent === "number" && jsx("span", {
+                          className: "t3-sticky-pill",
+                          children: `${Math.round(entry.percent)}%`,
+                        }, "percent"),
+                      ],
+                    }, "main"),
+                    jsx("div", {
+                      className: "t3-sticky-row-actions",
+                      children: [
+                        jsx("button", {
+                          type: "button",
+                          className: "t3-sticky-btn",
+                          onClick: () => store.setProject(entry.key),
+                          children: "Focus",
+                        }, "focus"),
+                      ],
+                    }, "actions"),
+                  ],
+                }, entry.key)),
+        }, "projects-list"),
       ],
     });
   }

@@ -8,6 +8,9 @@ import {
   buildMomentoStripModel,
   createStickyWidgetRegistry,
   formatStaleLabel,
+  projectMonogram,
+  projectMonogramTone,
+  resolveProjectIconSrc,
 } from "../src/momento-bar.mjs";
 import {
   BRIDGE_PROTOCOL,
@@ -16,15 +19,21 @@ import {
   sanitiseStateForBridge,
 } from "../src/momento-bridge.mjs";
 import {
+  ALLOWED_ICON_MEDIA_TYPES,
+  MAX_ICON_BYTES,
   backoffDelayMs,
+  bytesToDataUrl,
   createMomentoStore,
+  createProjectIconCache,
   createSseParser,
   executeMomentoMutation,
   isValidEventId,
   normaliseBaseUrl,
+  normaliseIconMediaType,
   normaliseSnapshot,
   parseProjectKey,
   parseSseText,
+  resolveIconUrl,
   validateMutation,
 } from "../src/momento-live.mjs";
 
@@ -928,4 +937,275 @@ test("SSE parser and store reject non-numeric Last-Event-ID values", () => {
   assert.equal(frames[0].id, null);
   assert.equal(frames[1].id, null);
   assert.equal(frames[2].id, "77");
+});
+
+function makeBinaryResponse(bytes, contentType, status = 200) {
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: {
+      get(name) {
+        if (String(name).toLowerCase() === "content-type") return contentType;
+        return null;
+      },
+    },
+    async arrayBuffer() {
+      return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength);
+    },
+  };
+}
+
+test("icon media-type validation, URL resolution, and data URL encoding enforce allowlist and size cap", () => {
+  for (const mediaType of ALLOWED_ICON_MEDIA_TYPES) {
+    assert.equal(normaliseIconMediaType(`${mediaType}; charset=utf-8`), mediaType);
+  }
+  assert.equal(normaliseIconMediaType("text/html"), null);
+  assert.equal(normaliseIconMediaType("application/javascript"), null);
+  assert.equal(normaliseIconMediaType("image/gif"), null);
+
+  assert.equal(
+    resolveIconUrl("https://momento.example.com", "/api/v1/projects/example-org%2Fexample-repo/icon?v=abc"),
+    "https://momento.example.com/api/v1/projects/example-org%2Fexample-repo/icon?v=abc",
+  );
+  assert.equal(
+    resolveIconUrl("https://momento.example.com", "https://evil.example.net/icon.png"),
+    null,
+  );
+  assert.equal(
+    resolveIconUrl("https://momento.example.com", "//evil.example.net/icon.png"),
+    null,
+  );
+
+  const sample = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const dataUrl = bytesToDataUrl(sample, "image/png");
+  assert.equal(dataUrl, "data:image/png;base64,iVBORw==");
+  assert.equal(bytesToDataUrl(new Uint8Array(0), "image/png"), null);
+  assert.equal(bytesToDataUrl(new Uint8Array(MAX_ICON_BYTES + 1), "image/png"), null);
+  assert.equal(bytesToDataUrl(sample, "text/html"), null);
+});
+
+test("createProjectIconCache fetches with Bearer token, caches per ETag, revokes stale object URLs, and rejects bad types", async () => {
+  const fetchCalls = [];
+  const createdUrls = [];
+  const revokedUrls = [];
+  let urlSeq = 0;
+
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+  const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+
+  const fetchImpl = async (url, init) => {
+    fetchCalls.push({ url, headers: { ...init.headers } });
+    if (url.includes("v=etag-v1")) {
+      return makeBinaryResponse(pngBytes, "image/png");
+    }
+    if (url.includes("v=etag-v2")) {
+      return makeBinaryResponse(svgBytes, "image/svg+xml; charset=utf-8");
+    }
+    if (url.includes("v=bad-type")) {
+      return makeBinaryResponse(svgBytes, "text/html");
+    }
+    if (url.includes("v=too-big")) {
+      return makeBinaryResponse(new Uint8Array(MAX_ICON_BYTES + 10), "image/png");
+    }
+    return makeBinaryResponse(new Uint8Array(0), "image/png", 404);
+  };
+
+  const cache = createProjectIconCache({
+    fetchImpl,
+    createObjectUrl: () => {
+      const next = `blob:https://momento.example.com/icon-${++urlSeq}`;
+      createdUrls.push(next);
+      return next;
+    },
+    revokeObjectUrl: (url) => {
+      revokedUrls.push(url);
+    },
+  });
+
+  // First fetch populates cache and sends Authorization: Bearer.
+  const first = await cache.ensure({
+    baseUrl: "https://momento.example.com",
+    token: "motw_icon_token",
+    project: "example-org/example-repo",
+    iconUrl: "/api/v1/projects/example-org%2Fexample-repo/icon?v=etag-v1",
+    iconEtag: "etag-v1",
+  });
+  assert.equal(first.changed, true);
+  assert.equal(first.entry.mediaType, "image/png");
+  assert.equal(first.entry.objectUrl, createdUrls[0]);
+  assert.ok(first.entry.dataUrl.startsWith("data:image/png;base64,"));
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].headers.Authorization, "Bearer motw_icon_token");
+
+  // Same project + ETag hits memory cache with zero additional fetches.
+  const cached = await cache.ensure({
+    baseUrl: "https://momento.example.com",
+    token: "motw_icon_token",
+    project: "example-org/example-repo",
+    iconUrl: "/api/v1/projects/example-org%2Fexample-repo/icon?v=etag-v1",
+    iconEtag: "etag-v1",
+  });
+  assert.equal(cached.changed, false);
+  assert.equal(fetchCalls.length, 1);
+
+  // ETag change fetches new bytes and revokes the replaced object URL.
+  const updated = await cache.ensure({
+    baseUrl: "https://momento.example.com",
+    token: "motw_icon_token",
+    project: "example-org/example-repo",
+    iconUrl: "/api/v1/projects/example-org%2Fexample-repo/icon?v=etag-v2",
+    iconEtag: "etag-v2",
+  });
+  assert.equal(updated.changed, true);
+  assert.equal(updated.entry.mediaType, "image/svg+xml");
+  assert.equal(updated.entry.objectUrl, createdUrls[1]);
+  assert.deepEqual(revokedUrls, [createdUrls[0]]);
+  assert.equal(fetchCalls.length, 2);
+
+  // Disallowed media type and oversized icon are rejected without corrupting cache.
+  const badType = await cache.ensure({
+    baseUrl: "https://momento.example.com",
+    token: "motw_icon_token",
+    project: "example-org/bad-repo",
+    iconUrl: "/api/v1/projects/example-org%2Fbad-repo/icon?v=bad-type",
+    iconEtag: "bad-type",
+  });
+  assert.equal(badType.changed, false);
+  assert.equal(cache.get("example-org/bad-repo"), null);
+
+  const tooBig = await cache.ensure({
+    baseUrl: "https://momento.example.com",
+    token: "motw_icon_token",
+    project: "example-org/big-repo",
+    iconUrl: "/api/v1/projects/example-org%2Fbig-repo/icon?v=too-big",
+    iconEtag: "too-big",
+  });
+  assert.equal(tooBig.changed, false);
+  assert.equal(cache.get("example-org/big-repo"), null);
+
+  // Clear revokes all active object URLs.
+  cache.clear();
+  assert.deepEqual(revokedUrls, [createdUrls[0], createdUrls[1]]);
+  assert.equal(cache.size(), 0);
+});
+
+test("createMomentoStore fetches project icons on snapshot refresh, exposes data URLs in bridge, and revokes on stop", async () => {
+  const revokedUrls = [];
+  let urlSeq = 0;
+  const iconFetchHeaders = [];
+  const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00]);
+
+  const fetchImpl = async (url, init) => {
+    if (url.includes("/api/v1/projects/example-org%2Falpha/icon")) {
+      iconFetchHeaders.push({ ...init.headers });
+      return makeBinaryResponse(webpBytes, "image/webp");
+    }
+    if (url.includes("/api/v1/work/dashboard")) {
+      return makeJsonResponse({
+        statuses: { in_progress: 1 },
+        projects: [
+          {
+            key: "example-org/alpha",
+            percent: 75,
+            icon_url: "/api/v1/projects/example-org%2Falpha/icon?v=hash-1",
+            icon_etag: "hash-1",
+          },
+          {
+            key: "example-org/beta",
+            percent: 25,
+          },
+        ],
+      });
+    }
+    if (url.includes("/api/v1/projects")) {
+      return makeJsonResponse({
+        items: [
+          {
+            key: "example-org/alpha",
+            icon_url: "/api/v1/projects/example-org%2Falpha/icon?v=hash-1",
+            icon_etag: "hash-1",
+          },
+        ],
+      });
+    }
+    return makeJsonResponse({});
+  };
+
+  const store = createMomentoStore({
+    fetchImpl,
+    localStorageImpl: memoryStorage(),
+    sessionStorageImpl: memoryStorage(),
+    createObjectUrl: () => `blob:https://momento.example.com/store-${++urlSeq}`,
+    revokeObjectUrl: (url) => revokedUrls.push(url),
+  });
+
+  store.configure({
+    baseUrl: "https://momento.example.com",
+    token: "motw_store_token",
+    project: null,
+  });
+
+  await store.refreshSnapshot();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const state = store.getSnapshot();
+  assert.equal(iconFetchHeaders.length, 1);
+  assert.equal(iconFetchHeaders[0].Authorization, "Bearer motw_store_token");
+  assert.ok(state.projectIcons["example-org/alpha"]);
+  assert.equal(state.projectIcons["example-org/alpha"].iconEtag, "hash-1");
+  assert.equal(state.projectIcons["example-org/alpha"].mediaType, "image/webp");
+  assert.ok(state.projectIcons["example-org/alpha"].dataUrl.startsWith("data:image/webp;base64,"));
+
+  // Second snapshot with same ETag does not re-fetch icon.
+  await store.refreshSnapshot();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(iconFetchHeaders.length, 1);
+
+  // Bridge exposes iconDataUrl to sandboxed OpenUI frames without leaking token or blob URL.
+  const bridged = sanitiseStateForBridge(store.getSnapshot());
+  assert.equal(bridged.token, undefined);
+  assert.ok(bridged.projectIcons["example-org/alpha"]);
+  assert.ok(bridged.projectIcons["example-org/alpha"].iconDataUrl.startsWith("data:image/webp;base64,"));
+  assert.equal(bridged.projectIcons["example-org/alpha"].objectUrl, undefined);
+  assert.equal(
+    bridged.snapshot.projects[0].iconDataUrl,
+    bridged.projectIcons["example-org/alpha"].iconDataUrl,
+  );
+  assert.equal(bridged.snapshot.projects[1].iconDataUrl, undefined);
+
+  // Teardown revokes cached object URLs.
+  store.stop();
+  assert.deepEqual(revokedUrls, ["blob:https://momento.example.com/store-1"]);
+  assert.deepEqual(store.getSnapshot().projectIcons, {});
+});
+
+test("projectMonogram, projectMonogramTone, and buildMomentoStripModel provide deterministic fallback and icon src", () => {
+  assert.equal(projectMonogram("example-org/t3-custom-frontend"), "TC");
+  assert.equal(projectMonogram("example-org/Momento"), "MO");
+  assert.equal(projectMonogram("example-org/CloudWarden"), "CW");
+  assert.equal(projectMonogram(""), "?");
+  assert.equal(projectMonogramTone("example-org/Momento"), projectMonogramTone("example-org/Momento"));
+  assert.match(projectMonogramTone("example-org/Momento"), /^[0-7]$/);
+
+  const projectIcons = {
+    "example-org/Momento": {
+      objectUrl: "blob:https://momento.example.com/1",
+      dataUrl: "data:image/png;base64,iVBORw==",
+    },
+  };
+  assert.equal(
+    resolveProjectIconSrc("example-org/Momento", projectIcons),
+    "blob:https://momento.example.com/1",
+  );
+  assert.equal(resolveProjectIconSrc("example-org/other", projectIcons), null);
+
+  const strip = buildMomentoStripModel({
+    connectionState: "connected",
+    project: "example-org/Momento",
+    projectIcons,
+    snapshot: { summary: { activeWorkers: 1, stale: 0, blockedOnOwner: 0, readyTodo: 2 } },
+  });
+  assert.equal(strip.project, "example-org/Momento");
+  assert.equal(strip.projectIconSrc, "blob:https://momento.example.com/1");
 });

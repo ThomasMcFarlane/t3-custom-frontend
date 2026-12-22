@@ -92,6 +92,68 @@ html[data-theme-id] .t3-momento-bar {
   text-overflow: ellipsis;
 }
 
+.t3-project-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  overflow: hidden;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  background: var(--muted, var(--background));
+  color: var(--foreground);
+}
+
+.t3-project-icon[data-size="sm"] {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
+
+.t3-project-icon[data-has-image] {
+  background: transparent;
+}
+
+.t3-project-icon-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.t3-project-icon-monogram {
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  user-select: none;
+}
+
+.t3-project-icon[data-size="sm"] .t3-project-icon-monogram {
+  font-size: 8px;
+}
+
+.t3-project-icon[data-tone="0"] { background: color-mix(in srgb, #2563eb 18%, var(--background)); color: #1d4ed8; }
+.t3-project-icon[data-tone="1"] { background: color-mix(in srgb, #16a34a 18%, var(--background)); color: #15803d; }
+.t3-project-icon[data-tone="2"] { background: color-mix(in srgb, #d97706 18%, var(--background)); color: #b45309; }
+.t3-project-icon[data-tone="3"] { background: color-mix(in srgb, #9333ea 18%, var(--background)); color: #7e22ce; }
+.t3-project-icon[data-tone="4"] { background: color-mix(in srgb, #db2777 18%, var(--background)); color: #be185d; }
+.t3-project-icon[data-tone="5"] { background: color-mix(in srgb, #0891b2 18%, var(--background)); color: #0e7490; }
+.t3-project-icon[data-tone="6"] { background: color-mix(in srgb, #ea580c 18%, var(--background)); color: #c2410c; }
+.t3-project-icon[data-tone="7"] { background: color-mix(in srgb, #4f46e5 18%, var(--background)); color: #4338ca; }
+
+.dark .t3-project-icon[data-tone="0"] { color: #93c5fd; }
+.dark .t3-project-icon[data-tone="1"] { color: #86efac; }
+.dark .t3-project-icon[data-tone="2"] { color: #fcd34d; }
+.dark .t3-project-icon[data-tone="3"] { color: #d8b4fe; }
+.dark .t3-project-icon[data-tone="4"] { color: #f9a8d4; }
+.dark .t3-project-icon[data-tone="5"] { color: #67e8f9; }
+.dark .t3-project-icon[data-tone="6"] { color: #fdba74; }
+.dark .t3-project-icon[data-tone="7"] { color: #a5b4fc; }
+
 .t3-sticky-badges {
   display: flex;
   align-items: center;
