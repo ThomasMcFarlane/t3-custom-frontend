@@ -154,6 +154,27 @@ html[data-theme-id] .t3-momento-bar {
 .dark .t3-project-icon[data-tone="6"] { color: #fdba74; }
 .dark .t3-project-icon[data-tone="7"] { color: #a5b4fc; }
 
+.t3-sticky-strip-alert {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.t3-sticky-strip-error {
+  min-width: 0;
+  color: #b91c1c;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dark .t3-sticky-strip-error {
+  color: #f87171;
+}
+
 .t3-sticky-badges {
   display: flex;
   align-items: center;
@@ -325,6 +346,37 @@ html[data-theme-id] .t3-momento-bar {
   padding: 6px 8px;
   border-radius: 6px;
   border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.t3-sticky-banner-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.t3-sticky-banner-text {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.t3-sticky-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.t3-sticky-settings-note {
+  font-size: 11px;
+  color: var(--muted-foreground);
   overflow-wrap: anywhere;
   word-break: break-word;
 }

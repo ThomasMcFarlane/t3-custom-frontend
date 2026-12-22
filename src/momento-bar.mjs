@@ -1,4 +1,4 @@
-import { getMomentoStore } from "./momento-live.mjs";
+import { DEFAULT_MOMENTO_BASE_URL, getMomentoStore } from "./momento-live.mjs";
 
 export const STICKY_WIDGET_REGISTER_EVENT = "t3-sticky-widget-register";
 export const STICKY_WIDGET_UNREGISTER_EVENT = "t3-sticky-widget-unregister";
@@ -161,8 +161,10 @@ export function buildMomentoStripModel(state) {
     },
   ];
   return {
-    status: state?.connectionState ?? "unconfigured",
+    status: state?.connectionState ?? "connecting",
     project: state?.project ?? null,
+    projectMode: state?.projectMode ?? "auto",
+    authMode: state?.authMode ?? "auto",
     projectIconSrc: resolveProjectIconSrc(state?.project, state?.projectIcons),
     scopeLabel,
     badges,
@@ -283,6 +285,7 @@ function createMomentoWidget({ React, jsx, store }) {
 
   function MomentoStrip({ state }) {
     const model = buildMomentoStripModel(state);
+    const hasAuthFailure = model.status === "auth_error";
     return jsx("div", {
       className: "t3-sticky-strip-content",
       children: [
@@ -302,20 +305,42 @@ function createMomentoWidget({ React, jsx, store }) {
           title: model.scopeLabel,
           children: model.scopeLabel,
         }, "scope"),
-        renderOpenUiBadges(jsx, model.badges),
+        hasAuthFailure
+          ? jsx("div", {
+              className: "t3-sticky-strip-alert",
+              children: [
+                jsx("span", {
+                  className: "t3-sticky-strip-error",
+                  title: state?.lastError ?? "Auto-connect failed",
+                  children: "Connection failed",
+                }, "msg"),
+                jsx("button", {
+                  type: "button",
+                  className: "t3-sticky-btn",
+                  "data-variant": "primary",
+                  onClick: (event) => {
+                    event.stopPropagation();
+                    store.retry?.();
+                  },
+                  children: "Retry",
+                }, "retry"),
+              ],
+            }, "alert")
+          : renderOpenUiBadges(jsx, model.badges),
       ],
     });
   }
 
   function MomentoDrawer({ state }) {
-    const [showSettings, setShowSettings] = useState(!state.configured);
-    const [baseUrlInput, setBaseUrlInput] = useState(state.baseUrl ?? "");
-    const [projectInput, setProjectInput] = useState(state.project ?? "");
+    const [showSettings, setShowSettings] = useState(false);
+    const [baseUrlInput, setBaseUrlInput] = useState(state.baseUrl ?? DEFAULT_MOMENTO_BASE_URL);
+    const [projectInput, setProjectInput] = useState(state.projectMode === "manual" ? (state.project ?? "") : "");
     const [tokenInput, setTokenInput] = useState("");
     const [answers, setAnswers] = useState({});
     const [activeTab, setActiveTab] = useState("workers");
 
     const busy = Boolean(state.pendingAction);
+    const isManualProject = state.projectMode === "manual";
     const snapshot = state.snapshot;
     const workers = snapshot?.workers ?? [];
     const blockedIssues = snapshot?.blockedIssues ?? [];
@@ -326,19 +351,30 @@ function createMomentoWidget({ React, jsx, store }) {
     function handleToggleSettings() {
       const nextOpen = !showSettings;
       if (nextOpen) {
-        setBaseUrlInput(state.baseUrl ?? "");
-        setProjectInput(state.project ?? "");
+        setBaseUrlInput(state.baseUrl ?? DEFAULT_MOMENTO_BASE_URL);
+        setProjectInput(state.projectMode === "manual" ? (state.project ?? "") : "");
       }
       setShowSettings(nextOpen);
     }
 
     function handleSaveConfig(event) {
       event.preventDefault();
+      const trimmedProject = projectInput.trim();
+      const trimmedToken = tokenInput.trim();
       store.configure({
-        baseUrl: baseUrlInput,
-        project: projectInput || null,
-        token: tokenInput || undefined,
+        baseUrl: baseUrlInput.trim() || DEFAULT_MOMENTO_BASE_URL,
+        project: trimmedProject || null,
+        projectMode: trimmedProject ? "manual" : "auto",
+        token: trimmedToken ? trimmedToken : undefined,
       });
+      setTokenInput("");
+      setShowSettings(false);
+    }
+
+    function handleResetToAuto() {
+      store.resetToAuto?.();
+      setBaseUrlInput(DEFAULT_MOMENTO_BASE_URL);
+      setProjectInput("");
       setTokenInput("");
       setShowSettings(false);
     }
@@ -393,6 +429,14 @@ function createMomentoWidget({ React, jsx, store }) {
             jsx("div", {
               className: "t3-sticky-toolbar-actions",
               children: [
+                isManualProject && jsx("button", {
+                  type: "button",
+                  className: "t3-sticky-btn",
+                  "data-variant": "primary",
+                  onClick: () => store.setProjectAuto?.(),
+                  title: "Return to automatic active project detection",
+                  children: "Auto",
+                }, "auto"),
                 state.project && jsx("button", {
                   type: "button",
                   className: "t3-sticky-btn",
@@ -404,7 +448,7 @@ function createMomentoWidget({ React, jsx, store }) {
                   className: "t3-sticky-btn",
                   "data-active": showSettings || undefined,
                   onClick: handleToggleSettings,
-                  children: showSettings ? "Close setup" : "Configure",
+                  children: showSettings ? "Close" : "Advanced",
                 }, "config"),
               ],
             }, "toolbar-actions"),
@@ -412,10 +456,30 @@ function createMomentoWidget({ React, jsx, store }) {
         }, "toolbar"),
 
         state.lastError && jsx("div", {
-          className: "t3-sticky-banner",
+          className: "t3-sticky-banner t3-sticky-banner-row",
           "data-tone": "error",
           role: "alert",
-          children: state.lastError,
+          children: [
+            jsx("span", { className: "t3-sticky-banner-text", children: state.lastError }, "text"),
+            jsx("div", {
+              className: "t3-sticky-banner-actions",
+              children: [
+                jsx("button", {
+                  type: "button",
+                  className: "t3-sticky-btn",
+                  "data-variant": "primary",
+                  onClick: () => store.retry?.(),
+                  children: "Retry",
+                }, "retry"),
+                !showSettings && jsx("button", {
+                  type: "button",
+                  className: "t3-sticky-btn",
+                  onClick: handleToggleSettings,
+                  children: "Advanced",
+                }, "advanced"),
+              ],
+            }, "actions"),
+          ],
         }, "error"),
 
         !state.lastError && state.lastActionMessage && jsx("div", {
@@ -429,28 +493,33 @@ function createMomentoWidget({ React, jsx, store }) {
           className: "t3-sticky-settings",
           onSubmit: handleSaveConfig,
           children: [
+            jsx("div", {
+              className: "t3-sticky-settings-note",
+              children: state.authMode === "auto"
+                ? "Auto-connect is active via Tailscale. Use the fields below only for manual overrides."
+                : "Manual override is active. Reset to Auto to resume zero-touch Tailscale auth.",
+            }, "note"),
             jsx("label", {
               className: "t3-sticky-field",
               children: [
-                jsx("span", { className: "t3-sticky-field-label", children: "Momento URL" }, "l"),
+                jsx("span", { className: "t3-sticky-field-label", children: "Momento URL (optional override)" }, "l"),
                 jsx("input", {
                   type: "url",
                   className: "t3-sticky-input",
-                  placeholder: "https://momento.example.com",
+                  placeholder: DEFAULT_MOMENTO_BASE_URL,
                   value: baseUrlInput,
                   onChange: (event) => setBaseUrlInput(event.target.value),
-                  required: true,
                 }, "i"),
               ],
             }, "url"),
             jsx("label", {
               className: "t3-sticky-field",
               children: [
-                jsx("span", { className: "t3-sticky-field-label", children: "Project (optional, empty for Inbox)" }, "l"),
+                jsx("span", { className: "t3-sticky-field-label", children: "Project override (leave blank for Auto)" }, "l"),
                 jsx("input", {
                   type: "text",
                   className: "t3-sticky-input",
-                  placeholder: "example-org/example-repo",
+                  placeholder: state.detectedProject ? `Auto (${state.detectedProject})` : "Auto (active thread or Inbox)",
                   value: projectInput,
                   onChange: (event) => setProjectInput(event.target.value),
                 }, "i"),
@@ -459,15 +528,16 @@ function createMomentoWidget({ React, jsx, store }) {
             jsx("label", {
               className: "t3-sticky-field",
               children: [
-                jsx("span", { className: "t3-sticky-field-label", children: "Widget token (stored in session only)" }, "l"),
+                jsx("span", { className: "t3-sticky-field-label", children: "Manual widget token (optional, session only)" }, "l"),
                 jsx("input", {
                   type: "password",
                   className: "t3-sticky-input",
                   autoComplete: "off",
-                  placeholder: state.configured ? "Leave blank to keep active token" : "motw_...",
+                  placeholder: state.authMode === "manual"
+                    ? "Leave blank to keep manual token"
+                    : "Leave blank for automatic Tailscale auth",
                   value: tokenInput,
                   onChange: (event) => setTokenInput(event.target.value),
-                  required: !state.configured,
                 }, "i"),
               ],
             }, "token"),
@@ -478,8 +548,14 @@ function createMomentoWidget({ React, jsx, store }) {
                   type: "submit",
                   className: "t3-sticky-btn",
                   "data-variant": "primary",
-                  children: "Connect SSE",
+                  children: "Save override",
                 }, "save"),
+                jsx("button", {
+                  type: "button",
+                  className: "t3-sticky-btn",
+                  onClick: handleResetToAuto,
+                  children: "Reset to Auto",
+                }, "reset"),
                 state.configured && jsx("button", {
                   type: "button",
                   className: "t3-sticky-btn",
