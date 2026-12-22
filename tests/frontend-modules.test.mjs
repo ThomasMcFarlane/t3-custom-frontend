@@ -16,10 +16,38 @@ import {
 } from "../src/pending-requests.js";
 import { trialOrderProviders } from "../src/provider-order.js";
 import {
+  assignThreadToCustomGroup,
+  createCustomGroup,
+  customGroupEmptyRow,
+  customGroupThreadRow,
+  customGroupsKey,
+  customHeaderKey,
+  customSectionId,
+  deleteCustomGroup,
   everythingRows,
+  getEffectiveSectionOrder,
+  getSidebarState,
+  isGroupPinned,
+  isOrchestratorThread,
+  moveSection,
+  orchestratorGroupsKey,
+  orchestratorParentRow,
   orderSidebarSections,
+  partitionSidebarThreads,
+  pinnedGroupsKey,
   pinnedSection,
+  reloadSidebarState,
+  renameCustomGroup,
+  sectionDragType,
+  sectionDragWrap,
   sectionIds,
+  sortThreadsOrchestratorFirst,
+  threadDragType,
+  threadDragWrap,
+  toggleCustomGroupExpanded,
+  toggleGroupPin,
+  toggleOrchestratorGroup,
+  unassignThreadFromCustomGroup,
 } from "../src/sidebar-sections.js";
 
 test("parseThreadKey parses valid keys and rejects malformed keys", () => {
@@ -144,6 +172,371 @@ test("sidebar-sections filters collapsed rows and orders sticky headers", () => 
   assert.match(ordered[0].props.className, /t3-section-sticky/);
   assert.match(ordered[0].props.className, /t3-sticky-top-0/);
   assert.match(ordered[0].props.className, /t3-sticky-bottom-1/);
+  assert.equal(ordered[0].props.style["--t3-sticky-top-index"], 0);
+  assert.equal(ordered[0].props.style["--t3-sticky-bottom-index"], 1);
   assert.equal(ordered[2].key, "everything-else-header");
   assert.ok(sectionIds.includes("pending"));
+});
+
+function withMemoryStorage(fn) {
+  const store = new Map();
+  const prev = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key) => (store.has(key) ? store.get(key) : null),
+      setItem: (key, value) => store.set(key, String(value)),
+      removeItem: (key) => store.delete(key),
+      clear: () => store.clear(),
+    },
+  });
+  reloadSidebarState();
+  try {
+    return fn(store);
+  } finally {
+    if (prev) Object.defineProperty(globalThis, "localStorage", prev);
+    else delete globalThis.localStorage;
+    reloadSidebarState();
+  }
+}
+
+test("pinned groups stay sticky at top, persist in localStorage, and reorder within partitions", () => {
+  withMemoryStorage((store) => {
+    assert.equal(toggleGroupPin("pending"), false);
+    assert.equal(toggleGroupPin("pinned"), false);
+
+    assert.equal(toggleGroupPin("working"), true);
+    assert.equal(toggleGroupPin("snoozed"), true);
+    assert.equal(isGroupPinned("working"), true);
+    assert.deepEqual(JSON.parse(store.get(pinnedGroupsKey)), ["working", "snoozed"]);
+
+    // Reload from localStorage and verify effective section ordering.
+    reloadSidebarState();
+    const state = getSidebarState();
+    const effective = getEffectiveSectionOrder(state.order, state.pinnedGroups, state.customGroups.groups);
+    assert.deepEqual(effective.slice(0, 4), ["pending", "pinned", "working", "snoozed"]);
+
+    // Reorder within pinned partition works.
+    moveSection("snoozed", "working", false);
+    const afterPinnedMove = getEffectiveSectionOrder(
+      getSidebarState().order,
+      getSidebarState().pinnedGroups,
+      getSidebarState().customGroups.groups,
+    );
+    assert.deepEqual(afterPinnedMove.slice(0, 4), ["pending", "pinned", "snoozed", "working"]);
+
+    // Cross-partition move (unpinned into pinned) is ignored.
+    const orderBefore = [...getSidebarState().order];
+    moveSection("everything", "working", false);
+    assert.deepEqual(getSidebarState().order, orderBefore);
+
+    // Locked top sections cannot be moved.
+    moveSection("pending", "everything", true);
+    assert.deepEqual(getSidebarState().order, orderBefore);
+
+    // Sticky custom properties scale cleanly beyond hardcoded 0..6 caps (10+ headers).
+    const custom = [];
+    for (let i = 0; i < 6; i++) {
+      const g = createCustomGroup(`Group ${i}`);
+      toggleGroupPin(customSectionId(g.id));
+      custom.push(g);
+    }
+    const fakeReact = {
+      cloneElement: (el, props) => ({ ...el, props: { ...el.props, ...props } }),
+    };
+    const header = (key) => ({ key, props: { className: "base" } });
+    const elements = [
+      header("trial-pending-header"),
+      header("trial-pinned-header"),
+      header("orchestrator-shelf-header"),
+      header("everything-else-header"),
+      header("working-shelf-header"),
+      header("snoozed-shelf-header"),
+      header("settled-shelf-header"),
+      ...custom.map((g) => header(customHeaderKey(g.id))),
+    ];
+    const current = getSidebarState();
+    const ordered = orderSidebarSections(
+      fakeReact,
+      elements,
+      current.order,
+      current.pinnedGroups,
+      current.customGroups.groups,
+    );
+    assert.equal(ordered.length, 13);
+    assert.equal(ordered[0].key, "trial-pending-header");
+    assert.equal(ordered[1].key, "trial-pinned-header");
+    assert.equal(ordered[12].props.style["--t3-sticky-top-index"], 12);
+    assert.equal(ordered[12].props.style["--t3-sticky-bottom-index"], 0);
+    assert.equal(ordered[2].props["data-t3-section-pinned"], "true");
+  });
+});
+
+test("custom groups support CRUD, localStorage persistence, and thread drag-and-drop override", () => {
+  withMemoryStorage((store) => {
+    assert.notEqual(sectionDragType, threadDragType);
+    const created = createCustomGroup("Urgent Ops");
+    assert.ok(created && created.id);
+    assert.equal(created.name, "Urgent Ops");
+    assert.equal(created.expanded, true);
+
+    assert.equal(renameCustomGroup(created.id, "Incident Room"), true);
+    assert.equal(toggleCustomGroupExpanded(created.id), true);
+    assert.equal(getSidebarState().customGroups.groups[0].expanded, false);
+    assert.equal(toggleCustomGroupExpanded(created.id), true);
+
+    // Simulate dragging a thread onto the custom group header.
+    const jsx = (type, props, key) => ({ type, props, key });
+    const dragData = new Map();
+    const makeDataTransfer = () => ({
+      types: [...dragData.keys()],
+      setData: (type, value) => dragData.set(type, value),
+      getData: (type) => dragData.get(type) ?? "",
+      effectAllowed: "",
+      dropEffect: "",
+    });
+    const threadEl = threadDragWrap(jsx, "e1:t-42", "row");
+    threadEl.props.onDragStart({ dataTransfer: makeDataTransfer() });
+    assert.equal(dragData.get(threadDragType), "e1:t-42");
+
+    const groupHeaderWrap = sectionDragWrap(jsx, customSectionId(created.id), "hdr");
+    let prevented = false;
+    groupHeaderWrap.props.onDrop({
+      dataTransfer: makeDataTransfer(),
+      preventDefault: () => { prevented = true; },
+    });
+    assert.equal(prevented, true);
+    assert.equal(getSidebarState().customGroups.assignments["e1:t-42"], created.id);
+
+    // Persisted in localStorage and survives reload.
+    const saved = JSON.parse(store.get(customGroupsKey));
+    assert.equal(saved.groups[0].name, "Incident Room");
+    assert.equal(saved.assignments["e1:t-42"], created.id);
+    reloadSidebarState();
+    assert.equal(getSidebarState().customGroups.assignments["e1:t-42"], created.id);
+
+    // Empty body drop target assigns another thread.
+    const emptyRow = customGroupEmptyRow(jsx, created.id);
+    dragData.clear();
+    dragData.set(threadDragType, "e1:t-99");
+    emptyRow.props.onDrop({
+      dataTransfer: makeDataTransfer(),
+      preventDefault: () => {},
+    });
+    assert.equal(getSidebarState().customGroups.assignments["e1:t-99"], created.id);
+
+    // Unassign button removes override back to default.
+    const customRow = customGroupThreadRow(jsx, "e1:t-42", "child", created.id);
+    const unassignBtn = customRow.props.children.props.children[1];
+    unassignBtn.props.onClick({ stopPropagation: () => {} });
+    assert.equal(getSidebarState().customGroups.assignments["e1:t-42"], undefined);
+
+    // Deleting custom group removes group, remaining assignments, and pin state.
+    toggleGroupPin(customSectionId(created.id));
+    assert.equal(deleteCustomGroup(created.id), true);
+    assert.equal(getSidebarState().customGroups.groups.length, 0);
+    assert.deepEqual(getSidebarState().customGroups.assignments, {});
+    assert.equal(isGroupPinned(customSectionId(created.id)), false);
+  });
+});
+
+test("priority invariants keep pending > pinned > custom groups > orchestrator hierarchy and sort orchestrators first", () => {
+  const mk = (id, title, { projectId = "p1", updatedAt = 1000, lineage = null } = {}) => ({
+    environmentId: "e1",
+    id,
+    title,
+    projectId,
+    updatedAt,
+    archivedAt: null,
+    settledOverride: null,
+    lineage,
+  });
+
+  const pendingOrch = mk("t-pend-orch", "Alpha Orchestrator", { updatedAt: 5000 });
+  const pinnedOrch = mk("t-pin-orch", "Beta Orchestrator", { updatedAt: 1000 });
+  const pinnedRegularNew = mk("t-pin-new", "Pinned Newer", { updatedAt: 9000 });
+  const pinnedRegularOld = mk("t-pin-old", "Pinned Older", { updatedAt: 2000 });
+
+  const customOrch = mk("t-cust-orch", "Gamma Orchestrator", { projectId: "p-gamma", updatedAt: 1000 });
+  const customTaskNew = mk("t-cust-new", "Custom New", { projectId: "p-alpha", updatedAt: 8000 });
+  const customTaskOld = mk("t-cust-old", "Custom Old", { projectId: "p-alpha", updatedAt: 3000 });
+
+  const projOrch = mk("t-orch-1", "ProjectA Orchestrator", { projectId: "p-alpha", updatedAt: 4000 });
+  const projChildOld = mk("t-child-old", "Child Old", { projectId: "p-alpha", updatedAt: 2000 });
+  const projChildNew = mk("t-child-new", "Child New", { projectId: "p-alpha", updatedAt: 7000 });
+  const lineageChild = mk("t-child-lin", "Lineage Child", {
+    projectId: "p-other",
+    updatedAt: 6000,
+    lineage: { parentThreadId: "t-orch-1" },
+  });
+  const standaloneNew = mk("t-free-new", "Free New", { projectId: "p-solo", updatedAt: 5500 });
+  const standaloneOld = mk("t-free-old", "Free Old", { projectId: "p-solo", updatedAt: 1500 });
+
+  const result = partitionSidebarThreads({
+    pinned: [pendingOrch, pinnedRegularOld, pinnedRegularNew, pinnedOrch],
+    active: [
+      customTaskOld,
+      customTaskNew,
+      customOrch,
+      projChildOld,
+      projOrch,
+      projChildNew,
+      lineageChild,
+      standaloneOld,
+      standaloneNew,
+    ],
+    working: [],
+    connectedEnvironmentIds: ["e1"],
+    pendingKeys: new Set(["e1:t-pend-orch"]),
+    customGroups: {
+      groups: [{ id: "g1", name: "Focus", expanded: true }],
+      assignments: {
+        // Pending and pinned threads must NOT be pulled into custom group.
+        "e1:t-pend-orch": "g1",
+        "e1:t-pin-new": "g1",
+        // Non-pending, non-pinned threads ARE overridden into custom group.
+        "e1:t-cust-orch": "g1",
+        "e1:t-cust-new": "g1",
+        "e1:t-cust-old": "g1",
+      },
+    },
+    orchestratorExpanded: {},
+    routeKey: null,
+  });
+
+  // Pending is excluded from pinned, custom, orchestrators, and active.
+  assert.deepEqual(
+    result.pinned.map((t) => t.id),
+    ["t-pin-orch", "t-pin-new", "t-pin-old"],
+  );
+  // Custom group has orchestrator first, then date descending, and excludes pending/pinned.
+  assert.deepEqual(
+    result.customGroupThreads.get("g1").map((e) => e.thread.id),
+    ["t-cust-orch", "t-cust-new", "t-cust-old"],
+  );
+  // Orchestrator hierarchy nests same-project & lineage children in date desc order,
+  // excluding custom-group-assigned threads of that project.
+  assert.equal(result.orchestratorGroups.length, 1);
+  assert.equal(result.orchestratorGroups[0].thread.id, "t-orch-1");
+  assert.deepEqual(
+    result.orchestratorGroups[0].children.map((c) => c.thread.id),
+    ["t-child-new", "t-child-lin", "t-child-old"],
+  );
+  // Remaining active holds only ungrouped standalone threads in date desc order.
+  assert.deepEqual(
+    result.active.map((t) => t.id),
+    ["t-free-new", "t-free-old"],
+  );
+});
+
+test("orchestrator hierarchy detects suffix, persists expand/collapse, and preserves active chat visibility", () => {
+  assert.equal(isOrchestratorThread({ title: "Billing Orchestrator" }), true);
+  assert.equal(isOrchestratorThread({ title: "billing orchestrator" }), true);
+  assert.equal(isOrchestratorThread({ title: "Orchestrator helper" }), false);
+  assert.equal(isOrchestratorThread({ title: "Regular thread" }), false);
+
+  const sorted = sortThreadsOrchestratorFirst([
+    { title: "Newest regular", updatedAt: 9000 },
+    { title: "Oldest regular", createdAt: 1000 },
+    { title: "Core Orchestrator", updatedAt: 500 },
+  ]);
+  assert.deepEqual(
+    sorted.map((t) => t.title),
+    ["Core Orchestrator", "Newest regular", "Oldest regular"],
+  );
+
+  withMemoryStorage((store) => {
+    const orchKey = "e1:o1";
+    assert.equal(toggleOrchestratorGroup(orchKey), false);
+    assert.deepEqual(JSON.parse(store.get(orchestratorGroupsKey)), { "e1:o1": false });
+
+    const partitioned = partitionSidebarThreads({
+      active: [
+        { environmentId: "e1", id: "o1", title: "Core Orchestrator", projectId: "p1", updatedAt: 3000, archivedAt: null },
+        { environmentId: "e1", id: "c1", title: "Child 1", projectId: "p1", updatedAt: 2000, archivedAt: null },
+        { environmentId: "e1", id: "c2", title: "Child 2", projectId: "p1", updatedAt: 1000, archivedAt: null },
+      ],
+      connectedEnvironmentIds: ["e1"],
+      orchestratorExpanded: getSidebarState().orchestratorExpanded,
+      routeKey: "e1:c2",
+    });
+
+    assert.equal(partitioned.orchestratorGroups[0].expanded, false);
+    assert.equal(partitioned.orchestratorGroups[0].children.length, 2);
+    // Active chat stays visible even when the orchestrator is collapsed.
+    assert.deepEqual(
+      partitioned.orchestratorGroups[0].visibleChildren.map((c) => c.key),
+      ["e1:c2"],
+    );
+
+    // Parent row renders toggle + child count badge.
+    const jsx = (type, props, key) => ({ type, props, key });
+    const parentEl = orchestratorParentRow(jsx, orchKey, "native-row", {
+      expanded: false,
+      childCount: 2,
+    });
+    const toggleBtn = parentEl.props.children.props.children[0];
+    assert.equal(toggleBtn.props["aria-expanded"], false);
+    assert.equal(toggleBtn.props.children[1].props.children, "2");
+    toggleBtn.props.onClick({ stopPropagation: () => {} });
+    assert.equal(getSidebarState().orchestratorExpanded[orchKey], true);
+  });
+});
+
+test("partitionSidebarThreads resolves multi-hop lineage with custom getKey", () => {
+  const orch = {
+    environmentId: "e1",
+    id: "orch-1",
+    title: "Deploy Orchestrator",
+    projectId: "p-orch",
+    updatedAt: 5000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const child = {
+    environmentId: "e1",
+    id: "child-1",
+    title: "Build Child",
+    projectId: "p-other-a",
+    updatedAt: 4000,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: { parentThreadId: "orch-1" },
+  };
+  const grandchild = {
+    environmentId: "e1",
+    id: "grandchild-1",
+    title: "Lint Grandchild",
+    projectId: "p-other-b",
+    updatedAt: 6000,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: { parentThreadId: "child-1" },
+  };
+  const unrelated = {
+    environmentId: "e1",
+    id: "solo-1",
+    title: "Unrelated Thread",
+    projectId: "p-solo",
+    updatedAt: 3000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+
+  const result = partitionSidebarThreads({
+    active: [child, grandchild, orch, unrelated],
+    connectedEnvironmentIds: ["e1"],
+    getKey: (thread) => `scoped::${thread.environmentId}::${thread.id}`,
+  });
+
+  assert.equal(result.orchestratorGroups.length, 1);
+  assert.equal(result.orchestratorGroups[0].key, "scoped::e1::orch-1");
+  assert.deepEqual(
+    result.orchestratorGroups[0].children.map((c) => c.key),
+    ["scoped::e1::grandchild-1", "scoped::e1::child-1"],
+  );
+  assert.deepEqual(
+    result.active.map((t) => t.id),
+    ["solo-1"],
+  );
 });

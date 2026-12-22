@@ -96,15 +96,70 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 }
 .t3-split-breadcrumb-button:hover { background: var(--accent); color: var(--foreground); }
 .t3-split-breadcrumb-handle { cursor: grab; }
-/* Sidebar section reordering. */
+/* Sidebar section reordering, pinned groups, custom groups, and orchestrator hierarchy. */
+.t3-section-drag {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+}
+.t3-section-drag > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
 .t3-section-drag[data-t3-section-drop="before"] { box-shadow: inset 0 2px 0 var(--ring); }
 .t3-section-drag[data-t3-section-drop="after"] { box-shadow: inset 0 -2px 0 var(--ring); }
+.t3-section-drag[data-t3-thread-drop="into"],
+.t3-custom-thread-row[data-t3-thread-drop="into"],
+.t3-custom-group-empty[data-t3-thread-drop="into"] {
+  outline: 1.5px dashed var(--ring);
+  outline-offset: -1.5px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ring) 12%, transparent);
+}
+
+.t3-section-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 1px;
+  opacity: 0.45;
+  transition: opacity 120ms ease;
+}
+.t3-section-drag:hover .t3-section-actions,
+.t3-section-drag:focus-within .t3-section-actions,
+.t3-section-actions[data-pinned="true"] {
+  opacity: 1;
+}
+.t3-section-action-btn {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.t3-section-action-btn:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.t3-section-action-btn[aria-pressed="true"] {
+  color: var(--foreground);
+}
 
 /* Section headers stick to the top and bottom of the list in section order. */
-/* Stuck headers span the full sidebar width and cover the rows below them with the sidebar surface. */
+/* Sticky offsets use CSS custom properties so arbitrarily many pinned/sticky headers work without a cap. */
 .t3-section-sticky {
   position: sticky;
   z-index: 5;
+  top: calc(var(--t3-sticky-top-index, 0) * var(--t3-sticky-header-height, 2rem));
+  bottom: calc(var(--t3-sticky-bottom-index, 0) * var(--t3-sticky-header-height, 2rem));
   margin-inline: calc(-1 * var(--sidebar-content-inset, 0.5rem));
   padding-inline: calc(var(--sidebar-content-inset, 0.5rem) + 0.125rem);
   background-color: var(--sidebar);
@@ -112,20 +167,119 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   background-repeat: repeat;
   background-size: var(--surface-grain-size);
 }
-.t3-sticky-top-0 { top: 0rem; }
-.t3-sticky-bottom-0 { bottom: 0rem; }
-.t3-sticky-top-1 { top: 2rem; }
-.t3-sticky-bottom-1 { bottom: 2rem; }
-.t3-sticky-top-2 { top: 4rem; }
-.t3-sticky-bottom-2 { bottom: 4rem; }
-.t3-sticky-top-3 { top: 6rem; }
-.t3-sticky-bottom-3 { bottom: 6rem; }
-.t3-sticky-top-4 { top: 8rem; }
-.t3-sticky-bottom-4 { bottom: 8rem; }
-.t3-sticky-top-5 { top: 10rem; }
-.t3-sticky-bottom-5 { bottom: 10rem; }
-.t3-sticky-top-6 { top: 12rem; }
-.t3-sticky-bottom-6 { bottom: 12rem; }
+.t3-section-pinned {
+  z-index: 6;
+}
+
+/* Custom sidebar groups and thread drag-and-drop overrides. */
+.t3-thread-drag {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  width: 100%;
+}
+.t3-thread-drag > * {
+  min-width: 0;
+}
+.t3-custom-thread-row,
+.t3-orchestrator-row,
+.t3-orchestrator-child {
+  min-width: 0;
+}
+.t3-custom-thread-main,
+.t3-orchestrator-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.t3-custom-thread-unassign {
+  flex: none;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.t3-custom-thread-row:hover .t3-custom-thread-unassign,
+.t3-custom-thread-row:focus-within .t3-custom-thread-unassign {
+  opacity: 1;
+}
+.t3-custom-group-empty {
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  opacity: 0.75;
+  border-radius: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3-custom-group-creator {
+  padding: 4px 6px;
+  min-width: 0;
+}
+.t3-custom-group-add-btn {
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3-custom-group-add-btn:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.t3-custom-group-form {
+  display: flex;
+  min-width: 0;
+}
+.t3-custom-group-input {
+  width: 100%;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--ring);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12px;
+  outline: none;
+}
+
+/* Orchestrator-grouped project hierarchy. */
+.t3-orchestrator-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.t3-orchestrator-toggle:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.t3-orchestrator-badge {
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--foreground);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.t3-orchestrator-child {
+  padding-left: 16px;
+}
 
 /* Desktop (every platform): the frame around the panes moves the window. Inside
    the panes, drag regions would take the pointer from the pane handle and the title

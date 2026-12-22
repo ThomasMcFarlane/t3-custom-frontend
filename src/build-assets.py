@@ -31,28 +31,19 @@ replace_once('function Yue(e)', '''const trialOrchestratorSortDisabled = { dragg
 function trialPendingThreadKeys(requests) {
   return new Set(requests.map(({ ref }) => lc(Nd(ref.environmentId, ref.threadId))));
 }
-function trialSplitSidebarOrchestrators(sections, environmentIds, now, pendingKeys) {
-  const connected = new Set(environmentIds);
-  const orchestrators = new Map();
-  for (const section of ["pinned", "active", "working"]) {
-    for (const thread of sections[section]) {
-      if (!/orchestrator|coordinator/i.test(thread.title)
-          || !connected.has(thread.environmentId)
-          || thread.archivedAt !== null
-          || thread.settledOverride === "settled"
-          || Ph(thread, { now })) continue;
-      const key = RX(thread);
-      // Pending takes priority: a thread that waits for the user shows only there.
-      if (pendingKeys.has(key)) continue;
-      if (!orchestrators.has(key)) orchestrators.set(key, { thread, section });
-    }
-  }
-  // "Everything else" leaves out the threads that Pending or Orchestrators show.
-  const remaining = threads => orchestrators.size === 0 && pendingKeys.size === 0
-    ? threads
-    : threads.filter(thread => !orchestrators.has(RX(thread)) && !pendingKeys.has(RX(thread)));
-  return { orchestrators, pinned: remaining(sections.pinned),
-    active: remaining(sections.active), working: remaining(sections.working) };
+function trialPartitionSidebar(sections, environmentIds, now, pendingKeys, trialSections, routeKey) {
+  return partitionSidebarThreads({
+    pinned: sections.pinned,
+    active: sections.active,
+    working: sections.working,
+    connectedEnvironmentIds: environmentIds,
+    isSnoozed: thread => Ph(thread, { now }),
+    pendingKeys,
+    customGroups: trialSections.customGroups,
+    orchestratorExpanded: trialSections.orchestratorExpanded,
+    routeKey,
+    getKey: RX,
+  });
 }
 function Yue(e)''')
 replace_once('g=m1(s),[_,v]=ur', 'g=m1(s),[trialExpanded,trialSetExpanded]=ur("t3code:sidebar:orchestrator-expanded",true,Lf),'
@@ -60,29 +51,30 @@ replace_once('g=m1(s),[_,v]=ur', 'g=m1(s),[trialExpanded,trialSetExpanded]=ur("t
 replace_once(
     '{pinnedThreads:M,activeThreads:N,workingThreads:P,snoozedThreads:F,settledThreads:I}=j,L;',
     '''{snoozedThreads:F,settledThreads:I}=j,
-    {orchestrators:trialOrchestrators,pinned:M,active:N,working:P}=trialSplitSidebarOrchestrators({
+    {orchestratorGroups:trialOrchestratorGroups,customGroupThreads:trialCustomGroupThreads,pinned:M,active:N,working:P}=trialPartitionSidebar({
       pinned:j.pinnedThreads,active:j.activeThreads,working:j.workingThreads,
-    },a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests)),
-    trialVisible=trialExpanded?[...trialOrchestrators.values()]:[...trialOrchestrators].filter(([key])=>shownInView(key,l)).map(([,entry])=>entry),L;''',
+    },a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests),trialSections,l),
+    trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,l))})).filter(g=>shownInView(g.key,l)||g.visibleChildren.length>0),
+    trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,l))).map(({thread})=>thread);}),L;''',
 )
-replace_once('ne=[...M,...te===null?', 'ne=[...trialVisible.map(({thread})=>thread),...M,...te===null?')
+replace_once('ne=[...M,...te===null?', 'ne=[...trialVisible.flatMap(g=>[g.thread,...g.visibleChildren.map(c=>c.thread)]),...trialCustomVisible,...M,...te===null?')
 replace_once(
     '{...j,workingShelfEnabled:m,threads:s,searchableThreads:o===null?j.searchableThreads:[...M,...N,...P,...F,...I],',
     '''{...j,workingShelfEnabled:m,pinnedThreads:M,activeThreads:N,workingThreads:P,
-    orchestratorCount:trialOrchestrators.size,orchestratorShelfExpanded:trialExpanded,
+    orchestratorCount:trialOrchestratorGroups.length,orchestratorShelfExpanded:trialExpanded,
     toggleOrchestratorShelf:()=>trialSetExpanded(value=>!value),visibleOrchestrators:trialVisible,
-    trialPendingRequests,trialSections,
+    trialCustomGroupThreads,trialPendingRequests,trialSections,
     threads:s,searchableThreads:o===null?j.searchableThreads:[...j.pinnedThreads,...j.activeThreads,...j.workingThreads,...F,...I],''',
 )
 replace_once(
     'snoozeNow:er,searchableThreads:tr',
     'snoozeNow:er,orchestratorCount:trialCount,orchestratorShelfExpanded:trialExpanded,toggleOrchestratorShelf:trialToggle,'
-    'visibleOrchestrators:trialVisible,trialPendingRequests:trialPending,trialSections,searchableThreads:tr',
+    'visibleOrchestrators:trialVisible,trialCustomGroupThreads,trialPendingRequests:trialPending,trialSections,searchableThreads:tr',
 )
 assert code.count('Gn.length+qn.length+Jn.length+Yn.length') == 2
-code = code.replace('Gn.length+qn.length+Jn.length+Yn.length', 'trialCount+Gn.length+qn.length+Jn.length+Yn.length')
-replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialVisible.map(({thread})=>RX(thread)).join("\\n"),...yo.slice(1)].join(`\\0`)')
-replace_once('let Do=Eo.join(`:`)', 'let Do=[trialExpanded,...Eo].join(`:`)')
+code = code.replace('Gn.length+qn.length+Jn.length+Yn.length', 'trialCount+trialCustomGroupThreads.size+Gn.length+qn.length+Jn.length+Yn.length')
+replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialVisible.flatMap(g=>[g.key,...g.visibleChildren.map(c=>c.key)]).join("\\n"),JSON.stringify(trialSections.customGroups),...yo.slice(1)].join(`\\0`)')
+replace_once('let Do=Eo.join(`:`)', 'let Do=[trialExpanded,JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),...Eo].join(`:`)')
 replace_once('s=r||!o?hY:gY,c;', 's=r==="all"?trialOrchestratorSortDisabled:r||!o?hY:gY,c;')
 replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 't=(t,n,r,inTrialShelf=false)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
 # The thread context menu looks the thread up in the visible list (tr). Pending and
@@ -102,7 +94,7 @@ replace_once('onFileDropThreads:Bi},i)},n=Ca||e?', 'onFileDropThreads:Bi},inTria
 # pinned and active rows, Vt is the route thread key and tr lists the sidebar threads.
 replace_once('children:[(()=>{let e=Et===null||Ca?void 0:Ur.get(Et.activeKey)',
              'children:orderSidebarSections(Z,[(()=>{let e=Et===null||Ca?void 0:Ur.get(Et.activeKey)')
-replace_once(':null]})})}):null,Is;', ':null],trialSections.order)})})}):null,Is;')
+replace_once(':null]})})}):null,Is;', ':null],trialSections.order,trialSections.pinnedGroups,trialSections.customGroups.groups)})})}):null,Is;')
 replace_once('(0,Q.jsx)(DX,{marker:r,"data-testid":i,className:a,children:u})',
              '(0,Q.jsx)(DX,{marker:r,"data-testid":i,className:a,children:sectionDragWrap(Q.jsx,n,u)})')
 replace_once('},`draft-sessions`)];for(let e of mo)', '''},`draft-sessions`)];
@@ -134,12 +126,33 @@ replace_once('},`draft-sessions`)];for(let e of mo)', '''},`draft-sessions`)];
       a.push(thread?t(trialPendingThread(thread),"active",undefined,"pending"):pendingFallbackRow({jsx:Q,group,
         labelsById:p,navigate:Ii,current:key===Vt}));
     }
+    for(const customGroup of trialSections.customGroups.groups){
+      const entries=trialCustomGroupThreads.get(customGroup.id)??[];
+      const expanded=customGroup.expanded!==false;
+      a.push(trialHeader(customSectionId(customGroup.id),customHeaderKey(customGroup.id),
+        customGroup.name,entries.length,expanded,()=>toggleCustomGroupExpanded(customGroup.id)));
+      const visibleEntries=expanded?entries:entries.filter(({key})=>shownInView(key,Vt));
+      for(const {key,thread,section} of visibleEntries){
+        a.push(customGroupThreadRow(Q.jsx,key,t(thread,section,undefined,"custom:"+customGroup.id),customGroup.id));
+      }
+      if(expanded&&entries.length===0){
+        a.push(customGroupEmptyRow(Q.jsx,customGroup.id));
+      }
+    }
     if(trialCount>0){
       a.push(trialHeader("orchestrators","orchestrator-shelf-header",
         r({$_hash:"d20a07c5586c88aa",$_tree:"Orchestrators",context:"sidebar section"}),
         trialCount,trialExpanded,trialToggle));
-      for(const {thread,section} of trialVisible)a.push(t(thread,section,undefined,"orchestrators"));
+      for(const group of trialVisible){
+        a.push(orchestratorParentRow(Q.jsx,group.key,t(group.thread,group.section,undefined,"orchestrators"),{
+          expanded:group.expanded,childCount:group.children.length,
+        }));
+        for(const child of group.visibleChildren){
+          a.push(orchestratorChildRow(Q.jsx,group.key,child.key,t(child.thread,child.section,undefined,"orchestrators")));
+        }
+      }
     }
+    a.push(customGroupCreatorRow(Q.jsx,Z));
     const trialEverythingExpanded=trialSections.expanded.everything!==false,
       trialPinnedExpanded=trialSections.expanded.pinned!==false;
     for(let e of pinnedSection(mo,

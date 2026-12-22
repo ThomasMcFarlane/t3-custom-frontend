@@ -112,6 +112,51 @@ class PatcherTests(unittest.TestCase):
             self.assertIn('/assets/chat-splits.css', index_html)
             self.assertIn('/assets/momento-bar.css', index_html)
 
+    def test_patch_pending_imports_sidebar_group_and_orchestrator_helpers(self):
+        ns = runpy.run_path(str(SRC / "patch-pending.py"))
+        main_prefix = ""
+
+        def fake_patch(name, replacements, *, prefix=""):
+            nonlocal main_prefix
+            if name == "main":
+                main_prefix = prefix
+
+        ns["patch_pending"](fake_patch, lambda source, target: None)
+        for symbol in (
+            "partitionSidebarThreads",
+            "customSectionId",
+            "customHeaderKey",
+            "customGroupThreadRow",
+            "customGroupEmptyRow",
+            "customGroupCreatorRow",
+            "orchestratorParentRow",
+            "orchestratorChildRow",
+            "toggleCustomGroupExpanded",
+        ):
+            self.assertIn(symbol, main_prefix)
+
+    def test_build_assets_and_css_wire_pinned_custom_and_orchestrator_groups(self):
+        build_assets = (SRC / "build-assets.py").read_text()
+        self.assertIn("partitionSidebarThreads(", build_assets)
+        self.assertIn("trialSections.pinnedGroups,trialSections.customGroups.groups", build_assets)
+        self.assertIn("orchestratorParentRow(", build_assets)
+        self.assertIn("orchestratorChildRow(", build_assets)
+        self.assertIn("customGroupThreadRow(", build_assets)
+        self.assertIn("customGroupCreatorRow(", build_assets)
+        self.assertIn(
+            "trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,l))})).filter(g=>shownInView(g.key,l)||g.visibleChildren.length>0)",
+            build_assets,
+        )
+        self.assertIn(
+            "trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,l))).map(({thread})=>thread);})",
+            build_assets,
+        )
+
+        css = (SRC / "chat-splits.css").read_text()
+        self.assertIn("--t3-sticky-top-index", css)
+        self.assertIn("--t3-sticky-bottom-index", css)
+        self.assertNotIn(".t3-sticky-top-2 {", css)
+
 
 if __name__ == "__main__":
     unittest.main()
