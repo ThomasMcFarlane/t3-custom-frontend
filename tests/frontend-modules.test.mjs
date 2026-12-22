@@ -3040,3 +3040,274 @@ test("PR #25 review fixes (mo-mwk1xe) - partitionSidebarThreads is idempotent ac
     setSidebarHoverFrozen(false);
   }
 });
+
+test("mo-kxzlvr: Show more / Show less CSS aligns with sibling row text and nested chevrons stay hover-only", () => {
+  const css = readFileSync(new URL("../src/chat-splits.css", import.meta.url), "utf8");
+  const toggleRowMatch = css.match(/\.t3-subagent-toggle-row\s*\{([^}]+)\}/);
+  assert.ok(toggleRowMatch, "expected .t3-subagent-toggle-row rule");
+  assert.match(toggleRowMatch[1], /var\(--sidebar-row-content-inset,\s*0\.625rem\)/);
+  assert.match(toggleRowMatch[1], /min-width:\s*0/);
+  assert.match(toggleRowMatch[1], /overflow-x:\s*clip/);
+
+  const toggleBtnMatch = css.match(/\.t3-subagent-toggle-btn\s*\{([^}]+)\}/);
+  assert.ok(toggleBtnMatch, "expected .t3-subagent-toggle-btn rule");
+  assert.match(toggleBtnMatch[1], /margin-left:\s*-4px/);
+  assert.match(toggleBtnMatch[1], /padding:\s*1px\s+4px/);
+
+  assert.match(css, /\.t3-orchestrator-child:hover\s+\.t3-orchestrator-toggle/);
+  assert.match(css, /\.t3-orchestrator-child:has\(:focus-visible\)\s+\.t3-orchestrator-toggle/);
+});
+
+test("mo-kxzlvr: cross-env mcp:launch child in allThreads (absent from active) nests directly under parent orchestrator", () => {
+  const kinettaOrch = {
+    environmentId: "hq0",
+    id: "orch-kinetta",
+    title: "Kinetta Orchestrator",
+    projectId: "uuid-hq0-kinetta",
+    updatedAt: 9000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  // Mirrors upstream 0.1.17 threadShell filtered out of active by delegatedUnderParentAtom.
+  const copyrightMedia = {
+    environmentId: "hq",
+    id: "mcp:launch:3c66daaa6d026ed0701f566ba39104437f82e295aa86579c3fa6a894b13afbcf",
+    title: "Copyright Media Sourcing",
+    projectId: "uuid-hq-media",
+    updatedAt: 8500,
+    archivedAt: null,
+    settledOverride: null,
+    delegatedFrom: {
+      environmentId: "hq0",
+      threadId: "orch-kinetta",
+      title: "Kinetta Orchestrator",
+    },
+    lineage: {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: "mcp:launch:3c66daaa6d026ed0701f566ba39104437f82e295aa86579c3fa6a894b13afbcf",
+    },
+  };
+  const settledCrossEnvChild = {
+    environmentId: "hq",
+    id: "mcp:launch:settled-child",
+    title: "Settled Media Task",
+    projectId: "uuid-hq-media",
+    updatedAt: 8400,
+    archivedAt: null,
+    settledOverride: "settled",
+    delegatedFrom: {
+      environmentId: "hq0",
+      threadId: "orch-kinetta",
+      title: "Kinetta Orchestrator",
+    },
+  };
+  const sideChatChild = {
+    environmentId: "hq0",
+    id: "side-chat-1",
+    title: "Side chat",
+    projectId: "uuid-hq0-kinetta",
+    updatedAt: 8300,
+    archivedAt: null,
+    settledOverride: null,
+    lineage: {
+      parentThreadId: "orch-kinetta",
+      relationshipToParent: null,
+      rootThreadId: "orch-kinetta",
+      sideChat: true,
+    },
+  };
+  const delegateWorker = {
+    environmentId: "hq",
+    id: "thread:delegated-task:w-kinetta",
+    title: "License check worker",
+    projectId: "uuid-hq-media",
+    updatedAt: 8200,
+    archivedAt: null,
+    settledOverride: null,
+    delegatedFrom: {
+      environmentId: "hq0",
+      threadId: "orch-kinetta",
+      title: "Kinetta Orchestrator",
+    },
+    lineage: {
+      parentThreadId: null,
+      relationshipToParent: "subagent",
+      rootThreadId: "thread:delegated-task:w-kinetta",
+    },
+  };
+
+  // Note: copyrightMedia is NOT in active; it is ONLY in allThreads (even duplicated once to verify deduplication).
+  const result = partitionSidebarThreads({
+    active: [kinettaOrch],
+    settled: [settledCrossEnvChild],
+    allThreads: [kinettaOrch, copyrightMedia, copyrightMedia, settledCrossEnvChild, sideChatChild, delegateWorker],
+    connectedEnvironmentIds: ["hq0", "hq"],
+    orchestratorExpanded: { "hq0:orch-kinetta": true },
+    subagentsExpanded: {},
+    routeKey: null,
+  });
+
+  assert.equal(result.orchestratorGroups.length, 1);
+  const group = result.orchestratorGroups[0];
+  assert.deepEqual(
+    group.children.map((c) => ({ key: c.key, isSubagent: c.isSubagent })),
+    [
+      {
+        key: "hq:mcp:launch:3c66daaa6d026ed0701f566ba39104437f82e295aa86579c3fa6a894b13afbcf",
+        isSubagent: false,
+      },
+      {
+        key: "hq:thread:delegated-task:w-kinetta",
+        isSubagent: true,
+      },
+    ],
+  );
+  // Cross-env mcp:launch child shows directly under expanded chevron; delegate_task worker stays behind Show more.
+  assert.deepEqual(
+    group.visibleChildren.map((c) => c.key),
+    ["hq:mcp:launch:3c66daaa6d026ed0701f566ba39104437f82e295aa86579c3fa6a894b13afbcf"],
+  );
+  assert.equal(group.hasSubagentToggle, true);
+  assert.equal(group.hiddenSubagentCount, 1);
+  assert.equal(result.claimedKeys.has("hq:mcp:launch:settled-child"), false);
+  assert.equal(result.claimedKeys.has("hq0:side-chat-1"), false);
+});
+
+test("mo-kxzlvr: 3-level recursive expand/collapse chevrons toggle subtrees at every depth and blur on click", () => {
+  withMemoryStorage(() => {
+    const cfOrch = {
+      environmentId: "hq0",
+      id: "orch-cf",
+      title: "Contract Finder Orchestrator",
+      projectId: "p-cf",
+      updatedAt: 9000,
+    };
+    const level1 = {
+      environmentId: "hq0",
+      id: "cf-level-1",
+      title: "Tender Discovery",
+      projectId: "p-cf",
+      updatedAt: 8500,
+      delegatedFrom: { environmentId: "hq0", threadId: "orch-cf", title: "Contract Finder Orchestrator" },
+    };
+    const level2 = {
+      environmentId: "hq0",
+      id: "cf-level-2",
+      title: "Portal Scraper",
+      projectId: "p-cf",
+      updatedAt: 8400,
+      delegatedFrom: { environmentId: "hq0", threadId: "cf-level-1", title: "Tender Discovery" },
+    };
+    const level2Worker = {
+      environmentId: "hq0",
+      id: "thread:delegated-task:cf-w2",
+      title: "Discovery worker",
+      projectId: "p-cf",
+      updatedAt: 8350,
+      delegatedFrom: { environmentId: "hq0", threadId: "cf-level-1", title: "Tender Discovery" },
+    };
+    const level3 = {
+      environmentId: "hq0",
+      id: "cf-level-3",
+      title: "PDF Parser",
+      projectId: "p-cf",
+      updatedAt: 8300,
+      delegatedFrom: { environmentId: "hq0", threadId: "cf-level-2", title: "Portal Scraper" },
+    };
+    const level3Worker = {
+      environmentId: "hq0",
+      id: "thread:delegated-task:cf-w3",
+      title: "OCR worker",
+      projectId: "p-cf",
+      updatedAt: 8250,
+      delegatedFrom: { environmentId: "hq0", threadId: "cf-level-2", title: "Portal Scraper" },
+    };
+
+    const allThreads = [cfOrch, level1, level2, level2Worker, level3, level3Worker];
+
+    const findNodes = (node, pred, out = []) => {
+      if (!node || typeof node !== "object") return out;
+      if (Array.isArray(node)) {
+        for (const item of node) findNodes(item, pred, out);
+        return out;
+      }
+      if (pred(node)) out.push(node);
+      if (node.props && "children" in node.props) findNodes(node.props.children, pred, out);
+      return out;
+    };
+
+    // Expand root orchestrator; nested levels 1 and 2 default to expanded with their own chevrons.
+    toggleOrchestratorGroup("hq0:orch-cf");
+    const runPartition = (routeKey = null) => partitionSidebarThreads({
+      active: [cfOrch],
+      allThreads,
+      connectedEnvironmentIds: ["hq0"],
+      orchestratorExpanded: getSidebarState().orchestratorExpanded,
+      subagentsExpanded: getSidebarState().subagentsExpanded,
+      routeKey,
+    });
+
+    const jsx = (type, props, key) => ({ type, props, key });
+
+    const partOpen = runPartition();
+    const rootOpen = partOpen.orchestratorGroups[0];
+    assert.deepEqual(rootOpen.visibleChildren.map((c) => c.key), ["hq0:cf-level-1"]);
+    assert.deepEqual(rootOpen.visibleChildren[0].visibleChildren.map((c) => c.key), ["hq0:cf-level-2"]);
+    assert.deepEqual(rootOpen.visibleChildren[0].visibleChildren[0].visibleChildren.map((c) => c.key), ["hq0:cf-level-3"]);
+    assert.equal(rootOpen.visibleChildren[0].hasSubagentToggle, true);
+    assert.equal(rootOpen.visibleChildren[0].visibleChildren[0].hasSubagentToggle, true);
+
+    const treeOpen = renderOrchestratorTree(jsx, rootOpen.key, rootOpen, (child) => `row:${child.key}`, { compact: true });
+    const level2Rows = findNodes(treeOpen, (n) => n.type === "li" && n.props?.["data-t3-orchestrator-key"] === "hq0:cf-level-2");
+    assert.equal(level2Rows.length, 1);
+    assert.equal(level2Rows[0].props["data-t3-has-children"], "true");
+    assert.equal(level2Rows[0].props["data-t3-orchestrator-expanded"], "true");
+
+    const level2Chevrons = findNodes(level2Rows[0], (n) => n.type === "button" && n.props?.className === "t3-orchestrator-toggle");
+    assert.equal(level2Chevrons.length, 1);
+    assert.equal(level2Chevrons[0].props["aria-expanded"], true);
+    assert.equal(level2Chevrons[0].props.children.props["data-expanded"], "true");
+    // No count text rendered inside the chevron button (SVG only).
+    assert.equal(level2Chevrons[0].props.children.type, "svg");
+
+    // Click level 2 chevron: must stopPropagation, blur target, and collapse level 3.
+    let blurred = false;
+    let stopped = false;
+    level2Chevrons[0].props.onClick({
+      stopPropagation() { stopped = true; },
+      currentTarget: { blur() { blurred = true; } },
+    });
+    assert.equal(stopped, true);
+    assert.equal(blurred, true);
+    assert.equal(getSidebarState().orchestratorExpanded["hq0:cf-level-2"], false);
+
+    const partCollapsed = runPartition();
+    const l2Collapsed = partCollapsed.orchestratorGroups[0].visibleChildren[0].visibleChildren[0];
+    assert.equal(l2Collapsed.expanded, false);
+    assert.deepEqual(l2Collapsed.visibleChildren, []);
+    assert.equal(l2Collapsed.hasSubagentToggle, false);
+
+    // Active route inside collapsed level 2 still reveals level 3 cleanly.
+    const partActiveRoute = runPartition("hq0:cf-level-3");
+    const l2WithActive = partActiveRoute.orchestratorGroups[0].visibleChildren[0].visibleChildren[0];
+    assert.equal(l2WithActive.expanded, false);
+    assert.deepEqual(l2WithActive.visibleChildren.map((c) => c.key), ["hq0:cf-level-3"]);
+
+    // Click level 2 chevron again to re-expand level 3.
+    const treeCollapsed = renderOrchestratorTree(jsx, partCollapsed.orchestratorGroups[0].key, partCollapsed.orchestratorGroups[0], (child) => `row:${child.key}`, { compact: true });
+    const l2ChevronCollapsed = findNodes(
+      findNodes(treeCollapsed, (n) => n.type === "li" && n.props?.["data-t3-orchestrator-key"] === "hq0:cf-level-2")[0],
+      (n) => n.type === "button" && n.props?.className === "t3-orchestrator-toggle",
+    )[0];
+    assert.equal(l2ChevronCollapsed.props["aria-expanded"], false);
+    l2ChevronCollapsed.props.onClick({ stopPropagation() {}, currentTarget: { blur() {} } });
+    assert.equal(getSidebarState().orchestratorExpanded["hq0:cf-level-2"], true);
+
+    const partReopened = runPartition();
+    const l2Reopened = partReopened.orchestratorGroups[0].visibleChildren[0].visibleChildren[0];
+    assert.equal(l2Reopened.expanded, true);
+    assert.deepEqual(l2Reopened.visibleChildren.map((c) => c.key), ["hq0:cf-level-3"]);
+    assert.equal(l2Reopened.hasSubagentToggle, true);
+  });
+});

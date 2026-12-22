@@ -635,6 +635,8 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 }
 .t3-orchestrator-row:hover .t3-orchestrator-toggle,
 .t3-orchestrator-row:has(:focus-visible) .t3-orchestrator-toggle,
+.t3-orchestrator-child:hover .t3-orchestrator-toggle,
+.t3-orchestrator-child:has(:focus-visible) .t3-orchestrator-toggle,
 .t3-orchestrator-toggle:focus-visible {
   opacity: 1;
   pointer-events: auto;
@@ -657,6 +659,8 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 @media (hover: none) {
   .t3-orchestrator-toggle {
     position: static;
+    left: auto;
+    top: auto;
     transform: none;
     margin-right: 2px;
     background: transparent;
@@ -742,9 +746,22 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 }
 .t3-orchestrator-child {
   position: relative;
+  isolation: isolate;
   min-width: 0;
   padding-left: 0;
   overflow-x: clip;
+}
+.t3-orchestrator-child.t3-orchestrator-has-children {
+  overflow: visible;
+}
+.t3-orchestrator-child.t3-orchestrator-has-children > .t3-thread-drag > .t3-orchestrator-main {
+  overflow-x: clip;
+}
+.t3-orchestrator-child > .t3-thread-drag > .t3-orchestrator-toggle {
+  left: -14px;
+  top: 15px;
+  width: 20px;
+  height: 20px;
 }
 .t3-orchestrator-child[data-t3-active="true"] {
   border-radius: 6px;
@@ -757,11 +774,15 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   background: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .t3-subagent-toggle-row {
-  padding: 1px 0 2px 6px;
+  min-width: 0;
+  padding: 1px var(--sidebar-row-content-inset, 0.625rem) 2px var(--sidebar-row-content-inset, 0.625rem);
+  overflow-x: clip;
 }
 .t3-subagent-toggle-btn {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  margin-left: -4px;
   padding: 1px 4px;
   border: 0;
   border-radius: 4px;

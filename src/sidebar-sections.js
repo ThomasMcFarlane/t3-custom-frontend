@@ -1172,9 +1172,12 @@ function invokeNativeThreadDrop(threadKey, targetSectionId, sourceSectionId) {
   }
 }
 
-export function toggleOrchestratorGroup(orchestratorKey) {
+export function toggleOrchestratorGroup(orchestratorKey, defaultExpanded = false) {
   if (typeof orchestratorKey !== "string" || !orchestratorKey) return false;
-  const nextExpanded = state.orchestratorExpanded[orchestratorKey] !== true;
+  const current = typeof state.orchestratorExpanded[orchestratorKey] === "boolean"
+    ? state.orchestratorExpanded[orchestratorKey]
+    : Boolean(defaultExpanded);
+  const nextExpanded = !current;
   update({
     orchestratorExpanded: {
       ...state.orchestratorExpanded,
@@ -1224,6 +1227,25 @@ function isArchivedThread(thread) {
 
 function isSettledThread(thread) {
   return (thread?.settledOverride ?? thread?.source?.settledOverride) === "settled";
+}
+
+function isSideChatThread(thread) {
+  return (thread?.lineage?.sideChat ?? thread?.source?.lineage?.sideChat) === true;
+}
+
+function isForkThread(thread) {
+  const lineage = thread?.lineage ?? thread?.source?.lineage;
+  return lineage?.relationshipToParent === "fork" || lineage?.kind === "fork";
+}
+
+function hasDelegatedFromParent(thread) {
+  const delegatedFrom = thread?.delegatedFrom ?? thread?.source?.delegatedFrom;
+  if (typeof delegatedFrom === "string" && delegatedFrom) return true;
+  if (delegatedFrom && typeof delegatedFrom === "object") {
+    const parentId = delegatedFrom.threadId ?? delegatedFrom.parentThreadId ?? delegatedFrom.id;
+    return Boolean(parentId);
+  }
+  return false;
 }
 
 export function isSubagentThread(thread) {
@@ -1415,8 +1437,9 @@ function reconstructFrozenPartition(snapshot, freshResult, liveByKey, pendingSet
     if (!liveChild) return null;
     nestedChildKeys.add(c.key);
     const grandChildren = (c.children ?? []).map(rebuildFrozenChildNode).filter(Boolean);
+    const expanded = orchestratorExpanded[c.key] !== false;
     const vis = buildVisibilityForNode(c.key, grandChildren, {
-      parentExpanded: true,
+      parentExpanded: expanded,
       subagentsExpandedMap,
       routeKey,
     });
@@ -1429,6 +1452,7 @@ function reconstructFrozenPartition(snapshot, freshResult, liveByKey, pendingSet
       thread: liveChild,
       section: c.section,
       isSubagent: Boolean(c.isSubagent),
+      expanded,
       isActive,
       hasActiveDescendant,
       ...vis,
@@ -1853,9 +1877,12 @@ export function partitionSidebarThreads({
   // Third pass: recursively nest active, unsettled delegate_task worker subthreads (and any
   // cross-env child threads) from threadShellsAtom under their direct parent at every depth.
   const eligibleFromAll = [];
+  const seenAllKeys = new Set();
   for (const thread of allList) {
     if (!thread) continue;
     const key = getKey(thread);
+    if (seenAllKeys.has(key)) continue;
+    seenAllKeys.add(key);
     if (
       key === inboxKey ||
       pendingSet.has(key) ||
@@ -1866,12 +1893,20 @@ export function partitionSidebarThreads({
     ) {
       continue;
     }
-    if (!isSubagentThread(thread)) continue;
+    if (isSideChatThread(thread)) continue;
+    const isSub = isSubagentThread(thread);
+    if (!isSub && isForkThread(thread) && !hasDelegatedFromParent(thread)) continue;
+    if (getDirectParentLookupKeys(thread).length === 0) continue;
     if (connected && !connected.has(thread.environmentId)) continue;
     if (isArchivedThread(thread)) continue;
     if (isSettledThread(thread)) continue;
     if (isSnoozed(thread)) continue;
-    eligibleFromAll.push({ key, thread, section: "active", isSubagent: true });
+    eligibleFromAll.push({
+      key,
+      thread,
+      section: "active",
+      isSubagent: isSub,
+    });
   }
   for (let pass = 0; pass < 8; pass++) {
     let progressed = false;
@@ -1897,8 +1932,9 @@ export function partitionSidebarThreads({
         .sort((a, b) => threadTimestamp(b.thread) - threadTimestamp(a.thread))
       : [];
     const childNodes = rawChildren.map((child) => buildChildNode(child, depth + 1));
+    const expanded = orchestratorExpanded[entry.key] !== false;
     const vis = buildVisibilityForNode(entry.key, childNodes, {
-      parentExpanded: true,
+      parentExpanded: expanded,
       subagentsExpandedMap: subagentsExpanded,
       routeKey,
     });
@@ -1911,6 +1947,7 @@ export function partitionSidebarThreads({
       thread: entry.thread,
       section: entry.section,
       isSubagent: Boolean(entry.isSubagent),
+      expanded,
       isActive,
       hasActiveDescendant,
       ...vis,
@@ -2379,6 +2416,37 @@ export function isNestedChildShelf(inTrialShelf) {
   );
 }
 
+function orchestratorToggleButton(jsx, nodeKey, expanded, count, defaultExpanded = false) {
+  const unit = count === 1 ? "child thread" : "child threads";
+  const label = expanded ? `Collapse ${count} ${unit}` : `Expand ${count} ${unit}`;
+  return jsx("button", {
+    type: "button",
+    className: "t3-orchestrator-toggle",
+    "aria-expanded": expanded,
+    "aria-label": label,
+    title: label,
+    onClick: (event) => {
+      event.stopPropagation();
+      event.currentTarget?.blur?.();
+      toggleOrchestratorGroup(nodeKey, defaultExpanded);
+    },
+    children: jsx("svg", {
+      className: expanded ? "t3-orchestrator-chevron t3-orchestrator-chevron-expanded" : "t3-orchestrator-chevron",
+      "data-expanded": expanded ? "true" : "false",
+      viewBox: "0 0 16 16",
+      width: 12,
+      height: 12,
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: 1.75,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      "aria-hidden": true,
+      children: jsx("path", { d: "M6 4l4 4-4 4" }, "path"),
+    }, "chev"),
+  }, "toggle");
+}
+
 export function orchestratorParentRow(jsx, orchestratorKey, child, {
   expanded = false,
   childCount = 0,
@@ -2394,40 +2462,13 @@ export function orchestratorParentRow(jsx, orchestratorKey, child, {
   const pinnedInGroup = isThreadPinnedInGroup(effectiveSectionId, orchestratorKey);
   const count = Number(childCount) > 0 ? Number(childCount) : 0;
   const hasChildren = count > 0;
-  const unit = count === 1 ? "child thread" : "child threads";
-  const label = expanded ? `Collapse ${count} ${unit}` : `Expand ${count} ${unit}`;
   const mainNode = jsx("div", {
     className: "t3-orchestrator-main",
     title: originalTitle || undefined,
     children: child,
   }, "main");
   const toggleBtn = hasChildren
-    ? jsx("button", {
-        type: "button",
-        className: "t3-orchestrator-toggle",
-        "aria-expanded": expanded,
-        "aria-label": label,
-        title: label,
-        onClick: (event) => {
-          event.stopPropagation();
-          event.currentTarget?.blur?.();
-          toggleOrchestratorGroup(orchestratorKey);
-        },
-        children: jsx("svg", {
-          className: expanded ? "t3-orchestrator-chevron t3-orchestrator-chevron-expanded" : "t3-orchestrator-chevron",
-          "data-expanded": expanded ? "true" : "false",
-          viewBox: "0 0 16 16",
-          width: 12,
-          height: 12,
-          fill: "none",
-          stroke: "currentColor",
-          strokeWidth: 1.75,
-          strokeLinecap: "round",
-          strokeLinejoin: "round",
-          "aria-hidden": true,
-          children: jsx("path", { d: "M6 4l4 4-4 4" }, "path"),
-        }, "chev"),
-      }, "toggle")
+    ? orchestratorToggleButton(jsx, orchestratorKey, expanded, count)
     : null;
   const parts = [toggleBtn, mainNode].filter(Boolean);
   const content = parts.length === 1 ? parts[0] : parts;
@@ -2477,12 +2518,27 @@ export function orchestratorChildRow(jsx, orchestratorKey, childKey, child, {
   originalTitle = undefined,
   isActive = false,
   hasActiveDescendant = false,
+  expanded = false,
+  childCount = 0,
 } = {}) {
+  const count = Number(childCount) > 0 ? Number(childCount) : 0;
+  const hasChildren = count > 0;
+  const content = hasChildren
+    ? [
+        orchestratorToggleButton(jsx, childKey, expanded, count, true),
+        jsx("div", {
+          className: "t3-orchestrator-main",
+          title: originalTitle || undefined,
+          children: child,
+        }, "main"),
+      ]
+    : child;
   const rowClasses = [
     "list-none",
     "t3-orchestrator-child",
     isSubagent ? "t3-orchestrator-subagent" : "",
     compact ? "t3-compact-row" : "",
+    hasChildren ? "t3-orchestrator-has-children" : "",
     isActive ? "t3-active-row" : "",
     hasActiveDescendant ? "t3-active-ancestor" : "",
   ].filter(Boolean).join(" ");
@@ -2491,10 +2547,15 @@ export function orchestratorChildRow(jsx, orchestratorKey, childKey, child, {
     "data-t3-orchestrator-parent": orchestratorKey,
     "data-t3-compact": compact ? "true" : "false",
     title: originalTitle || undefined,
+    ...(hasChildren ? {
+      "data-t3-orchestrator-key": childKey,
+      "data-t3-orchestrator-expanded": expanded ? "true" : "false",
+      "data-t3-has-children": "true",
+    } : {}),
     ...(isSubagent ? { "data-t3-subagent": "true" } : {}),
     ...(isActive ? { "data-t3-active": "true", "data-active": "true" } : {}),
     ...(hasActiveDescendant ? { "data-t3-active-ancestor": "true" } : {}),
-    children: threadDragWrap(jsx, childKey, child),
+    children: threadDragWrap(jsx, childKey, content),
   }, `orch-child:${orchestratorKey}:${childKey}`);
 }
 
@@ -2511,6 +2572,7 @@ export function subagentToggleRow(jsx, parentKey, expanded) {
       onClick: (event) => {
         event.preventDefault?.();
         event.stopPropagation?.();
+        event.currentTarget?.blur?.();
         toggleSubagentsExpanded(parentKey);
       },
       children: label,
@@ -2527,6 +2589,7 @@ export function renderOrchestratorTree(jsx, parentKey, node, renderThreadRow, {
   if (visible.length === 0 && !hasToggle) return null;
   const items = [];
   for (const child of visible) {
+    const childCount = Array.isArray(child.children) ? child.children.length : 0;
     items.push(
       orchestratorChildRow(
         jsx,
@@ -2539,6 +2602,8 @@ export function renderOrchestratorTree(jsx, parentKey, node, renderThreadRow, {
           originalTitle: child.thread?.title,
           isActive: Boolean(child.isActive),
           hasActiveDescendant: Boolean(child.hasActiveDescendant),
+          expanded: Boolean(child.expanded),
+          childCount,
         },
       ),
     );
