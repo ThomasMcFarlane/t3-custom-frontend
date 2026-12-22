@@ -621,7 +621,15 @@ export function createSplitWorkspace({
       window.dispatchEvent(new Event("t3-open-chats"));
     }, [openKeys]);
 
-    useEffect(() => installMomentoBridge(momentoStore), []);
+    const activeThreadKeyRef = useRef(null);
+    activeThreadKeyRef.current = layout.active ?? routeKey ?? null;
+    useEffect(
+      () =>
+        installMomentoBridge(momentoStore, {
+          getThreadId: () => parseThreadKey(activeThreadKeyRef.current)?.threadId ?? null,
+        }),
+      [],
+    );
 
     if (!layout.tree) return fallback;
 

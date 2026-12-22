@@ -1,0 +1,304 @@
+export const MAX_COMPOSER_TEXT_LENGTH = 65536;
+export const ALLOWED_COMPOSER_MODES = Object.freeze(["replace", "append"]);
+
+const COMPOSER_SELECTORS = Object.freeze([
+  "textarea:not([disabled]):not([readonly])",
+  '[contenteditable="true"]:not([aria-disabled="true"])',
+  '[contenteditable=""]:not([aria-disabled="true"])',
+  '[role="textbox"][contenteditable]:not([contenteditable="false"])',
+]);
+
+const SUBMIT_BUTTON_SELECTORS = Object.freeze([
+  'button[type="submit"]:not([disabled])',
+  'button[data-testid*="send" i]:not([disabled])',
+  'button[aria-label*="send" i]:not([disabled])',
+  'button[title*="send" i]:not([disabled])',
+]);
+
+const MAX_REMEMBERED_SEND_IDS = 200;
+
+export function validateComposerPayload(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return { ok: false, error: "composer payload must be an object" };
+  }
+  const text = payload.text;
+  if (typeof text !== "string" || text.trim().length === 0) {
+    return { ok: false, error: "text must be a non-empty string" };
+  }
+  if (text.length > MAX_COMPOSER_TEXT_LENGTH) {
+    return {
+      ok: false,
+      error: `text exceeds maximum length of ${MAX_COMPOSER_TEXT_LENGTH} characters`,
+    };
+  }
+  const mode = payload.mode === undefined || payload.mode === null ? "replace" : payload.mode;
+  if (typeof mode !== "string" || !ALLOWED_COMPOSER_MODES.includes(mode)) {
+    return { ok: false, error: `mode must be one of: ${ALLOWED_COMPOSER_MODES.join(", ")}` };
+  }
+  const requestId = typeof payload.requestId === "string" && payload.requestId.trim()
+    ? payload.requestId.trim()
+    : null;
+  return { ok: true, value: { text, mode, requestId } };
+}
+
+export function findIframeElement(source, documentImpl = globalThis.document ?? null) {
+  if (!source || !documentImpl?.querySelectorAll) return null;
+  const frames = documentImpl.querySelectorAll("iframe");
+  for (const frame of frames) {
+    if (frame?.contentWindow === source) return frame;
+  }
+  return null;
+}
+
+export function findOwningPane(source, documentImpl = globalThis.document ?? null) {
+  const frame = findIframeElement(source, documentImpl);
+  const directPane = frame?.closest?.("[data-t3-split-chat]") ?? null;
+  if (directPane) return directPane;
+
+  const activePane = documentImpl?.querySelector?.("[data-t3-split-chat][data-split-active]") ?? null;
+  if (activePane) return activePane;
+
+  const workspace = documentImpl?.querySelector?.("[data-t3-split-active]") ?? null;
+  const activeKey = workspace?.dataset?.t3SplitActive ?? workspace?.getAttribute?.("data-t3-split-active") ?? null;
+  if (activeKey && documentImpl?.querySelectorAll) {
+    const panes = documentImpl.querySelectorAll("[data-t3-split-chat]");
+    for (const pane of panes) {
+      const key = pane?.dataset?.t3SplitChat ?? pane?.getAttribute?.("data-t3-split-chat") ?? null;
+      if (key === activeKey) return pane;
+    }
+  }
+  return null;
+}
+
+function isHiddenOrInert(element) {
+  if (!element) return true;
+  if (element.hidden || element.inert) return true;
+  if (typeof element.getAttribute === "function") {
+    if (element.getAttribute("data-split-hidden") !== null) return true;
+    if (element.getAttribute("aria-hidden") === "true") return true;
+  }
+  if (typeof element.closest === "function" && element.closest("[hidden], [inert], [data-split-hidden]")) {
+    return true;
+  }
+  return false;
+}
+
+function queryComposerInRoot(root) {
+  if (!root) return null;
+  for (const selector of COMPOSER_SELECTORS) {
+    if (typeof root.querySelectorAll === "function") {
+      const matches = root.querySelectorAll(selector);
+      for (const candidate of matches) {
+        if (!isHiddenOrInert(candidate)) return candidate;
+      }
+    } else if (typeof root.querySelector === "function") {
+      const candidate = root.querySelector(selector);
+      if (candidate && !isHiddenOrInert(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+export function findComposer(source, documentImpl = globalThis.document ?? null) {
+  const frame = findIframeElement(source, documentImpl);
+  const directPane = frame?.closest?.("[data-t3-split-chat]") ?? null;
+  if (directPane) {
+    if (isHiddenOrInert(directPane)) return null;
+    const inDirectPane = queryComposerInRoot(directPane);
+    return inDirectPane ? { composer: inDirectPane, pane: directPane } : null;
+  }
+
+  const owningPane = findOwningPane(source, documentImpl);
+  if (owningPane) {
+    if (isHiddenOrInert(owningPane)) return null;
+    const inPane = queryComposerInRoot(owningPane);
+    return inPane ? { composer: inPane, pane: owningPane } : null;
+  }
+
+  const inDoc = queryComposerInRoot(documentImpl);
+  if (inDoc) return { composer: inDoc, pane: documentImpl };
+  return null;
+}
+
+function combineText(existing, incoming, mode) {
+  if (mode !== "append" || !existing) return incoming;
+  return /\s$/.test(existing) ? `${existing}${incoming}` : `${existing}\n${incoming}`;
+}
+
+function makeEvent(ctor, fallbackCtor, type, init) {
+  if (typeof ctor === "function") {
+    try {
+      return new ctor(type, init);
+    } catch {
+      // Fall through to fallback constructor.
+    }
+  }
+  if (typeof fallbackCtor === "function") {
+    try {
+      const event = new fallbackCtor(type, init);
+      if (init && typeof init === "object") {
+        for (const [key, value] of Object.entries(init)) {
+          if (!(key in event)) {
+            try {
+              event[key] = value;
+            } catch {
+              // Ignore read-only properties.
+            }
+          }
+        }
+      }
+      return event;
+    } catch {
+      return { type, ...init };
+    }
+  }
+  return { type, ...init };
+}
+
+export function applyComposerText(composer, text, mode = "replace", windowImpl = globalThis.window ?? null) {
+  composer.focus?.();
+  const tag = String(composer.tagName ?? "").toUpperCase();
+  const isTextControl = tag === "TEXTAREA" || tag === "INPUT";
+  const EventCtor = windowImpl?.Event ?? globalThis.Event;
+  const InputEventCtor = windowImpl?.InputEvent ?? globalThis.InputEvent;
+
+  if (isTextControl) {
+    const existing = typeof composer.value === "string" ? composer.value : "";
+    const nextValue = combineText(existing, text, mode);
+    const proto = tag === "TEXTAREA"
+      ? windowImpl?.HTMLTextAreaElement?.prototype ?? globalThis.HTMLTextAreaElement?.prototype
+      : windowImpl?.HTMLInputElement?.prototype ?? globalThis.HTMLInputElement?.prototype;
+    const nativeSetter = proto ? Object.getOwnPropertyDescriptor(proto, "value")?.set : null;
+    if (typeof nativeSetter === "function") {
+      nativeSetter.call(composer, nextValue);
+    } else {
+      composer.value = nextValue;
+    }
+    composer.dispatchEvent?.(makeEvent(InputEventCtor, EventCtor, "input", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: text,
+    }));
+    composer.dispatchEvent?.(makeEvent(EventCtor, null, "change", {
+      bubbles: true,
+    }));
+    return nextValue;
+  }
+
+  const existing = typeof composer.textContent === "string"
+    ? composer.textContent
+    : typeof composer.innerText === "string"
+      ? composer.innerText
+      : "";
+  const nextValue = combineText(existing, text, mode);
+  composer.textContent = nextValue;
+  composer.dispatchEvent?.(makeEvent(InputEventCtor, EventCtor, "input", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertText",
+    data: text,
+  }));
+  return nextValue;
+}
+
+function findSubmitButton(composer, pane) {
+  const scopes = [];
+  const form = composer?.closest?.("form") ?? null;
+  if (form) scopes.push(form);
+  if (pane && pane !== form) scopes.push(pane);
+  if (composer?.parentElement && !scopes.includes(composer.parentElement)) {
+    scopes.push(composer.parentElement);
+  }
+
+  for (const scope of scopes) {
+    for (const selector of SUBMIT_BUTTON_SELECTORS) {
+      if (typeof scope.querySelectorAll === "function") {
+        const matches = scope.querySelectorAll(selector);
+        for (const button of matches) {
+          if (!isHiddenOrInert(button) && !button.disabled) return button;
+        }
+      } else if (typeof scope.querySelector === "function") {
+        const button = scope.querySelector(selector);
+        if (button && !isHiddenOrInert(button) && !button.disabled) return button;
+      }
+    }
+  }
+  return null;
+}
+
+export function triggerComposerSubmit(composer, pane, windowImpl = globalThis.window ?? null) {
+  const button = findSubmitButton(composer, pane);
+  if (button && typeof button.click === "function") {
+    button.click();
+    return "button";
+  }
+
+  const EventCtor = windowImpl?.Event ?? globalThis.Event;
+  const KeyboardEventCtor = windowImpl?.KeyboardEvent ?? globalThis.KeyboardEvent;
+  composer.dispatchEvent?.(makeEvent(KeyboardEventCtor, EventCtor, "keydown", {
+    key: "Enter",
+    code: "Enter",
+    keyCode: 13,
+    which: 13,
+    shiftKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    bubbles: true,
+    cancelable: true,
+  }));
+  return "enter";
+}
+
+export function createComposerBridge({
+  documentImpl = globalThis.document ?? null,
+  windowImpl = globalThis.window ?? null,
+} = {}) {
+  const seenSendRequestIds = new Set();
+
+  function rememberSendId(requestId) {
+    if (!requestId) return;
+    seenSendRequestIds.add(requestId);
+    if (seenSendRequestIds.size > MAX_REMEMBERED_SEND_IDS) {
+      const oldest = seenSendRequestIds.values().next().value;
+      if (oldest !== undefined) seenSendRequestIds.delete(oldest);
+    }
+  }
+
+  function draft({ source, text, mode, requestId } = {}) {
+    const valid = validateComposerPayload({ text, mode, requestId });
+    if (!valid.ok) return { ok: false, error: valid.error };
+
+    const located = findComposer(source, documentImpl);
+    if (!located) return { ok: false, error: "composer_not_found" };
+
+    applyComposerText(located.composer, valid.value.text, valid.value.mode, windowImpl);
+    return { ok: true, action: "draft" };
+  }
+
+  function send({ source, text, mode, requestId } = {}) {
+    const valid = validateComposerPayload({ text, mode, requestId });
+    if (!valid.ok) return { ok: false, error: valid.error };
+
+    if (valid.value.requestId && seenSendRequestIds.has(valid.value.requestId)) {
+      return { ok: false, error: "duplicate_request" };
+    }
+
+    const located = findComposer(source, documentImpl);
+    if (!located) return { ok: false, error: "composer_not_found" };
+
+    if (valid.value.requestId) {
+      rememberSendId(valid.value.requestId);
+    }
+
+    applyComposerText(located.composer, valid.value.text, valid.value.mode, windowImpl);
+    triggerComposerSubmit(located.composer, located.pane, windowImpl);
+    return { ok: true, action: "send" };
+  }
+
+  return {
+    draft,
+    send,
+  };
+}
