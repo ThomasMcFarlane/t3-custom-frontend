@@ -79,6 +79,7 @@ html[data-theme-id] .t3-momento-bar {
 .t3-sticky-dot[data-state="connecting"],
 .t3-sticky-dot[data-state="reconnecting"] { background-color: #f59e0b; }
 .t3-sticky-dot[data-state="paused"] { background-color: #64748b; }
+.t3-sticky-dot[data-state="auth_error"] { background-color: #ef4444; }
 .t3-sticky-dot[data-state="disconnected"],
 .t3-sticky-dot[data-state="unconfigured"] { background-color: var(--muted-foreground); }
 
@@ -431,6 +432,10 @@ html[data-theme-id] .t3-momento-bar {
   .t3-sticky-strip-content {
     flex-wrap: wrap;
     gap: 4px 6px;
+  }
+
+  .t3-sticky-widget-switcher {
+    max-width: 100%;
   }
 
   .t3-sticky-badges {

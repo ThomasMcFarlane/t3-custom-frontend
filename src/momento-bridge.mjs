@@ -30,11 +30,66 @@ export function sanitiseEventForBridge(frame) {
   };
 }
 
-export function isHostIframeWindow(source, documentImpl = globalThis.document ?? null) {
+function getSandboxTokens(frame) {
+  if (!frame) return null;
+  if (typeof frame.sandbox?.contains === "function") {
+    return {
+      has: (token) => Boolean(frame.sandbox.contains(token)),
+    };
+  }
+  const attr = typeof frame.sandbox === "string"
+    ? frame.sandbox
+    : typeof frame.getAttribute === "function"
+      ? frame.getAttribute("sandbox")
+      : null;
+  if (typeof attr !== "string") return null;
+  const tokens = new Set(attr.trim().split(/\s+/).filter(Boolean));
+  return {
+    has: (token) => tokens.has(token),
+  };
+}
+
+function hasOpenUiFrameMarker(frame) {
+  if (!frame) return false;
+  if (typeof frame.getAttribute === "function" && frame.getAttribute("data-t3-openui-frame") === "true") {
+    return true;
+  }
+  return frame.dataset?.t3OpenuiFrame === "true";
+}
+
+function isHostSameOrigin(origin, windowImpl) {
+  const hostOrigin = windowImpl?.location?.origin;
+  return typeof hostOrigin === "string" && hostOrigin.length > 0 && hostOrigin !== "null" && origin === hostOrigin;
+}
+
+export function isHostIframeWindow(
+  source,
+  documentImpl = globalThis.document ?? null,
+  event = null,
+  windowImpl = globalThis.window ?? null,
+) {
   if (!source || !documentImpl?.querySelectorAll) return false;
   const frames = documentImpl.querySelectorAll("iframe");
   for (const frame of frames) {
-    if (frame.contentWindow === source) return true;
+    if (frame.contentWindow !== source) continue;
+    const sandbox = getSandboxTokens(frame);
+    const isOpaqueSandboxed = Boolean(
+      sandbox && sandbox.has("allow-scripts") && !sandbox.has("allow-same-origin"),
+    );
+    const hasMarker = hasOpenUiFrameMarker(frame);
+    if (!isOpaqueSandboxed && !hasMarker) return false;
+
+    if (event) {
+      const origin = event.origin;
+      if (isOpaqueSandboxed) {
+        return origin === "null";
+      }
+      if (sandbox?.has("allow-same-origin")) {
+        return isHostSameOrigin(origin, windowImpl);
+      }
+      return isHostSameOrigin(origin, windowImpl);
+    }
+    return true;
   }
   return false;
 }
@@ -48,7 +103,7 @@ export function createMomentoBridge({
   store = getMomentoStore(),
   windowImpl = globalThis.window ?? null,
   documentImpl = globalThis.document ?? null,
-  isTrustedFrame = (source) => isHostIframeWindow(source, documentImpl),
+  isTrustedFrame = (source, event) => isHostIframeWindow(source, documentImpl, event, windowImpl),
 } = {}) {
   const subscribers = new Map();
   let unsubStore = null;
@@ -139,14 +194,21 @@ export function createMomentoBridge({
     });
   }
 
+  function isAllowedOrigin(event) {
+    const origin = event?.origin;
+    if (origin === "null") return true;
+    return isHostSameOrigin(origin, windowImpl);
+  }
+
   function onMessage(event) {
     const data = event?.data;
     if (!data || typeof data !== "object" || data.protocol !== BRIDGE_PROTOCOL) return;
     const source = event.source;
     if (!source || source === windowImpl) return;
+    if (!isAllowedOrigin(event)) return;
     if (!isTrustedFrame(source, event)) return;
 
-    const origin = typeof event.origin === "string" ? event.origin : "null";
+    const origin = event.origin;
 
     if (data.type === "subscribe") {
       const requestedProject = data.project ? parseProjectKey(data.project)?.key ?? null : null;

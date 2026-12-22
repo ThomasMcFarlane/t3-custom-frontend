@@ -3,6 +3,11 @@ export const TOKEN_STORAGE_KEY = "t3code:momento-live:token:v1";
 export const PROJECT_KEY_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 export const ISSUE_ID_PATTERN = /^mo-[0-9a-z]+$/;
 export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const EVENT_ID_PATTERN = /^\d+$/;
+
+export function isValidEventId(value) {
+  return typeof value === "string" && EVENT_ID_PATTERN.test(value);
+}
 export const ALLOWED_MUTATIONS = Object.freeze([
   "transition",
   "claim",
@@ -108,7 +113,7 @@ export function createSseParser(onFrame) {
     } else if (field === "event") {
       eventType = value || "message";
     } else if (field === "id") {
-      if (!value.includes("\0")) eventId = value;
+      if (isValidEventId(value)) eventId = value;
     } else if (field === "retry") {
       if (/^\d+$/.test(value)) retryMs = Number.parseInt(value, 10);
     }
@@ -357,15 +362,37 @@ export function normaliseSnapshot(raw, project = null) {
   }
 
   // Global Inbox mode: GET /api/v1/work/dashboard
+  const panelItems = (panel) => {
+    if (Array.isArray(panel)) return panel;
+    if (panel && typeof panel === "object" && Array.isArray(panel.items)) return panel.items;
+    return [];
+  };
+  const panelTotal = (panel) => {
+    if (panel && typeof panel === "object" && !Array.isArray(panel) && typeof panel.total === "number") {
+      return panel.total;
+    }
+    if (Array.isArray(panel)) return panel.length;
+    return null;
+  };
+
   const projects = Array.isArray(raw.projects) ? raw.projects : [];
-  const totals = raw.totals ?? raw.ongoing ?? {};
+  const totals = raw.statuses ?? raw.totals ?? raw.ongoing ?? {};
+  const staleItems = panelItems(raw.stale);
+  const staleIds = new Set(
+    staleItems
+      .map((item) => item?.id ?? item?.issue_id ?? "")
+      .filter(Boolean),
+  );
   const rawIssues = [
-    ...(Array.isArray(raw.blocked_on_owner) ? raw.blocked_on_owner : []),
-    ...(Array.isArray(raw.in_progress) ? raw.in_progress : []),
-    ...(Array.isArray(raw.in_review) ? raw.in_review : []),
-    ...(Array.isArray(raw.blocked) ? raw.blocked : []),
-    ...(Array.isArray(raw.stale) ? raw.stale : []),
-    ...(Array.isArray(raw.issues) ? raw.issues : []),
+    ...panelItems(raw.needs_input),
+    ...panelItems(raw.blocked_on_owner),
+    ...panelItems(raw.in_progress),
+    ...panelItems(raw.in_review),
+    ...panelItems(raw.blocked),
+    ...staleItems,
+    ...panelItems(raw.ready),
+    ...panelItems(raw.deferred),
+    ...panelItems(raw.issues),
   ];
   const seenIds = new Set();
   const issues = [];
@@ -387,26 +414,27 @@ export function normaliseSnapshot(raw, project = null) {
       revision: typeof item.revision === "number" ? item.revision : null,
       lease: null,
       staleness: {
-        isStale: Boolean(item.staleness?.is_stale),
+        isStale: Boolean(item.staleness?.is_stale) || staleIds.has(id),
         reason: item.staleness?.stale_reason ?? null,
         seconds: typeof item.staleness?.stale_seconds === "number" ? item.staleness.stale_seconds : null,
       },
     });
   }
   const blockedIssues = issues.filter((issue) => issue.status === "blocked_on_owner");
+  const inProgressCount = Number(totals.in_progress ?? panelTotal(raw.in_progress) ?? 0);
   return {
     mode: "inbox",
     project: null,
-    generatedAt: raw.generated_at ?? null,
+    generatedAt: raw.reported_at ?? raw.generated_at ?? null,
     summary: {
-      activeWorkers: Number(totals.in_progress ?? 0),
-      inProgress: Number(totals.in_progress ?? 0),
+      activeWorkers: inProgressCount,
+      inProgress: inProgressCount,
       inReview: Number(totals.in_review ?? 0),
-      blocked: Number(totals.blocked ?? 0),
-      blockedOnOwner: Number(totals.blocked_on_owner ?? blockedIssues.length),
-      deferred: Number(totals.deferred ?? 0),
-      readyTodo: Number(raw.ready_count ?? 0),
-      stale: Array.isArray(raw.stale) ? raw.stale.length : 0,
+      blocked: Number(totals.blocked ?? panelTotal(raw.blocked) ?? 0),
+      blockedOnOwner: Number(totals.blocked_on_owner ?? panelTotal(raw.needs_input) ?? blockedIssues.length),
+      deferred: Number(totals.deferred ?? panelTotal(raw.deferred) ?? 0),
+      readyTodo: Number(panelTotal(raw.ready) ?? raw.ready_count ?? 0),
+      stale: Number(panelTotal(raw.stale) ?? 0),
     },
     workers: [],
     issues,
@@ -550,7 +578,18 @@ export function validateMutation(action, payload) {
     return { ok: false, error: "transition requires a target status in `to`" };
   }
   const extra = {};
-  for (const field of ["owner", "eta", "pr_url", "reason", "owner_question", "evidence", "resolution", "fence"]) {
+  for (const field of [
+    "owner",
+    "eta",
+    "pr_url",
+    "reason",
+    "owner_question",
+    "evidence",
+    "fence",
+    "parked_by",
+    "resume_condition",
+    "defer_reason",
+  ]) {
     if (payload[field] !== undefined) extra[field] = payload[field];
   }
   return {
@@ -623,14 +662,22 @@ export async function executeMomentoMutation({
     return readJsonResponse(response);
   }
 
+  function extractIssueRevision(detail, issueId) {
+    const candidate = detail?.issue?.revision ?? detail?.revision;
+    if (typeof candidate === "number" && Number.isFinite(candidate) && Number.isInteger(candidate) && candidate >= 0) {
+      return candidate;
+    }
+    throw new Error(`Unable to determine revision for issue ${issueId}`);
+  }
+
   let endpoint = "";
   let body = {};
 
   if (input.action === "transition" || input.action === "unpark") {
     let expectedRevision = input.expectedRevision;
     if (expectedRevision === null) {
-      const issue = await fetchIssueDetails(input.issueId);
-      expectedRevision = issue?.revision ?? 0;
+      const detail = await fetchIssueDetails(input.issueId);
+      expectedRevision = extractIssueRevision(detail, input.issueId);
     }
     endpoint = `/api/v1/issues/${encodeURIComponent(input.issueId)}/transition`;
     body = {
@@ -649,8 +696,8 @@ export async function executeMomentoMutation({
   } else if (input.action === "answer") {
     let expectedRevision = input.expectedRevision;
     if (expectedRevision === null) {
-      const issue = await fetchIssueDetails(input.issueId);
-      expectedRevision = issue?.revision ?? 0;
+      const detail = await fetchIssueDetails(input.issueId);
+      expectedRevision = extractIssueRevision(detail, input.issueId);
     }
     endpoint = `/api/v1/issues/${encodeURIComponent(input.issueId)}/answer`;
     body = {
@@ -662,7 +709,7 @@ export async function executeMomentoMutation({
     endpoint = `/api/v1/issues/${encodeURIComponent(input.issueId)}/comments`;
     body = {
       body: `[nudge] ${input.body}`,
-      kind: "note",
+      kind: "reply",
     };
   } else if (input.action === "release") {
     let fence = input.fence;
@@ -720,6 +767,8 @@ export function createMomentoStore({
   const listeners = new Set();
   const eventListeners = new Set();
   let streamAbort = null;
+  let snapshotAbort = null;
+  let snapshotSeq = 0;
   let reconnectTimer = null;
   let refreshTimer = null;
   let reconnectAttempt = 0;
@@ -753,6 +802,14 @@ export function createMomentoStore({
     }
   }
 
+  function abortSnapshot() {
+    snapshotSeq += 1;
+    if (snapshotAbort) {
+      snapshotAbort.abort();
+      snapshotAbort = null;
+    }
+  }
+
   function buildSnapshotUrl() {
     const parsed = parseProjectKey(state.project);
     if (parsed) {
@@ -771,6 +828,11 @@ export function createMomentoStore({
 
   async function refreshSnapshot() {
     if (!state.baseUrl || !token || typeof fetchImpl !== "function") return null;
+    abortSnapshot();
+    const seq = snapshotSeq;
+    const targetProject = state.project;
+    const controller = new AbortController();
+    snapshotAbort = controller;
     try {
       const response = await fetchImpl(buildSnapshotUrl(), {
         method: "GET",
@@ -779,14 +841,31 @@ export function createMomentoStore({
           Accept: "application/json",
           "Momento-Schema-Version": "3",
         },
+        signal: controller.signal,
       });
       const data = await readJsonResponse(response);
-      const snapshot = normaliseSnapshot(data, state.project);
+      if (seq !== snapshotSeq || controller.signal.aborted) return null;
+      const snapshot = normaliseSnapshot(data, targetProject);
       update({ snapshot, lastError: null });
       return snapshot;
     } catch (error) {
+      if (seq !== snapshotSeq || controller.signal.aborted) return null;
+      if (error?.status === 401 || error?.status === 403) {
+        clearTimers();
+        abortStream();
+        reconnectAttempt = 0;
+        update({
+          connectionState: "auth_error",
+          lastError: `Authentication failed (HTTP ${error.status}). Check your Momento widget token.`,
+        });
+        return null;
+      }
       update({ lastError: error instanceof Error ? error.message : String(error) });
       return null;
+    } finally {
+      if (snapshotAbort === controller) {
+        snapshotAbort = null;
+      }
     }
   }
 
@@ -834,7 +913,9 @@ export function createMomentoStore({
         Accept: "text/event-stream",
         "Momento-Schema-Version": "3",
       };
-      if (state.lastEventId) headers["Last-Event-ID"] = state.lastEventId;
+      if (isValidEventId(state.lastEventId)) {
+        headers["Last-Event-ID"] = state.lastEventId;
+      }
 
       const response = await fetchImpl(buildStreamUrl(), {
         method: "GET",
@@ -843,7 +924,20 @@ export function createMomentoStore({
       });
 
       if (!response.ok) {
-        throw new Error(`Stream failed with HTTP ${response.status}`);
+        if (response.status === 401 || response.status === 403) {
+          clearTimers();
+          abortStream();
+          abortSnapshot();
+          reconnectAttempt = 0;
+          update({
+            connectionState: "auth_error",
+            lastError: `Authentication failed (HTTP ${response.status}). Check your Momento widget token.`,
+          });
+          return;
+        }
+        const err = new Error(`Stream failed with HTTP ${response.status}`);
+        err.status = response.status;
+        throw err;
       }
 
       reconnectAttempt = 0;
@@ -858,7 +952,7 @@ export function createMomentoStore({
       const decoder = new TextDecoder();
       const parser = createSseParser((frame) => {
         if (frame.retry !== null) serverRetryHint = frame.retry;
-        const nextId = frame.id ?? state.lastEventId;
+        const nextId = isValidEventId(frame.id) ? frame.id : state.lastEventId;
         update({
           lastEventId: nextId,
           lastEvent: {
@@ -893,6 +987,17 @@ export function createMomentoStore({
       }
     } catch (error) {
       if (controller.signal.aborted || !active) return;
+      if (error?.status === 401 || error?.status === 403) {
+        clearTimers();
+        abortStream();
+        abortSnapshot();
+        reconnectAttempt = 0;
+        update({
+          connectionState: "auth_error",
+          lastError: `Authentication failed (HTTP ${error.status}). Check your Momento widget token.`,
+        });
+        return;
+      }
       update({
         lastError: error instanceof Error ? error.message : String(error),
       });
@@ -901,10 +1006,11 @@ export function createMomentoStore({
   }
 
   function handleVisibilityChange() {
-    if (!active || !state.configured) return;
+    if (!active || !state.configured || state.connectionState === "auth_error") return;
     if (documentImpl?.visibilityState === "hidden") {
       clearTimers();
       abortStream();
+      abortSnapshot();
       update({ connectionState: "paused" });
     } else {
       reconnectAttempt = 0;
@@ -939,6 +1045,7 @@ export function createMomentoStore({
     unbindVisibility();
     clearTimers();
     abortStream();
+    abortSnapshot();
     update({
       connectionState: state.configured ? "disconnected" : "unconfigured",
     });
@@ -958,6 +1065,7 @@ export function createMomentoStore({
 
     clearTimers();
     abortStream();
+    abortSnapshot();
     reconnectAttempt = 0;
 
     update({
@@ -980,6 +1088,7 @@ export function createMomentoStore({
     clearMomentoConfig(localStorageImpl, sessionStorageImpl);
     clearTimers();
     abortStream();
+    abortSnapshot();
     reconnectAttempt = 0;
     update({
       baseUrl: null,
@@ -1004,6 +1113,7 @@ export function createMomentoStore({
     );
     clearTimers();
     abortStream();
+    abortSnapshot();
     reconnectAttempt = 0;
     update({
       project: cleanProject,

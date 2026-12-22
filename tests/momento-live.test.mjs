@@ -12,6 +12,7 @@ import {
 import {
   BRIDGE_PROTOCOL,
   createMomentoBridge,
+  isHostIframeWindow,
   sanitiseStateForBridge,
 } from "../src/momento-bridge.mjs";
 import {
@@ -19,6 +20,7 @@ import {
   createMomentoStore,
   createSseParser,
   executeMomentoMutation,
+  isValidEventId,
   normaliseBaseUrl,
   normaliseSnapshot,
   parseProjectKey,
@@ -489,4 +491,441 @@ test("createMomentoBridge isolates tokens, forwards SSE updates, and validates a
   assert.deepEqual(posted[3].msg.result, { revision: 5 });
 
   bridge.stop();
+});
+
+test("isHostIframeWindow and bridge reject untrusted, unsandboxed, and third-party iframes", () => {
+  const sandboxedWin = { closed: false, postMessage() {} };
+  const unsandboxedWin = { closed: false, postMessage() {} };
+  const sameOriginSandboxWin = { closed: false, postMessage() {} };
+  const markedHostWin = { closed: false, postMessage() {} };
+
+  const makeTokenList = (...tokens) => ({
+    contains: (token) => tokens.includes(token),
+  });
+
+  const frames = [
+    {
+      contentWindow: sandboxedWin,
+      sandbox: makeTokenList("allow-scripts"),
+      getAttribute: () => null,
+    },
+    {
+      contentWindow: unsandboxedWin,
+      sandbox: makeTokenList(),
+      getAttribute: () => null,
+    },
+    {
+      contentWindow: sameOriginSandboxWin,
+      sandbox: makeTokenList("allow-scripts", "allow-same-origin"),
+      getAttribute: () => null,
+    },
+    {
+      contentWindow: markedHostWin,
+      sandbox: null,
+      getAttribute: (name) => (name === "data-t3-openui-frame" ? "true" : null),
+    },
+  ];
+
+  const documentImpl = { querySelectorAll: () => frames };
+  const windowImpl = {
+    location: { origin: "https://t3.example.com" },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  assert.equal(
+    isHostIframeWindow(sandboxedWin, documentImpl, { origin: "null" }, windowImpl),
+    true,
+  );
+  assert.equal(
+    isHostIframeWindow(sandboxedWin, documentImpl, { origin: "https://evil.example.com" }, windowImpl),
+    false,
+  );
+  assert.equal(
+    isHostIframeWindow(unsandboxedWin, documentImpl, { origin: "https://t3.example.com" }, windowImpl),
+    false,
+  );
+  assert.equal(
+    isHostIframeWindow(sameOriginSandboxWin, documentImpl, { origin: "https://evil.example.com" }, windowImpl),
+    false,
+  );
+  assert.equal(
+    isHostIframeWindow(markedHostWin, documentImpl, { origin: "https://t3.example.com" }, windowImpl),
+    true,
+  );
+  assert.equal(
+    isHostIframeWindow(markedHostWin, documentImpl, { origin: "https://evil.example.com" }, windowImpl),
+    false,
+  );
+
+  const posted = [];
+  const trustedWin = {
+    closed: false,
+    postMessage(msg, targetOrigin) {
+      posted.push({ msg, targetOrigin });
+    },
+  };
+  const bridgeDocs = {
+    querySelectorAll: () => [
+      {
+        contentWindow: trustedWin,
+        sandbox: makeTokenList("allow-scripts"),
+        getAttribute: (name) => (name === "data-t3-openui-frame" ? "true" : null),
+      },
+      {
+        contentWindow: unsandboxedWin,
+        sandbox: makeTokenList(),
+        getAttribute: () => null,
+      },
+    ],
+  };
+  const fakeStore = {
+    getSnapshot: () => ({
+      configured: true,
+      connectionState: "connected",
+      project: "example-org/example-repo",
+      lastEventId: "1",
+      lastError: null,
+      snapshot: null,
+    }),
+    subscribe: () => () => {},
+    subscribeEvents: () => () => {},
+    mutate: async () => ({ ok: true, result: {} }),
+  };
+
+  const bridge = createMomentoBridge({
+    store: fakeStore,
+    windowImpl,
+    documentImpl: bridgeDocs,
+  });
+  bridge.start();
+
+  // Third-party origin is rejected even for a trusted frame window.
+  bridge.onMessage({
+    source: trustedWin,
+    origin: "https://evil.example.com",
+    data: { protocol: BRIDGE_PROTOCOL, type: "subscribe" },
+  });
+  assert.equal(bridge.subscriberCount(), 0);
+
+  // Unsandboxed host iframe is rejected.
+  bridge.onMessage({
+    source: unsandboxedWin,
+    origin: "https://t3.example.com",
+    data: { protocol: BRIDGE_PROTOCOL, type: "subscribe" },
+  });
+  assert.equal(bridge.subscriberCount(), 0);
+
+  // Sandboxed OpenUI iframe with opaque origin succeeds.
+  bridge.onMessage({
+    source: trustedWin,
+    origin: "null",
+    data: { protocol: BRIDGE_PROTOCOL, type: "subscribe" },
+  });
+  assert.equal(bridge.subscriberCount(), 1);
+  assert.equal(posted.length, 1);
+
+  bridge.stop();
+});
+
+test("executeMomentoMutation reads nested WebIssueDetail revision, rejects missing revision, and uses reply for nudge", async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : null });
+    if (init.method === "GET" && url.endsWith("/mo-nested")) {
+      return makeJsonResponse({
+        issue: { id: "mo-nested", revision: 11 },
+        lease: { fence: 3 },
+      });
+    }
+    if (init.method === "GET" && url.endsWith("/mo-missing")) {
+      return makeJsonResponse({ issue: { id: "mo-missing" } });
+    }
+    return makeJsonResponse({ ok: true });
+  };
+
+  await executeMomentoMutation({
+    baseUrl: "https://momento.example.com",
+    token: "motw_test_token",
+    action: "answer",
+    payload: { issueId: "mo-nested", decision: "Ship it" },
+    fetchImpl,
+  });
+
+  assert.equal(calls[1].url, "https://momento.example.com/api/v1/issues/mo-nested/answer");
+  assert.deepEqual(calls[1].body, { expected_revision: 11, decision: "Ship it" });
+
+  await assert.rejects(
+    () =>
+      executeMomentoMutation({
+        baseUrl: "https://momento.example.com",
+        token: "motw_test_token",
+        action: "transition",
+        payload: { issueId: "mo-missing", to: "todo" },
+        fetchImpl,
+      }),
+    /Unable to determine revision for issue mo-missing/,
+  );
+
+  await executeMomentoMutation({
+    baseUrl: "https://momento.example.com",
+    token: "motw_test_token",
+    action: "nudge",
+    payload: { issueId: "mo-nested", body: "Please post an update." },
+    fetchImpl,
+  });
+
+  const nudgeCall = calls[calls.length - 1];
+  assert.equal(nudgeCall.url, "https://momento.example.com/api/v1/issues/mo-nested/comments");
+  assert.deepEqual(nudgeCall.body, {
+    body: "[nudge] Please post an update.",
+    kind: "reply",
+  });
+});
+
+test("validateMutation transition allowlist permits parked_by, resume_condition, defer_reason and excludes resolution", () => {
+  const res = validateMutation("transition", {
+    issueId: "mo-tr1",
+    to: "deferred",
+    parked_by: "owner",
+    resume_condition: "after release",
+    defer_reason: "out of scope",
+    resolution: "should_be_dropped",
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.value.extra, {
+    parked_by: "owner",
+    resume_condition: "after release",
+    defer_reason: "out of scope",
+  });
+  assert.equal("resolution" in res.value.extra, false);
+});
+
+test("normaliseSnapshot parses real WorkDashboard schema with DashboardPanel objects", () => {
+  const snap = normaliseSnapshot({
+    reported_at: "2026-12-22T07:15:00Z",
+    stale_after_days: 3,
+    partial: false,
+    statuses: {
+      in_progress: 3,
+      in_review: 1,
+      blocked: 2,
+      blocked_on_owner: 2,
+      deferred: 4,
+    },
+    projects: [
+      {
+        key: "example-org/example-repo",
+        percent: 62.5,
+        statuses: { in_progress: 3, in_review: 1, blocked: 2, blocked_on_owner: 2, deferred: 4 },
+      },
+    ],
+    in_progress: {
+      total: 3,
+      partial: false,
+      items: [
+        {
+          id: "mo-ip1",
+          project: "example-org/example-repo",
+          ref: "1.1",
+          title: "Implement panel parser",
+          status: "in_progress",
+          assignee: "agent-1",
+          last_activity_at: "2026-12-22T07:10:00Z",
+        },
+      ],
+    },
+    ready: {
+      total: 5,
+      partial: false,
+      items: [
+        {
+          id: "mo-rd1",
+          project: "example-org/example-repo",
+          ref: "1.2",
+          title: "Ready task",
+          status: "todo",
+          assignee: null,
+          last_activity_at: "2026-12-22T07:05:00Z",
+        },
+      ],
+    },
+    blocked: { total: 2, partial: false, items: [] },
+    needs_input: {
+      total: 2,
+      partial: false,
+      items: [
+        {
+          id: "mo-ni1",
+          project: "example-org/example-repo",
+          ref: "1.3",
+          title: "Approve token scope",
+          status: "blocked_on_owner",
+          assignee: "agent-2",
+          last_activity_at: "2026-12-22T07:00:00Z",
+        },
+      ],
+    },
+    deferred: { total: 4, partial: false, items: [] },
+    stale: {
+      total: 1,
+      partial: false,
+      items: [
+        {
+          id: "mo-ip1",
+          project: "example-org/example-repo",
+          ref: "1.1",
+          title: "Implement panel parser",
+          status: "in_progress",
+          assignee: "agent-1",
+          last_activity_at: "2026-12-18T07:00:00Z",
+        },
+      ],
+    },
+  });
+
+  assert.equal(snap.mode, "inbox");
+  assert.equal(snap.generatedAt, "2026-12-22T07:15:00Z");
+  assert.deepEqual(snap.summary, {
+    activeWorkers: 3,
+    inProgress: 3,
+    inReview: 1,
+    blocked: 2,
+    blockedOnOwner: 2,
+    deferred: 4,
+    readyTodo: 5,
+    stale: 1,
+  });
+  assert.equal(snap.blockedIssues.length, 1);
+  assert.equal(snap.blockedIssues[0].issueId, "mo-ni1");
+  const staleIssue = snap.issues.find((i) => i.issueId === "mo-ip1");
+  assert.equal(staleIssue.staleness.isStale, true);
+  assert.equal(snap.projects.length, 1);
+});
+
+test("createMomentoStore halts SSE reconnect loop on HTTP 401 and 403", async () => {
+  for (const status of [401, 403]) {
+    const scheduled = [];
+    const store = createMomentoStore({
+      fetchImpl: async () => makeStreamResponse([], status),
+      localStorageImpl: memoryStorage(),
+      sessionStorageImpl: memoryStorage(),
+      scheduleTimeout: (fn, delay) => {
+        scheduled.push({ fn, delay });
+        return scheduled.length;
+      },
+      clearScheduledTimeout: () => {},
+    });
+
+    store.configure({
+      baseUrl: "https://momento.example.com",
+      token: "motw_expired_token",
+      project: "example-org/example-repo",
+    });
+    store.start();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(store.getSnapshot().connectionState, "auth_error");
+    assert.match(store.getSnapshot().lastError, new RegExp(`HTTP ${status}`));
+    assert.equal(scheduled.length, 0, `HTTP ${status} must not schedule reconnects`);
+    store.stop();
+  }
+});
+
+test("createMomentoStore aborts and ignores stale in-flight snapshot responses on project switch", async () => {
+  let resolveFirstSnapshot = null;
+  let firstSignal = null;
+  let snapshotCallCount = 0;
+
+  const fetchImpl = async (url, init) => {
+    if (url.includes("/events/stream")) {
+      return new Promise(() => {});
+    }
+    snapshotCallCount += 1;
+    if (snapshotCallCount === 1) {
+      firstSignal = init.signal;
+      return new Promise((resolve) => {
+        resolveFirstSnapshot = () =>
+          resolve(
+            makeJsonResponse({
+              project: "example-org/repo-a",
+              summary: { active_worker_count: 9, stale_count: 0, blocked_on_owner_count: 0, ready_todo_count: 0 },
+              workers: [],
+              issues: [],
+            }),
+          );
+      });
+    }
+    return makeJsonResponse({
+      project: "example-org/repo-b",
+      summary: { active_worker_count: 2, stale_count: 0, blocked_on_owner_count: 0, ready_todo_count: 0 },
+      workers: [],
+      issues: [],
+    });
+  };
+
+  const store = createMomentoStore({
+    fetchImpl,
+    localStorageImpl: memoryStorage(),
+    sessionStorageImpl: memoryStorage(),
+  });
+
+  store.configure({
+    baseUrl: "https://momento.example.com",
+    token: "motw_test_token",
+    project: "example-org/repo-a",
+  });
+
+  const firstPromise = store.refreshSnapshot();
+  assert.equal(firstSignal.aborted, false);
+
+  store.setProject("example-org/repo-b");
+  assert.equal(firstSignal.aborted, true);
+
+  const secondSnap = await store.refreshSnapshot();
+  assert.equal(secondSnap.project, "example-org/repo-b");
+  assert.equal(store.getSnapshot().snapshot.summary.activeWorkers, 2);
+
+  // Even if the first slow response resolves after the switch, it must be ignored.
+  resolveFirstSnapshot();
+  const staleResult = await firstPromise;
+  assert.equal(staleResult, null);
+  assert.equal(store.getSnapshot().snapshot.project, "example-org/repo-b");
+  assert.equal(store.getSnapshot().snapshot.summary.activeWorkers, 2);
+
+  store.stop();
+});
+
+test("createStickyWidgetRegistry protects reserved built-in momento widget ID", () => {
+  const registry = createStickyWidgetRegistry();
+  registry.register({ id: "momento", title: "Momento", order: 10 }, { allowReserved: true });
+
+  assert.throws(
+    () => registry.register({ id: "momento", title: "Hijacked" }),
+    /Cannot overwrite reserved sticky widget id: momento/,
+  );
+  assert.equal(registry.get("momento").title, "Momento");
+  assert.equal(registry.unregister("momento"), false);
+  assert.ok(registry.get("momento"));
+
+  // Explicit allowReserved permits intentional replacement.
+  registry.register({ id: "momento", title: "Momento v2", order: 10 }, { allowReserved: true });
+  assert.equal(registry.get("momento").title, "Momento v2");
+});
+
+test("SSE parser and store reject non-numeric Last-Event-ID values", () => {
+  assert.equal(isValidEventId("0"), true);
+  assert.equal(isValidEventId("12345"), true);
+  assert.equal(isValidEventId("-1"), false);
+  assert.equal(isValidEventId("abc"), false);
+  assert.equal(isValidEventId("12abc"), false);
+  assert.equal(isValidEventId(""), false);
+
+  const frames = parseSseText(
+    'id: bad-id\nevent: issue.updated\ndata: {"a":1}\n\nid: -5\ndata: {"a":2}\n\nid: 77\ndata: {"a":3}\n\n',
+  );
+  assert.equal(frames.length, 3);
+  assert.equal(frames[0].id, null);
+  assert.equal(frames[1].id, null);
+  assert.equal(frames[2].id, "77");
 });

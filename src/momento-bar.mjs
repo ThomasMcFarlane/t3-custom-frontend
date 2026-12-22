@@ -2,14 +2,16 @@ import { getMomentoStore } from "./momento-live.mjs";
 
 export const STICKY_WIDGET_REGISTER_EVENT = "t3-sticky-widget-register";
 export const STICKY_WIDGET_UNREGISTER_EVENT = "t3-sticky-widget-unregister";
+export const RESERVED_STICKY_WIDGET_IDS = Object.freeze(["momento"]);
 
 /**
  * Create a reactive registry for sticky bottom OpenUI widgets.
  * Supports built-in widgets (Momento) and future OpenUI widgets (such as gh-watcher PR status).
  */
-export function createStickyWidgetRegistry() {
+export function createStickyWidgetRegistry({ reservedIds = RESERVED_STICKY_WIDGET_IDS } = {}) {
   const widgets = new Map();
   const listeners = new Set();
+  const reserved = new Set(reservedIds);
   let cachedList = [];
 
   function rebuild() {
@@ -20,12 +22,15 @@ export function createStickyWidgetRegistry() {
     for (const listener of listeners) listener();
   }
 
-  function register(descriptor) {
+  function register(descriptor, { allowReserved = false } = {}) {
     if (!descriptor || typeof descriptor !== "object") {
       throw new Error("Sticky widget descriptor must be an object");
     }
     const id = typeof descriptor.id === "string" ? descriptor.id.trim() : "";
     if (!id) throw new Error("Sticky widget descriptor requires a non-empty id");
+    if (reserved.has(id) && widgets.has(id) && !allowReserved) {
+      throw new Error(`Cannot overwrite reserved sticky widget id: ${id}`);
+    }
     const title = typeof descriptor.title === "string" && descriptor.title.trim()
       ? descriptor.title.trim()
       : id;
@@ -42,10 +47,11 @@ export function createStickyWidgetRegistry() {
     };
     widgets.set(id, entry);
     rebuild();
-    return () => unregister(id);
+    return () => unregister(id, { allowReserved });
   }
 
-  function unregister(id) {
+  function unregister(id, { allowReserved = false } = {}) {
+    if (reserved.has(id) && !allowReserved) return false;
     if (!widgets.delete(id)) return false;
     rebuild();
     return true;
@@ -238,6 +244,15 @@ function createMomentoWidget({ React, jsx, store }) {
     const blockedIssues = snapshot?.blockedIssues ?? [];
     const issues = snapshot?.issues ?? [];
 
+    function handleToggleSettings() {
+      const nextOpen = !showSettings;
+      if (nextOpen) {
+        setBaseUrlInput(state.baseUrl ?? "");
+        setProjectInput(state.project ?? "");
+      }
+      setShowSettings(nextOpen);
+    }
+
     function handleSaveConfig(event) {
       event.preventDefault();
       store.configure({
@@ -307,7 +322,7 @@ function createMomentoWidget({ React, jsx, store }) {
                   type: "button",
                   className: "t3-sticky-btn",
                   "data-active": showSettings || undefined,
-                  onClick: () => setShowSettings((open) => !open),
+                  onClick: handleToggleSettings,
                   children: showSettings ? "Close setup" : "Configure",
                 }, "config"),
               ],
@@ -597,7 +612,7 @@ export function createMomentoBar({
   const { useEffect, useState, useSyncExternalStore } = React;
   const momentoWidget = createMomentoWidget({ React, jsx, store });
   if (!registry.get("momento")) {
-    registry.register(momentoWidget);
+    registry.register(momentoWidget, { allowReserved: true });
   }
 
   return function StickyOpenUiDock() {
@@ -615,6 +630,8 @@ export function createMomentoBar({
       globalThis.__t3StickyWidgets = registry;
       const onRegister = (event) => {
         if (event?.detail && typeof event.detail === "object") {
+          const id = typeof event.detail.id === "string" ? event.detail.id.trim() : "";
+          if (RESERVED_STICKY_WIDGET_IDS.includes(id)) return;
           try {
             registry.register(event.detail);
           } catch {
@@ -624,7 +641,9 @@ export function createMomentoBar({
       };
       const onUnregister = (event) => {
         const id = typeof event?.detail === "string" ? event.detail : event?.detail?.id;
-        if (id) registry.unregister(id);
+        if (id && !RESERVED_STICKY_WIDGET_IDS.includes(String(id).trim())) {
+          registry.unregister(id);
+        }
       };
       globalThis.window?.addEventListener?.(STICKY_WIDGET_REGISTER_EVENT, onRegister);
       globalThis.window?.addEventListener?.(STICKY_WIDGET_UNREGISTER_EVENT, onUnregister);
@@ -663,6 +682,8 @@ export function createMomentoBar({
           className: "t3-sticky-openui-frame",
           title: widget.title,
           sandbox: "allow-scripts",
+          referrerPolicy: "no-referrer",
+          "data-t3-openui-frame": "true",
           srcDoc: widget.html,
         });
       }
