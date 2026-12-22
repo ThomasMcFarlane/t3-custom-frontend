@@ -29,15 +29,23 @@ COMMIT_DRAFT_RE = re.compile(
 )
 
 # useEnvironmentSpeechInput:
-# Ze=(u===null?!!s.offerFirstRunSetup&&e.offerSetup!==!1:l||c!==null&&(d!==void 0||A?.prepared===c&&A.value?.supported!==!1))&&!pe&&typeof navigator<`u`&&!!navigator.mediaDevices?.getUserMedia&&typeof AudioWorkletNode<`u`
+# 0.1.16:
+#   Ze=(u===null?!!s.offerFirstRunSetup&&e.offerSetup!==!1:l||c!==null&&(d!==void 0||A?.prepared===c&&A.value?.supported!==!1))&&!pe&&typeof navigator<`u`&&!!navigator.mediaDevices?.getUserMedia&&typeof AudioWorkletNode<`u`
+# 0.1.17:
+#   Tt=(W||St)&&!Ae&&typeof navigator<`u`&&!!navigator.mediaDevices?.getUserMedia&&typeof AudioWorkletNode<`u`
 AVAILABLE_RE = re.compile(
-    rf"({IDENT})=\(({IDENT}===null\?!!{IDENT}\.offerFirstRunSetup[^;,]+?)\)&&(!{IDENT}&&typeof navigator<`u`&&!!navigator\.mediaDevices\?\.getUserMedia&&typeof AudioWorkletNode<`u`)"
+    rf"({IDENT})=\(([^;,]+?)\)&&(!{IDENT}&&typeof navigator<`u`&&!!navigator\.mediaDevices\?\.getUserMedia&&typeof AudioWorkletNode<`u`)"
 )
 
 # useEnvironmentSpeechInput:
-# Locate the active speech session variable name (H=oe(V)) and input parameter (e)
+# Locate the active speech session variable name and input parameter (e):
+# 0.1.16: H=oe(V),U=ae(H),W=U.target?.ownerKey===e.ownerKey
+# 0.1.17: {session:z,destinationSession:B}=fe(R),V=se(z),H=V.target?.ownerKey===e.ownerKey
 SESSION_VAR_RE = re.compile(
-    rf"({IDENT})=({IDENT})\((?:{IDENT})\),{IDENT}={IDENT}\(\1\),{IDENT}={IDENT}\.target\?\.ownerKey===({IDENT})\.ownerKey"
+    rf"(?:\{{session:({IDENT}),destinationSession:{IDENT}\}}={IDENT}\({IDENT}\)|"
+    rf"({IDENT})={IDENT}\({IDENT}\)),"
+    rf"({IDENT})={IDENT}\((?:\1|\2)\),"
+    rf"{IDENT}=\3\.target\?\.ownerKey===({IDENT})\.ownerKey"
 )
 
 # collapsible:
@@ -70,22 +78,42 @@ ACQUIRE_FN_RE = re.compile(
     rf"\}}\}}"
 )
 
-# collapsible:
-# s=()=>{if(o&&n&&typeof navigator<`u`)return Gae({prepared:a,grantId:n,cloudProvider:r,cloudModel:i})}
-# ...
-# l=()=>o&&n?mX({prepared:a,grantId:n,cloudProvider:r,cloudModel:i}):null
+# Session controller chunk (collapsible-* in 0.1.16, PierreEntryIcon-* in 0.1.17):
+# 0.1.16:
+#   s=()=>{if(o&&n&&typeof navigator<`u`)return Gae({prepared:a,grantId:n,cloudProvider:r,cloudModel:i})}
+#   l=()=>o&&n?mX({prepared:a,grantId:n,cloudProvider:r,cloudModel:i}):null
+# 0.1.17:
+#   l=e.onDevice||c?e.grantId:null,u=l!==null||n===!0,...
+#   d=()=>{if(u&&typeof navigator<`u`)return IR({prepared:c,grantId:l,cloudProvider:o,cloudModel:s})}
+#   p=()=>u?FR({prepared:c,grantId:l,cloudProvider:o,cloudModel:s}):null
+USE_SESSION_GRANT_RE = re.compile(
+    rf"({IDENT})=({IDENT})\.onDevice\|\|({IDENT})\?\2\.grantId:null"
+)
+
 USE_SESSION_ACQUIRE_RE = re.compile(
-    rf"if\(({IDENT})&&({IDENT})&&typeof navigator<`u`\)return ({IDENT})\(\{{prepared:({IDENT}),grantId:\2,cloudProvider:({IDENT}),cloudModel:({IDENT})\}}\)"
+    rf"if\(({IDENT})(?:&&({IDENT}))?&&typeof navigator<`u`\)return ({IDENT})\("
+    rf"\{{prepared:({IDENT}),grantId:({IDENT}),cloudProvider:({IDENT}),cloudModel:({IDENT})\}}\)"
 )
 
 USE_SESSION_SELECT_RE = re.compile(
-    rf"\(\)=>({IDENT})&&({IDENT})\?({IDENT})\(\{{prepared:({IDENT}),grantId:\2,cloudProvider:({IDENT}),cloudModel:({IDENT})\}}\):null"
+    rf"\(\)=>({IDENT})(?:&&({IDENT}))?\?({IDENT})\("
+    rf"\{{prepared:({IDENT}),grantId:({IDENT}),cloudProvider:({IDENT}),cloudModel:({IDENT})\}}\):null"
 )
 
-# Locate fX map name in collapsible (from ACQUIRE_FN_RE or lookup fn)
+# Locate sessions map name (fX in 0.1.16, AR in 0.1.17)
 SESSIONS_MAP_RE = re.compile(
     rf"function {IDENT}\({IDENT}\)\{{for\(let ({IDENT}) of ({IDENT})\.keys\(\)\)if\({IDENT}\(\1,{IDENT}\)\)return \1;return null\}}"
 )
+
+
+def is_speech_input_bundle(code: str) -> bool:
+    """Identify the chunk containing useEnvironmentSpeechInput by content."""
+    return bool(DISABLED_EFFECT_RE.search(code) and COMMIT_DRAFT_RE.search(code))
+
+
+def is_voice_session_bundle(code: str) -> bool:
+    """Identify the chunk containing the shared voice session controller by content."""
+    return bool(MATCH_FN_RE.search(code) and ACQUIRE_FN_RE.search(code))
 
 
 def _match_once(pattern: re.Pattern[str], code: str, label: str) -> re.Match[str]:
@@ -124,7 +152,8 @@ def patch_speech_commit_draft(code: str) -> str:
 def patch_speech_available(code: str) -> str:
     """Keep the voice pill mounted while an active or retryable session is preserved."""
     session_match = _match_once(SESSION_VAR_RE, code, "useEnvironmentSpeechInput session binding")
-    session_var, _, input_var = session_match.groups()
+    session_var = session_match.group(1) or session_match.group(2)
+    input_var = session_match.group(4)
     match = _match_once(AVAILABLE_RE, code, "useEnvironmentSpeechInput available")
     avail_var, expr, tail = match.groups()
     replacement = (
@@ -167,22 +196,47 @@ def patch_collapsible_session_lifecycle(code: str) -> str:
         + code[acq_fn.end() :]
     )
 
-    use_acq = _match_once(USE_SESSION_ACQUIRE_RE, code, "collapsible useSpeechSession acquire")
-    ready_var, grant_var, acquire_call, prep_var, provider_var, model_var = use_acq.groups()
+    use_acq = _match_once(USE_SESSION_ACQUIRE_RE, code, "voice session acquire")
+    ready_var, cond_grant_var, acquire_call, prep_var, grant_var, provider_var, model_var = use_acq.groups()
+    if cond_grant_var is not None and cond_grant_var != grant_var:
+        raise ValueError(
+            f"Mismatched grantId in voice session acquire: {cond_grant_var} != {grant_var}"
+        )
+    acq_cond = f"{ready_var}&&{cond_grant_var}" if cond_grant_var is not None else ready_var
     code = (
         code[: use_acq.start()]
-        + f"if({ready_var}&&{grant_var}&&typeof navigator<`u`)"
+        + f"if({acq_cond}&&typeof navigator<`u`)"
         + f"return {acquire_call}({{prepared:{prep_var},grantId:{grant_var},"
         + f"cloudProvider:{provider_var},cloudModel:{model_var},onDevice:{prep_var}===null}})"
         + code[use_acq.end() :]
     )
 
-    use_sel = _match_once(USE_SESSION_SELECT_RE, code, "collapsible useSpeechSession select")
-    ready_var, grant_var, _, prep_var, provider_var, model_var = use_sel.groups()
+    # In 0.1.17+, `l = e.onDevice || c ? e.grantId : null` clears `l` when `prepared`
+    # transiently becomes null. Pass `u ? l : e.grantId` to selectVoiceSession so:
+    # - when ready (`u` is true), `grantId` matches `acquire` (`l`, including null for raw-audio)
+    # - when offline (`u` is false), `e.grantId` selects the preserved voice session
+    grant_matches = list(USE_SESSION_GRANT_RE.finditer(code))
+    if len(grant_matches) > 1:
+        raise ValueError(
+            f"Expected at most one voice session grant binding, found {len(grant_matches)}"
+        )
+    props_var = grant_matches[0].group(2) if len(grant_matches) == 1 else None
+
+    use_sel = _match_once(USE_SESSION_SELECT_RE, code, "voice session select")
+    ready_var, cond_grant_var, _, prep_var, grant_var, provider_var, model_var = use_sel.groups()
+    if cond_grant_var is not None and cond_grant_var != grant_var:
+        raise ValueError(
+            f"Mismatched grantId in voice session select: {cond_grant_var} != {grant_var}"
+        )
+    select_grant_expr = (
+        f"{ready_var}?{grant_var}:{props_var}.grantId"
+        if (cond_grant_var is None and props_var is not None)
+        else grant_var
+    )
     code = (
         code[: use_sel.start()]
         + f"()=>selectVoiceSession({sessions_map},"
-        + f"{{prepared:{prep_var},grantId:{grant_var},cloudProvider:{provider_var},"
+        + f"{{prepared:{prep_var},grantId:{select_grant_expr},cloudProvider:{provider_var},"
         + f"cloudModel:{model_var},onDevice:{ready_var}&&{prep_var}===null}},{ready_var})"
         + code[use_sel.end() :]
     )
@@ -192,19 +246,21 @@ def patch_collapsible_session_lifecycle(code: str) -> str:
 def patch_voice_reconnect(patch, add_module):
     add_module("voice-reconnect.mjs", "trial-voice-reconnect.mjs")
     patch(
-        "useEnvironmentSpeechInput",
+        "voice-speech-input",
         [
             patch_speech_disabled_effect,
             patch_speech_commit_draft,
             patch_speech_available,
         ],
         prefix=SPEECH_IMPORTS,
+        matcher=is_speech_input_bundle,
     )
     patch(
-        "collapsible",
+        "voice-session-controller",
         [
             patch_collapsible_live_prepared,
             patch_collapsible_session_lifecycle,
         ],
         prefix=COLLAPSIBLE_IMPORTS,
+        matcher=is_voice_session_bundle,
     )
