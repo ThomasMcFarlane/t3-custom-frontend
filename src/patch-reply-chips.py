@@ -28,6 +28,8 @@ CTX_PROP_PATTERNS = (
     ("threadRef", re.compile(r"^([A-Za-z_$][\w$]*)\.threadRef\b")),
 )
 BOOLEAN_CALL_RE = re.compile(r"^Boolean\([^()]+\)$")
+MEMO_TERNARY_HEAD_RE = re.compile(r"\?\(([A-Za-z_$][\w$]*)=$")
+MEMO_COND_START_RE = re.compile(r"^([A-Za-z_$][\w$]*)\[\d+\]\s*[!=]==")
 
 
 def _find_matching_brace(code: str, open_index: int) -> int:
@@ -201,6 +203,89 @@ def _find_assistant_markdown_calls(code: str) -> list[tuple[int, int, str, str, 
     return found
 
 
+def _extend_react_compiler_memo(
+    code: str, expr_start: int, expr_end: int, dep_exprs: list[str]
+) -> str:
+    """Include extra dependencies in a React Compiler memo ternary when present."""
+    if not dep_exprs:
+        return code
+    head_window_start = max(0, expr_start - 64)
+    head_match = MEMO_TERNARY_HEAD_RE.search(code[head_window_start:expr_start])
+    if not head_match:
+        return code
+    if expr_end >= len(code) or code[expr_end] != ",":
+        return code
+
+    question_idx = head_window_start + head_match.start()
+    cond_start = question_idx
+    depth_paren = 0
+    depth_bracket = 0
+    depth_brace = 0
+    while cond_start > 0:
+        ch = code[cond_start - 1]
+        if ch == ")":
+            depth_paren += 1
+        elif ch == "(":
+            if depth_paren == 0:
+                break
+            depth_paren -= 1
+        elif ch == "]":
+            depth_bracket += 1
+        elif ch == "[":
+            if depth_bracket == 0:
+                break
+            depth_bracket -= 1
+        elif ch == "}":
+            depth_brace += 1
+        elif ch == "{":
+            if depth_brace == 0:
+                break
+            depth_brace -= 1
+        elif ch == ";" and depth_paren == 0 and depth_bracket == 0 and depth_brace == 0:
+            break
+        cond_start -= 1
+
+    while cond_start < question_idx and code[cond_start].isspace():
+        cond_start += 1
+    if code[cond_start:question_idx].startswith("return "):
+        cond_start += len("return ")
+        while cond_start < question_idx and code[cond_start].isspace():
+            cond_start += 1
+
+    cond_match = MEMO_COND_START_RE.match(code[cond_start:question_idx])
+    if not cond_match:
+        return code
+    cache_var = cond_match.group(1)
+
+    cache_decl_re = re.compile(
+        rf"let\s+{re.escape(cache_var)}=\(0,[A-Za-z_$][\w$]*\.c\)\((\d+)\)"
+    )
+    decls = list(cache_decl_re.finditer(code, 0, cond_start))
+    if not decls:
+        raise ValueError(
+            f"Could not locate React Compiler cache declaration for '{cache_var}'"
+        )
+    decl_match = decls[-1]
+    base_slot = int(decl_match.group(1))
+    new_size = base_slot + len(dep_exprs)
+
+    dep_checks = "".join(
+        f"{cache_var}[{base_slot + offset}]!=={dep}||"
+        for offset, dep in enumerate(dep_exprs)
+    )
+    dep_assigns = "".join(
+        f",{cache_var}[{base_slot + offset}]={dep}"
+        for offset, dep in enumerate(dep_exprs)
+    )
+
+    # Apply edits from right to left so earlier indices remain valid.
+    updated = code[:expr_end] + dep_assigns + code[expr_end:]
+    updated = updated[:cond_start] + dep_checks + updated[cond_start:]
+    size_start, size_end = decl_match.span(1)
+    updated = updated[:size_start] + str(new_size) + updated[size_end:]
+    return updated
+
+
 def inject_timeline_entries(code: str) -> str:
     """Expose timeline rows on TimelineRowCtx sharedState with single-anchor safety."""
     row_matches = list(ROW_COUNT_RE.finditer(code))
@@ -217,7 +302,12 @@ def inject_timeline_entries(code: str) -> str:
         )
     match = state_matches[0]
     insertion = f"{match.group(1)}trialTimelineEntries:{rows_var},"
-    return code[: match.start()] + insertion + code[match.end() :]
+    updated = code[: match.start()] + insertion + code[match.end() :]
+    if match.start() > 0 and updated[match.start() - 1] == "{":
+        obj_start = match.start() - 1
+        obj_end = _find_matching_brace(updated, obj_start) + 1
+        updated = _extend_react_compiler_memo(updated, obj_start, obj_end, [rows_var])
+    return updated
 
 
 def wrap_assistant_markdown(code: str) -> str:
@@ -249,7 +339,14 @@ def wrap_assistant_markdown(code: str) -> str:
         f"renderMarkdown:trialReplyText=>(0,{jsx_var}.jsx)({md_comp},{{...({props_literal}),text:trialReplyText}})"
         f"}})"
     )
-    return code[:call_start] + replacement + code[call_end:]
+    updated = code[:call_start] + replacement + code[call_end:]
+    new_call_end = call_start + len(replacement)
+    return _extend_react_compiler_memo(
+        updated,
+        call_start,
+        new_call_end,
+        [f"{ctx_var}.trialTimelineEntries", f"{ctx_var}.listRef"],
+    )
 
 
 def patch_reply_chips(patch, add_module):

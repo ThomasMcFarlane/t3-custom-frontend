@@ -3,6 +3,7 @@
 import importlib.util
 import py_compile
 import runpy
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -274,6 +275,65 @@ class PatcherTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             ns["wrap_assistant_markdown"](missing_ctx)
+
+    def test_patch_reply_chips_0_1_17_react_compiler_memo_and_syntax(self):
+        ns = runpy.run_path(str(SRC / "patch-reply-chips.py"))
+        bundle_0_1_17 = (
+            "function Timeline(){let t=(0,Q.c)(20),Aa;"
+            "t[0]!==wa||t[1]!==M?(Aa={pendingApprovals:wa,respondingRequestIds:ze,"
+            "canOperateThread:Be,onRespondToApproval:o,citationRequest:Nr,"
+            "onReplyToResponse:p,listRef:M,timestampFormat:Se},t[0]=wa,t[1]=M,t[2]=Aa):Aa=t[2];"
+            "return {identity:Tt,rowCount:Xn.length,sharedState:Aa};}"
+            "function k2(e){let t=(0,Q.c)(62),{row:n}=e,r=(0,$.use)($u),"
+            "c=n.message.text,m=n.message.id,h=r.threadRef?{threadRef:r.threadRef}:{},"
+            "g=n.id,_=r.citationRequest,v=r.listRef,y=r.markdownCwd,b=()=>[],"
+            "x=r.threadRef??void 0,S=!!n.message.streaming,C=n.message.id,w;"
+            "t[20]===c?w=t[21]:(w=Dy(c),t[20]=c,t[21]=w);"
+            "let T;t[22]!==r.markdownCwd||t[23]!==r.onImageExpand||t[24]!==r.onRunShellCommand"
+            "||t[25]!==r.onUseArtifactTemplate||t[26]!==r.skills||t[27]!==c||t[28]!==n.message.id"
+            "||t[29]!==n.message.mediaSizes||t[30]!==b||t[31]!==x||t[32]!==S||t[33]!==w?"
+            "(T=(0,Z.jsx)(ol,{text:c,renderInsights:!0,previewMarkdownFences:!0,cwd:y,"
+            "agentDirectories:b,threadRef:x,isStreaming:S,streamingId:C,lineBreaks:w,"
+            "skills:r.skills,headingLevelOffset:3,onUseArtifactTemplate:r.onUseArtifactTemplate,"
+            "onRunShellCommand:r.onRunShellCommand,onImageExpand:r.onImageExpand,"
+            "mediaSizes:n.message.mediaSizes}),t[22]=r.markdownCwd,t[23]=r.onImageExpand,"
+            "t[24]=r.onRunShellCommand,t[25]=r.onUseArtifactTemplate,t[26]=r.skills,t[27]=c,"
+            "t[28]=n.message.id,t[29]=n.message.mediaSizes,t[30]=b,t[31]=x,t[32]=S,t[33]=w,t[34]=T):T=t[34];"
+            "let E;t[35]!==r.citationRequest||t[36]!==r.listRef||t[37]!==n.id||t[38]!==n.message.id"
+            "||t[39]!==T||t[40]!==h?(E=(0,Z.jsx)(Nc,{messageId:m,...h,itemKey:g,request:_,listRef:v,children:T}),"
+            "t[35]=r.citationRequest,t[36]=r.listRef,t[37]=n.id,t[38]=n.message.id,t[39]=T,t[40]=h,t[41]=E):E=t[41];"
+            "return E;}"
+        )
+        patched = ns["IMPORTS"] + ns["wrap_assistant_markdown"](
+            ns["inject_timeline_entries"](bundle_0_1_17)
+        )
+        # sharedState memo cache bumped 20 -> 21 and tracks Xn
+        self.assertIn("let t=(0,Q.c)(21),Aa;", patched)
+        self.assertIn("t[20]!==Xn||t[0]!==wa||t[1]!==M?", patched)
+        self.assertIn("listRef:M,trialTimelineEntries:Xn,timestampFormat:Se},t[20]=Xn,t[0]=wa", patched)
+        # k2 memo cache bumped 62 -> 64 and tracks r.trialTimelineEntries and r.listRef
+        self.assertIn("function k2(e){let t=(0,Q.c)(64),{row:n}=e", patched)
+        self.assertIn(
+            "let T;t[62]!==r.trialTimelineEntries||t[63]!==r.listRef||t[22]!==r.markdownCwd||",
+            patched,
+        )
+        self.assertIn(
+            "(T=(0,Z.jsx)(AssistantReplyBlocks,{jsx:Z,text:c,messageId:C,isStreaming:Boolean(S),"
+            "timelineEntries:r.trialTimelineEntries,listRef:r.listRef,"
+            "renderMarkdown:trialReplyText=>(0,Z.jsx)(ol,{...({text:c,",
+            patched,
+        )
+        self.assertIn(
+            "mediaSizes:n.message.mediaSizes}),text:trialReplyText})}),"
+            "t[62]=r.trialTimelineEntries,t[63]=r.listRef,t[22]=r.markdownCwd,",
+            patched,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mjs = Path(tmp) / "ReadOnlyThreadTimeline-0.1.17.mjs"
+            mjs.write_text(patched)
+            res = subprocess.run(["node", "--check", str(mjs)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_patch_voice_reconnect_registers_module_and_transforms_bundles(self):
         ns = runpy.run_path(str(SRC / "patch-voice-reconnect.py"))
