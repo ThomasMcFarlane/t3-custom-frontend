@@ -50,7 +50,7 @@ def main(argv=None):
       if (!Array.isArray(children) || children.length === 0) return [];
       return children.flatMap(c => [c.key, ...trialVisibleChildKeys(c.visibleChildren)]);
     }
-    function trialPartitionSidebar(sections, allThreads, environmentIds, now, pendingKeys, trialSections, routeKey) {
+    function trialPartitionSidebar(sections, allThreads, projects, environmentIds, now, pendingKeys, trialSections, routeKey) {
       return partitionSidebarThreads({
         pinned: sections.pinned,
         active: sections.active,
@@ -58,6 +58,7 @@ def main(argv=None):
         snoozed: sections.snoozed,
         settled: sections.settled,
         allThreads,
+        projects,
         connectedEnvironmentIds: environmentIds,
         isSnoozed: thread => Ph(thread, { now }),
         pendingKeys,
@@ -74,12 +75,12 @@ def main(argv=None):
     }
     function Yue(e)''')
     replace_once('g=m1(s),[_,v]=ur', 'g=m1(s),[trialExpanded,trialSetExpanded]=ur("t3code:sidebar:orchestrator-expanded",true,Lf),'
-                 'trialPendingRequests=trialUsePendingRequests(),trialAllThreads=trialUseThreadShells(),trialSections=useSidebarSections(Z),[_,v]=ur')
+                 'trialPendingRequests=trialUsePendingRequests(),trialAllThreads=trialUseThreadShells(),trialProjects=trialUseProjects(),trialSections=useSidebarSections(Z),[_,v]=ur')
     replace_once(
         '{pinnedThreads:M,activeThreads:N,workingThreads:P,snoozedThreads:F,settledThreads:I}=j,L;',
         '''{orchestratorGroups:trialOrchestratorGroups,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,customGroupThreads:trialCustomGroupThreads,pinned:M,active:N,working:P,snoozed:F,settled:I,inboxThread:trialInboxThread,inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys}=trialPartitionSidebar({
           pinned:j.pinnedThreads,active:j.activeThreads,working:j.workingThreads,snoozed:j.snoozedThreads,settled:j.settledThreads,
-        },trialAllThreads,a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests),trialSections,l),
+        },trialAllThreads,trialProjects,a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests),trialSections,l),
         trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,l)||c.hasActiveDescendant)})).filter(g=>shownInView(g.key,l)||g.visibleChildren.length>0),
         trialExpandOrch=thread=>{const grp=trialOrchestratorGroupsByKey.get(RX(thread));return grp?[thread,...grp.visibleChildren.map(c=>c.thread)]:[thread];},
         trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,l))).flatMap(({thread})=>trialExpandOrch(thread));}),L;''',

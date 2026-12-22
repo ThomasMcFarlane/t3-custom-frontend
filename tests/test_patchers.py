@@ -163,7 +163,9 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("settled: sections.settled,", build_assets)
         self.assertIn("settled:j.settledThreads", build_assets)
         self.assertIn("allThreads,", build_assets)
+        self.assertIn("projects,", build_assets)
         self.assertIn("trialAllThreads=trialUseThreadShells()", build_assets)
+        self.assertIn("trialProjects=trialUseProjects()", build_assets)
         self.assertIn("trialAllThreads.find(e=>RX(e)===c)", build_assets)
         self.assertIn("renderOrchestratorTree(", build_assets)
         self.assertIn("trialSections.pinnedGroups,trialSections.customGroups.groups,trialSections.compactSections", build_assets)
@@ -194,6 +196,7 @@ class PatcherTests(unittest.TestCase):
 
         patch_pending = (SRC / "patch-pending.py").read_text()
         self.assertIn("function trialUseThreadShells(){return vf(km.threadShellsAtom);}", patch_pending)
+        self.assertIn("function trialUseProjects(){return vf(g_.projectsAtom);}", patch_pending)
         self.assertIn("toggleThreadPinInGroup(", patch_pending)
         self.assertIn("setSidebarHoverFrozen", patch_pending)
         self.assertIn("freezeSidebarPendingGroups", patch_pending)

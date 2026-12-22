@@ -1196,6 +1196,207 @@ export function isInboxThread(thread) {
   return typeof thread?.title === "string" && thread.title.trim().toLowerCase() === "inbox";
 }
 
+// Pure, host-agnostic normalized project-identity helpers for cross-node orchestrator nesting.
+// Zero hardcoded project names: derives canonical names from project metadata (title, name,
+// workspaceRoot/cwd basename, repositoryIdentity) and `<Project> Orchestrator` titles.
+const GENERIC_PROJECT_NAMES = new Set(["no project", "scratch", "untitled"]);
+
+export function normaliseProjectName(raw) {
+  if (typeof raw !== "string") return null;
+  let value = raw.trim();
+  if (!value) return null;
+  value = value.replace(/\.git$/i, "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (!value || GENERIC_PROJECT_NAMES.has(value)) return null;
+  return value;
+}
+
+export function extractWorkspaceBasename(workspaceRoot) {
+  if (typeof workspaceRoot !== "string") return null;
+  const trimmed = workspaceRoot.trim().replace(/[\\/]+$/, "");
+  if (!trimmed) return null;
+  const segments = trimmed.split(/[\\/]+/).filter(Boolean);
+  if (segments.length === 0) return null;
+  return normaliseProjectName(segments[segments.length - 1]);
+}
+
+export function buildProjectLookup(projects) {
+  const byScopedKey = new Map();
+  const byId = new Map();
+  if (!projects) return { byScopedKey, byId };
+  const register = (project, explicitKey = null) => {
+    if (!project || typeof project !== "object") return;
+    const id = project.id != null && project.id !== "" ? String(project.id) : null;
+    const envId = project.environmentId != null && project.environmentId !== "" ? String(project.environmentId) : null;
+    if (envId && id) {
+      byScopedKey.set(`${envId}:${id}`, project);
+    }
+    if (id && !byId.has(id)) {
+      byId.set(id, project);
+    }
+    if (typeof explicitKey === "string" && explicitKey) {
+      if (explicitKey.includes(":")) {
+        if (!byScopedKey.has(explicitKey)) byScopedKey.set(explicitKey, project);
+      } else if (!byId.has(explicitKey)) {
+        byId.set(explicitKey, project);
+      }
+    }
+  };
+  if (Array.isArray(projects)) {
+    for (const project of projects) register(project);
+  } else if (projects instanceof Map) {
+    for (const [key, project] of projects.entries()) register(project, String(key));
+  } else if (typeof projects === "object") {
+    if (projects.byScopedKey instanceof Map && projects.byId instanceof Map) {
+      return projects;
+    }
+    for (const [key, project] of Object.entries(projects)) register(project, key);
+  }
+  return { byScopedKey, byId };
+}
+
+function resolveThreadProject(thread, projectLookup) {
+  if (!thread || typeof thread !== "object") return null;
+  const envId = thread.environmentId != null && thread.environmentId !== "" ? String(thread.environmentId) : null;
+  const projectId = thread.projectId != null && thread.projectId !== "" ? String(thread.projectId) : null;
+  if (projectLookup) {
+    if (envId && projectId) {
+      const scoped = projectLookup.byScopedKey.get(`${envId}:${projectId}`);
+      if (scoped) return scoped;
+    }
+    if (projectId) {
+      const byId = projectLookup.byId.get(projectId);
+      if (byId) return byId;
+    }
+  }
+  if (thread.project && typeof thread.project === "object") return thread.project;
+  if (thread.source?.project && typeof thread.source.project === "object") return thread.source.project;
+  return null;
+}
+
+function addNormalizedNameCandidate(list, seen, candidate) {
+  if (!candidate || seen.has(candidate)) return;
+  seen.add(candidate);
+  list.push(candidate);
+}
+
+export function getNormalizedProjectKeys(thread, projects = null) {
+  const projectId = thread?.projectId != null && thread.projectId !== "" ? String(thread.projectId) : null;
+  const normalizedNames = [];
+  const seenNames = new Set();
+  const lookup = buildProjectLookup(projects);
+  const project = resolveThreadProject(thread, lookup);
+
+  if (project && project.isScratch !== true) {
+    addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(project.title));
+    addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(project.name));
+    addNormalizedNameCandidate(
+      normalizedNames,
+      seenNames,
+      extractWorkspaceBasename(project.workspaceRoot ?? project.cwd),
+    );
+    const repoId = project.repositoryIdentity;
+    if (typeof repoId === "string") {
+      addNormalizedNameCandidate(normalizedNames, seenNames, extractWorkspaceBasename(repoId));
+    } else if (repoId && typeof repoId === "object") {
+      addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(repoId.name));
+      addNormalizedNameCandidate(
+        normalizedNames,
+        seenNames,
+        extractWorkspaceBasename(repoId.canonicalKey ?? repoId.remoteUrl),
+      );
+    }
+  }
+
+  // Thread-level project metadata fallbacks (when callers inline metadata without a projects list).
+  addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.projectTitle));
+  addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.projectName));
+  addNormalizedNameCandidate(
+    normalizedNames,
+    seenNames,
+    extractWorkspaceBasename(thread?.workspaceRoot ?? thread?.cwd),
+  );
+
+  // An `<Project> Orchestrator` thread's stripped title also identifies its normalized project name.
+  if (isOrchestratorThread(thread)) {
+    const baseTitle = formatOrchestratorDisplayTitle(thread.title);
+    addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(baseTitle));
+  }
+
+  return { projectId, normalizedNames };
+}
+
+export function getNormalizedProjectIdentity(thread, projects = null) {
+  const { projectId, normalizedNames } = getNormalizedProjectKeys(thread, projects);
+  if (normalizedNames.length > 0) return normalizedNames[0];
+  return projectId;
+}
+
+// Build a deterministic project-identity matcher over ordered orchestrator entries.
+// Preference order:
+//   1. Same-environment orchestrator matching exact projectId
+//   2. Same-environment orchestrator matching normalized project name
+//   3. Cross-environment orchestrator matching exact projectId
+//   4. Cross-environment orchestrator matching normalized project name
+// Within each tier, the first orchestrator in `orchestratorEntries` wins deterministically.
+export function createOrchestratorProjectMatcher(orchestratorEntries, projects = null) {
+  const lookup = buildProjectLookup(projects);
+  const byEnvAndProjectId = new Map();
+  const byEnvAndName = new Map();
+  const byProjectId = new Map();
+  const byName = new Map();
+
+  for (const entry of Array.isArray(orchestratorEntries) ? orchestratorEntries : []) {
+    const thread = entry?.thread ?? entry;
+    if (!thread || !isOrchestratorThread(thread)) continue;
+    const envId = thread.environmentId != null && thread.environmentId !== "" ? String(thread.environmentId) : null;
+    const { projectId, normalizedNames } = getNormalizedProjectKeys(thread, lookup);
+    if (projectId) {
+      if (envId) {
+        const key = `${envId}:${projectId}`;
+        if (!byEnvAndProjectId.has(key)) byEnvAndProjectId.set(key, entry);
+      }
+      if (!byProjectId.has(projectId)) byProjectId.set(projectId, entry);
+    }
+    for (const name of normalizedNames) {
+      if (envId) {
+        const key = `${envId}:${name}`;
+        if (!byEnvAndName.has(key)) byEnvAndName.set(key, entry);
+      }
+      if (!byName.has(name)) byName.set(name, entry);
+    }
+  }
+
+  return function matchOrchestrator(thread) {
+    if (!thread || isOrchestratorThread(thread)) return null;
+    const envId = thread.environmentId != null && thread.environmentId !== "" ? String(thread.environmentId) : null;
+    const { projectId, normalizedNames } = getNormalizedProjectKeys(thread, lookup);
+
+    if (envId && projectId) {
+      const sameEnvId = byEnvAndProjectId.get(`${envId}:${projectId}`);
+      if (sameEnvId) return sameEnvId;
+    }
+    if (envId) {
+      for (const name of normalizedNames) {
+        const sameEnvName = byEnvAndName.get(`${envId}:${name}`);
+        if (sameEnvName) return sameEnvName;
+      }
+    }
+    if (projectId) {
+      const anyEnvId = byProjectId.get(projectId);
+      if (anyEnvId) return anyEnvId;
+    }
+    for (const name of normalizedNames) {
+      const anyEnvName = byName.get(name);
+      if (anyEnvName) return anyEnvName;
+    }
+    return null;
+  };
+}
+
+export function matchOrchestratorByProject(thread, orchestrators, projects = null) {
+  return createOrchestratorProjectMatcher(orchestrators, projects)(thread);
+}
+
 export function formatOrchestratorDisplayTitle(title) {
   if (typeof title !== "string") return title;
   const trimmed = title.trim();
@@ -1624,6 +1825,7 @@ export function partitionSidebarThreads({
   snoozed = [],
   settled = [],
   allThreads = [],
+  projects = null,
   connectedEnvironmentIds = null,
   isSnoozed = () => false,
   pendingKeys = new Set(),
@@ -1923,13 +2125,28 @@ export function partitionSidebarThreads({
   const allOrchByIdInEnv = new Map(
     allOrchEntries.map((entry) => [`${entry.thread.environmentId}:${entry.thread.id}`, entry]),
   );
-  const primaryOrchByProject = new Map();
-  // Prefer shelf orchestrators, then elevated orchestrators (each sorted newest-first) for same-project nesting.
-  for (const entry of [...orchestratorEntries, ...allOrchEntries]) {
-    const projectId = entry.thread.projectId;
-    if (projectId != null && projectId !== "" && !primaryOrchByProject.has(projectId)) {
-      primaryOrchByProject.set(projectId, entry);
+  // Prefer shelf orchestrators, then elevated orchestrators (each sorted newest-first) for project nesting.
+  const orderedOrchEntries = [
+    ...orchestratorEntries,
+    ...allOrchEntries.filter((entry) => !orchestratorKeySet.has(entry.key)),
+  ];
+  const matchOrchestratorForThread = createOrchestratorProjectMatcher(orderedOrchEntries, projects);
+
+  function canNestUnderOwner(entry, owner) {
+    if (!entry || !owner) return false;
+    if (allOrchKeySet.has(entry.key) || isOrchestratorThread(entry.thread)) return false;
+    const entrySec = normaliseSectionId(entry.section);
+    const ownerSec = orchestratorKeySet.has(owner.key)
+      ? "orchestrators"
+      : normaliseSectionId(owner.section);
+    const entryRank = effectiveOrder.indexOf(entrySec);
+    const ownerRank = effectiveOrder.indexOf(ownerSec);
+    // Preserve rendered vertical section-order hierarchy (mo-dxs5wk): never pull a thread
+    // down from a section ranked above its target orchestrator's section.
+    if (entryRank >= 0 && ownerRank >= 0 && entryRank < ownerRank) {
+      return false;
     }
+    return true;
   }
 
   const ungroupedByLookupKey = new Map();
@@ -1941,8 +2158,10 @@ export function partitionSidebarThreads({
   }
   const directChildrenByParentKey = new Map(allOrchEntries.map((entry) => [entry.key, []]));
   const treeNodeByLookupKey = new Map();
+  const rootOwnerByNodeKey = new Map();
   for (const entry of allOrchEntries) {
     treeNodeByLookupKey.set(entry.key, entry);
+    rootOwnerByNodeKey.set(entry.key, entry);
     if (entry.thread?.environmentId && entry.thread?.id) {
       treeNodeByLookupKey.set(`${entry.thread.environmentId}:${entry.thread.id}`, entry);
     }
@@ -1958,6 +2177,10 @@ export function partitionSidebarThreads({
     list.push(childEntry);
     nestedChildKeys.add(childEntry.key);
     treeNodeByLookupKey.set(childEntry.key, childEntry);
+    const rootOwner = rootOwnerByNodeKey.get(parentKey) ?? allOrchByKey.get(parentKey) ?? null;
+    if (rootOwner) {
+      rootOwnerByNodeKey.set(childEntry.key, rootOwner);
+    }
     if (childEntry.thread?.environmentId && childEntry.thread?.id) {
       treeNodeByLookupKey.set(`${childEntry.thread.environmentId}:${childEntry.thread.id}`, childEntry);
     }
@@ -1994,39 +2217,66 @@ export function partitionSidebarThreads({
   }
 
   // First pass: attach ungrouped threads that have an explicit parent (cross-env delegatedFrom or lineage)
-  // or same-project orchestrator. Use multi-pass so child -> permanent-parent -> orchestrator chains
+  // already in the orchestrator tree. Use multi-pass so child -> permanent-parent -> orchestrator chains
   // attach cleanly to their immediate parent regardless of array order.
   const pendingUngrouped = ungrouped.filter((entry) => !allOrchKeySet.has(entry.key));
-  for (let pass = 0; pass < 8; pass++) {
-    let progressed = false;
-    for (const entry of pendingUngrouped) {
-      if (nestedChildKeys.has(entry.key)) continue;
-      const parentLookupKeys = getDirectParentLookupKeys(entry.thread);
-      let directParent = null;
-      for (const pk of parentLookupKeys) {
-        directParent = treeNodeByLookupKey.get(pk) ?? null;
-        if (directParent) break;
+  function attachDirectChildrenPass() {
+    for (let pass = 0; pass < 8; pass++) {
+      let progressed = false;
+      for (const entry of pendingUngrouped) {
+        if (nestedChildKeys.has(entry.key)) continue;
+        const parentLookupKeys = getDirectParentLookupKeys(entry.thread);
+        let directParent = null;
+        for (const pk of parentLookupKeys) {
+          directParent = treeNodeByLookupKey.get(pk) ?? null;
+          if (directParent) break;
+        }
+        if (directParent) {
+          const rootOwner = rootOwnerByNodeKey.get(directParent.key) ?? directParent;
+          if (!canNestUnderOwner(entry, rootOwner)) continue;
+          addDirectChild(
+            directParent.key,
+            isSubagentThread(entry.thread) ? { ...entry, isSubagent: true } : { ...entry, isSubagent: false },
+          );
+          progressed = true;
+        }
       }
-      if (directParent) {
-        addDirectChild(
-          directParent.key,
-          isSubagentThread(entry.thread) ? { ...entry, isSubagent: true } : { ...entry, isSubagent: false },
-        );
-        progressed = true;
-      }
+      if (!progressed) break;
     }
-    if (!progressed) break;
   }
+  attachDirectChildrenPass();
 
-  // Second pass: remaining ungrouped threads whose lineage reaches an orchestrator through a
-  // missing/archived intermediate parent, OR whose projectId matches a primary orchestrator.
+  // Second pass (A): attach remaining top-level ungrouped threads (no direct parent in ungrouped)
+  // whose lineage reaches an orchestrator through a missing/archived intermediate parent, OR whose
+  // normalized project identity (same-node or cross-node) matches an orchestrator.
+  function hasUngroupedDirectParent(thread) {
+    const parentLookupKeys = getDirectParentLookupKeys(thread);
+    for (const pk of parentLookupKeys) {
+      if (ungroupedByLookupKey.has(pk)) return true;
+    }
+    return false;
+  }
   for (const entry of pendingUngrouped) {
     if (nestedChildKeys.has(entry.key)) continue;
-    let owner = findLineageOrchestrator(entry.thread);
-    if (!owner && entry.thread.projectId != null && entry.thread.projectId !== "") {
-      owner = primaryOrchByProject.get(entry.thread.projectId) ?? null;
+    if (hasUngroupedDirectParent(entry.thread)) continue;
+    const owner = findLineageOrchestrator(entry.thread) ?? matchOrchestratorForThread(entry.thread);
+    if (owner && canNestUnderOwner(entry, owner)) {
+      addDirectChild(
+        owner.key,
+        isSubagentThread(entry.thread) ? { ...entry, isSubagent: true } : { ...entry, isSubagent: false },
+      );
     }
-    if (owner) {
+  }
+
+  // Second pass (B): attach children of top-level threads just nested in pass 2A.
+  attachDirectChildrenPass();
+
+  // Second pass (C): fallback for any remaining ungrouped threads whose ungrouped parent stayed
+  // outside the orchestrator tree (e.g. parent stayed in a higher section or unrelated project).
+  for (const entry of pendingUngrouped) {
+    if (nestedChildKeys.has(entry.key)) continue;
+    const owner = findLineageOrchestrator(entry.thread) ?? matchOrchestratorForThread(entry.thread);
+    if (owner && canNestUnderOwner(entry, owner)) {
       addDirectChild(
         owner.key,
         isSubagentThread(entry.thread) ? { ...entry, isSubagent: true } : { ...entry, isSubagent: false },
