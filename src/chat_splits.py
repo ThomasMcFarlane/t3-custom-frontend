@@ -156,6 +156,7 @@ def apply_splits(dist: Path, write_changed) -> None:
     for name in (
         "chat-splits.mjs",
         "chat-splits.css",
+        "reply-chips.css",
         "momento-live.mjs",
         "momento-bar.mjs",
         "momento-bar.css",
@@ -168,6 +169,7 @@ def apply_splits(dist: Path, write_changed) -> None:
         index.read_text(),
         "  </head>",
         '    <link rel="stylesheet" href="/assets/chat-splits.css">\n'
+        '    <link rel="stylesheet" href="/assets/reply-chips.css">\n'
         '    <link rel="stylesheet" href="/assets/momento-bar.css">\n'
         '  </head>',
     ))

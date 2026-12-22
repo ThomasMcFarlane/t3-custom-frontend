@@ -1,0 +1,86 @@
+/* Agent-to-user reply chips and scroll-target highlight pulse. */
+
+.t3-reply-blocks {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.t3-reply-block {
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.t3-reply-chip {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+
+.t3-reply-chip:focus-visible {
+  outline: 2px solid var(--ring, currentColor);
+  outline-offset: 2px;
+}
+
+.t3-reply-chip-inner {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.t3-reply-chip-icon {
+  margin-top: 0.1875rem;
+  flex-shrink: 0;
+}
+
+.t3-reply-chip-preview {
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.t3-reply-chip-unresolved:hover {
+  background-color: inherit;
+}
+
+@keyframes t3-reply-highlight-pulse {
+  0% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring, #6366f1) 70%, transparent);
+    background-color: color-mix(in srgb, var(--ring, #6366f1) 18%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring, #6366f1) 35%, transparent);
+    background-color: color-mix(in srgb, var(--ring, #6366f1) 10%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 2px transparent;
+    background-color: transparent;
+  }
+}
+
+[data-trial-reply-highlight="true"] {
+  border-radius: 0.75rem;
+  animation: t3-reply-highlight-pulse 2s ease-out 1;
+}
+
+::highlight(t3-reply-excerpt) {
+  background-color: color-mix(in srgb, var(--ring, #6366f1) 32%, transparent);
+  color: inherit;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-trial-reply-highlight="true"] {
+    animation: none;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring, #6366f1) 55%, transparent);
+    background-color: color-mix(in srgb, var(--ring, #6366f1) 12%, transparent);
+  }
+}
