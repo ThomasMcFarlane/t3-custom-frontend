@@ -364,6 +364,7 @@ function createMomentoWidget({ React, jsx, store }) {
       { id: "issues", label: `Issues (${issues.length})` },
       ...(projects.length > 0 ? [{ id: "projects", label: `Projects (${projects.length})` }] : []),
     ];
+    const effectiveTab = activeTab === "projects" && projects.length === 0 ? "workers" : activeTab;
 
     return jsx("div", {
       className: "t3-momento-drawer-body",
@@ -379,9 +380,9 @@ function createMomentoWidget({ React, jsx, store }) {
                 jsx("button", {
                   type: "button",
                   role: "tab",
-                  "aria-selected": !showSettings && activeTab === tab.id,
+                  "aria-selected": !showSettings && effectiveTab === tab.id,
                   className: "t3-sticky-tab",
-                  "data-active": (!showSettings && activeTab === tab.id) || undefined,
+                  "data-active": (!showSettings && effectiveTab === tab.id) || undefined,
                   onClick: () => {
                     setShowSettings(false);
                     setActiveTab(tab.id);
@@ -494,7 +495,7 @@ function createMomentoWidget({ React, jsx, store }) {
           ],
         }, "settings"),
 
-        !showSettings && activeTab === "workers" && jsx("div", {
+        !showSettings && effectiveTab === "workers" && jsx("div", {
           className: "t3-sticky-list",
           children: workers.length === 0
             ? jsx("div", { className: "t3-sticky-empty", children: "No active workers." })
@@ -550,7 +551,7 @@ function createMomentoWidget({ React, jsx, store }) {
               }),
         }, "workers-list"),
 
-        !showSettings && activeTab === "blocked" && jsx("div", {
+        !showSettings && effectiveTab === "blocked" && jsx("div", {
           className: "t3-sticky-list",
           children: blockedIssues.length === 0
             ? jsx("div", { className: "t3-sticky-empty", children: "No items blocked on owner." })
@@ -600,7 +601,7 @@ function createMomentoWidget({ React, jsx, store }) {
                 }, issue.issueId)),
         }, "blocked-list"),
 
-        !showSettings && activeTab === "issues" && jsx("div", {
+        !showSettings && effectiveTab === "issues" && jsx("div", {
           className: "t3-sticky-list",
           children: issues.length === 0
             ? jsx("div", { className: "t3-sticky-empty", children: "No active issues in current scope." })
@@ -676,7 +677,7 @@ function createMomentoWidget({ React, jsx, store }) {
               }),
         }, "issues-list"),
 
-        !showSettings && activeTab === "projects" && jsx("div", {
+        !showSettings && effectiveTab === "projects" && jsx("div", {
           className: "t3-sticky-list",
           children: projects.length === 0
             ? jsx("div", { className: "t3-sticky-empty", children: "No projects available." })
@@ -709,7 +710,10 @@ function createMomentoWidget({ React, jsx, store }) {
                         jsx("button", {
                           type: "button",
                           className: "t3-sticky-btn",
-                          onClick: () => store.setProject(entry.key),
+                          onClick: () => {
+                            setActiveTab("workers");
+                            store.setProject(entry.key);
+                          },
                           children: "Focus",
                         }, "focus"),
                       ],

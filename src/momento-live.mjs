@@ -84,7 +84,14 @@ export function createProjectIconCache({
 } = {}) {
   const entries = new Map();
   const inFlight = new Map();
+  const projectSeq = new Map();
   let generation = 0;
+
+  function bumpProjectSeq(key) {
+    const next = (projectSeq.get(key) ?? 0) + 1;
+    projectSeq.set(key, next);
+    return next;
+  }
 
   function safeRevoke(url) {
     if (!url || typeof revokeObjectUrl !== "function") return;
@@ -106,6 +113,7 @@ export function createProjectIconCache({
   function remove(project) {
     const key = parseProjectKey(project)?.key ?? null;
     if (!key) return false;
+    bumpProjectSeq(key);
     const existing = entries.get(key);
     if (!existing) return false;
     safeRevoke(existing.objectUrl);
@@ -116,6 +124,7 @@ export function createProjectIconCache({
   function clear() {
     generation += 1;
     inFlight.clear();
+    projectSeq.clear();
     for (const entry of entries.values()) {
       safeRevoke(entry.objectUrl);
     }
@@ -136,6 +145,7 @@ export function createProjectIconCache({
 
     const existing = entries.get(key);
     if (existing && existing.iconEtag === cleanEtag && existing.iconUrl === cleanIconUrl) {
+      bumpProjectSeq(key);
       return { changed: false, entry: existing };
     }
 
@@ -149,11 +159,16 @@ export function createProjectIconCache({
     }
 
     const flightKey = `${key}\0${cleanEtag}`;
-    if (inFlight.has(flightKey)) {
-      return inFlight.get(flightKey);
+    const existingFlight = inFlight.get(flightKey);
+    if (existingFlight && projectSeq.get(key) === existingFlight.seq) {
+      return existingFlight.promise;
     }
 
     const currentGen = generation;
+    const mySeq = bumpProjectSeq(key);
+    const isCurrent = () =>
+      currentGen === generation && projectSeq.get(key) === mySeq && !signal?.aborted;
+
     const promise = (async () => {
       try {
         const response = await fetchImpl(resolvedUrl, {
@@ -164,7 +179,7 @@ export function createProjectIconCache({
           },
           signal,
         });
-        if (currentGen !== generation || signal?.aborted) {
+        if (!isCurrent()) {
           return { changed: false, entry: null };
         }
         if (!response.ok) {
@@ -175,7 +190,7 @@ export function createProjectIconCache({
           return { changed: false, entry: entries.get(key) ?? null };
         }
         const buffer = await response.arrayBuffer();
-        if (currentGen !== generation || signal?.aborted) {
+        if (!isCurrent()) {
           return { changed: false, entry: null };
         }
         const bytes = new Uint8Array(buffer);
@@ -186,6 +201,9 @@ export function createProjectIconCache({
         if (!dataUrl) {
           return { changed: false, entry: entries.get(key) ?? null };
         }
+        if (!isCurrent()) {
+          return { changed: false, entry: null };
+        }
         let objectUrl = null;
         if (typeof createObjectUrl === "function" && typeof Blob === "function") {
           try {
@@ -193,6 +211,10 @@ export function createProjectIconCache({
           } catch {
             objectUrl = null;
           }
+        }
+        if (!isCurrent()) {
+          safeRevoke(objectUrl);
+          return { changed: false, entry: null };
         }
         const prev = entries.get(key);
         if (prev?.objectUrl && prev.objectUrl !== objectUrl) {
@@ -211,13 +233,13 @@ export function createProjectIconCache({
       } catch {
         return { changed: false, entry: entries.get(key) ?? null };
       } finally {
-        if (inFlight.get(flightKey) === promise) {
+        if (inFlight.get(flightKey)?.promise === promise) {
           inFlight.delete(flightKey);
         }
       }
     })();
 
-    inFlight.set(flightKey, promise);
+    inFlight.set(flightKey, { promise, seq: mySeq });
     return promise;
   }
 
@@ -226,6 +248,7 @@ export function createProjectIconCache({
       const key = parseProjectKey(project)?.key ?? null;
       return key ? entries.get(key) ?? null : null;
     },
+    keys: () => Array.from(entries.keys()),
     snapshot,
     ensure,
     remove,
@@ -1056,34 +1079,61 @@ export function createMomentoStore({
     iconCache.clear();
   }
 
-  async function syncProjectIcons(items) {
+  async function syncProjectIcons(items, { prune = false, controller: externalController = null } = {}) {
     if (!state.baseUrl || !token || typeof fetchImpl !== "function") return state.projectIcons;
     const list = Array.isArray(items) ? items : [];
+
+    let controller = externalController;
+    const ownsController = !controller;
+    if (ownsController) {
+      abortIcons();
+      controller = new AbortController();
+      iconAbort = controller;
+    }
+
+    let pruned = false;
+    if (prune) {
+      const incomingKeys = new Set();
+      for (const item of list) {
+        const key = parseProjectKey(item?.key)?.key ?? null;
+        if (key) incomingKeys.add(key);
+      }
+      for (const cachedKey of iconCache.keys()) {
+        if (!incomingKeys.has(cachedKey)) {
+          if (iconCache.remove(cachedKey)) {
+            pruned = true;
+          }
+        }
+      }
+      if (pruned) {
+        update({ projectIcons: iconCache.snapshot() });
+      }
+    }
+
     const relevant = list.filter(
       (item) =>
         item &&
         typeof item.key === "string" &&
         (item.iconUrl || item.iconEtag || iconCache.get(item.key)),
     );
-    if (relevant.length === 0) return state.projectIcons;
 
-    const controller = new AbortController();
-    iconAbort = controller;
     const currentBase = state.baseUrl;
     const currentToken = token;
     try {
-      const results = await Promise.all(
-        relevant.map((item) =>
-          iconCache.ensure({
-            baseUrl: currentBase,
-            token: currentToken,
-            project: item.key,
-            iconUrl: item.iconUrl ?? null,
-            iconEtag: item.iconEtag ?? null,
-            signal: controller.signal,
-          }),
-        ),
-      );
+      const results = relevant.length > 0
+        ? await Promise.all(
+            relevant.map((item) =>
+              iconCache.ensure({
+                baseUrl: currentBase,
+                token: currentToken,
+                project: item.key,
+                iconUrl: item.iconUrl ?? null,
+                iconEtag: item.iconEtag ?? null,
+                signal: controller.signal,
+              }),
+            ),
+          )
+        : [];
       if (controller.signal.aborted) return state.projectIcons;
       if (results.some((r) => r.changed)) {
         const nextIcons = iconCache.snapshot();
@@ -1092,7 +1142,7 @@ export function createMomentoStore({
       }
       return state.projectIcons;
     } finally {
-      if (iconAbort === controller) {
+      if (ownsController && iconAbort === controller) {
         iconAbort = null;
       }
     }
@@ -1100,6 +1150,7 @@ export function createMomentoStore({
 
   async function refreshProjectIcons() {
     if (!state.baseUrl || !token || typeof fetchImpl !== "function") return state.projectIcons;
+    abortIcons();
     const controller = new AbortController();
     iconAbort = controller;
     try {
@@ -1126,7 +1177,7 @@ export function createMomentoStore({
         iconUrl: typeof entry?.icon_url === "string" ? entry.icon_url : null,
         iconEtag: typeof entry?.icon_etag === "string" ? entry.icon_etag : null,
       }));
-      return await syncProjectIcons(items);
+      return await syncProjectIcons(items, { prune: true, controller });
     } catch {
       return state.projectIcons;
     } finally {
@@ -1182,7 +1233,9 @@ export function createMomentoStore({
             iconUrl: entry.iconUrl ?? null,
             iconEtag: entry.iconEtag ?? null,
           }));
-      if (iconItems.length > 0) {
+      if (snapshot.mode === "inbox") {
+        void syncProjectIcons(iconItems, { prune: true });
+      } else if (iconItems.length > 0) {
         void syncProjectIcons(iconItems);
       }
       return snapshot;

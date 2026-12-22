@@ -1,6 +1,15 @@
-import { getMomentoStore, parseProjectKey, validateMutation } from "./momento-live.mjs";
+import {
+  ALLOWED_ICON_MEDIA_TYPES,
+  getMomentoStore,
+  parseProjectKey,
+  validateMutation,
+} from "./momento-live.mjs";
 
 export const BRIDGE_PROTOCOL = "momento.bridge.v1";
+
+const ALLOWED_ICON_DATA_URL_PATTERN = new RegExp(
+  `^data:(${ALLOWED_ICON_MEDIA_TYPES.map((type) => type.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")});base64,`,
+);
 
 /**
  * Build a read-only map of project icons safe for sandboxed OpenUI iframes.
@@ -11,7 +20,7 @@ function sanitiseProjectIconsForBridge(projectIcons) {
   if (!projectIcons || typeof projectIcons !== "object") return out;
   for (const [key, entry] of Object.entries(projectIcons)) {
     if (!entry || typeof entry !== "object") continue;
-    const dataUrl = typeof entry.dataUrl === "string" && entry.dataUrl.startsWith("data:image/")
+    const dataUrl = typeof entry.dataUrl === "string" && ALLOWED_ICON_DATA_URL_PATTERN.test(entry.dataUrl)
       ? entry.dataUrl
       : null;
     if (!dataUrl) continue;
