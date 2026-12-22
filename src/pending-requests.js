@@ -18,6 +18,80 @@ const millis = date => date?.epochMilliseconds ?? Date.parse(date);
 const keyFor = ({ environmentId, threadId }) => `${environmentId}:${threadId}`;
 const sortRequests = (a, b) => b.createdAt - a.createdAt || a.key.localeCompare(b.key);
 
+function extractThreadMetadata(thread, projection = null) {
+  const src = thread?.source ?? null;
+  const projThread = projection?.thread ?? null;
+  const proj = thread?.project ?? src?.project ?? projection?.project ?? projThread?.project ?? null;
+  const pickString = (...values) => {
+    for (const value of values) {
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+    return null;
+  };
+  return {
+    title: pickString(projThread?.title, thread?.title),
+    projectId: pickString(projThread?.projectId, thread?.projectId, src?.projectId, proj?.id),
+    workspaceRoot: pickString(
+      projThread?.workspaceRoot,
+      proj?.workspaceRoot,
+      thread?.workspaceRoot,
+      src?.workspaceRoot,
+      projection?.workspaceRoot,
+    ),
+    worktreePath: pickString(
+      projThread?.worktreePath,
+      thread?.worktreePath,
+      src?.worktreePath,
+      projection?.worktreePath,
+    ),
+    cwd: pickString(projThread?.cwd, thread?.cwd, src?.cwd, projection?.cwd),
+    repo: pickString(projThread?.repo, proj?.repo, thread?.repo, src?.repo),
+    projectName: pickString(projThread?.projectName, proj?.name, thread?.projectName, src?.projectName),
+  };
+}
+
+function getThreadMetadataMap() {
+  if (!(globalThis.__t3ThreadMetadata instanceof Map)) {
+    globalThis.__t3ThreadMetadata = new Map();
+  }
+  return globalThis.__t3ThreadMetadata;
+}
+
+function publishThreadMetadata(key, next) {
+  if (!key || !next) return false;
+  const store = getThreadMetadataMap();
+  const prev = store.get(key) ?? null;
+  const merged = {
+    title: next.title ?? prev?.title ?? null,
+    projectId: next.projectId ?? prev?.projectId ?? null,
+    workspaceRoot: next.workspaceRoot ?? prev?.workspaceRoot ?? null,
+    worktreePath: next.worktreePath ?? prev?.worktreePath ?? null,
+    cwd: next.cwd ?? prev?.cwd ?? null,
+    repo: next.repo ?? prev?.repo ?? null,
+    projectName: next.projectName ?? prev?.projectName ?? null,
+  };
+  if (
+    prev &&
+    prev.title === merged.title &&
+    prev.projectId === merged.projectId &&
+    prev.workspaceRoot === merged.workspaceRoot &&
+    prev.worktreePath === merged.worktreePath &&
+    prev.cwd === merged.cwd &&
+    prev.repo === merged.repo &&
+    prev.projectName === merged.projectName
+  ) {
+    return false;
+  }
+  store.set(key, merged);
+  return true;
+}
+
+function notifyThreadMetadataChanged() {
+  if (typeof globalThis.window?.dispatchEvent === "function" && typeof Event === "function") {
+    globalThis.window.dispatchEvent(new Event("t3-thread-metadata"));
+  }
+}
+
 function runtimeKind(summary) {
   if (internalKinds.has(summary.kind)) return null;
   if (summary.userOnly) return "input";
@@ -108,10 +182,14 @@ export function createTrialPendingAtom(makeAtom, registry, shellsAtom, connected
     }
     // Archived threads stay out of Pending: T3 cannot open them until they are unarchived.
     const archived = new Set();
+    let metadataChanged = false;
     for (const thread of get(shellsAtom)) {
-      if (!connected.has(thread.environmentId)) continue;
       const ref = { environmentId: thread.environmentId, threadId: thread.id };
       const key = keyFor(ref);
+      if (publishThreadMetadata(key, extractThreadMetadata(thread))) {
+        metadataChanged = true;
+      }
+      if (!connected.has(thread.environmentId)) continue;
       if ((thread.source?.archivedAt ?? null) !== null) {
         archived.add(key);
         continue;
@@ -120,6 +198,7 @@ export function createTrialPendingAtom(makeAtom, registry, shellsAtom, connected
         watched.set(key, { ref, id: thread.id, title: thread.title, source: thread.source });
       }
     }
+    if (metadataChanged) notifyThreadMetadataChanged();
     for (const key of archived) watched.delete(key);
     const cardsByThread = Map.groupBy(visibleCards, card => card.threadKey);
     const previousByThread = Map.groupBy(previous, request => request.threadKey);
@@ -155,7 +234,15 @@ export function watchTrialOpenCards(React, environmentId, threadId, projection) 
     const kind = item.threadId === threadId ? optionalCardKind(item) : null;
     return kind ? [{ kind, id: item.id, createdAt: millis(item.startedAt ?? item.updatedAt) || 0 }] : [];
   }));
-  const title = projection?.thread.title;
+  const title = projection?.thread?.title;
+  const threadMeta = extractThreadMetadata(projection?.thread, projection);
+  const threadMetaKey = JSON.stringify(threadMeta);
+  React.useEffect(() => {
+    if (environmentId == null || threadId == null) return;
+    if (publishThreadMetadata(keyFor({ environmentId, threadId }), threadMeta)) {
+      notifyThreadMetadataChanged();
+    }
+  }, [environmentId, threadId, threadMetaKey]);
   React.useEffect(() => {
     if (metadata === "[]" || environmentId == null || threadId == null) return;
     const token = {};
