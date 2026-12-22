@@ -295,7 +295,7 @@ def main(argv=None):
             if(orchTree)a.push(orchTree);
           }
         }
-        a.push(customGroupCreatorRow(Q.jsx,Z));
+        a.push(customGroupCreatorRow(Q.jsx,Z,s6.createPortal));
         const trialEverythingExpanded=trialSections.expanded.everything!==false;
         for(let e of pinnedSection(mo,
           null,

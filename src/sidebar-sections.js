@@ -2800,14 +2800,17 @@ function renderIconPickerGrid(jsx, selectedIcon, onSelect) {
         "aria-pressed": selected,
         "aria-label": item.label,
         title: item.label,
-        onClick: () => onSelect(item.id),
+        onClick: (event) => {
+          event?.stopPropagation?.();
+          onSelect(item.id);
+        },
         children: renderLineArtIcon(jsx, item.id, { size: 15, className: "t3-icon-picker-svg" }),
       }, item.id);
     }),
   }, "icon-picker-grid");
 }
 
-export function CustomGroupCreator({ React, jsx }) {
+export function CustomGroupCreator({ React, jsx, createPortal = null }) {
   const sidebarState = typeof React.useSyncExternalStore === "function"
     ? useSidebarSections(React)
     : getSidebarState();
@@ -2896,13 +2899,17 @@ export function CustomGroupCreator({ React, jsx }) {
     const onScroll = () => closeSectionMenu();
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener?.("scroll", onScroll, true);
-    window.addEventListener?.("resize", onScroll);
+    if (typeof window !== "undefined") {
+      window.addEventListener?.("scroll", onScroll, true);
+      window.addEventListener?.("resize", onScroll);
+    }
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener?.("scroll", onScroll, true);
-      window.removeEventListener?.("resize", onScroll);
+      if (typeof window !== "undefined") {
+        window.removeEventListener?.("scroll", onScroll, true);
+        window.removeEventListener?.("resize", onScroll);
+      }
     };
   }, [openMenu?.id]);
 
@@ -2914,6 +2921,30 @@ export function CustomGroupCreator({ React, jsx }) {
       renameInputRef.current?.select?.();
     });
   }, [renamingGroup?.id]);
+
+  React.useEffect(() => {
+    if ((!creating && !renamingGroup && !iconPickerGroup) || typeof document === "undefined") return;
+    const onKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      if (iconPickerGroup) {
+        closeIconPickerForCustomGroup();
+      } else if (renamingGroup) {
+        setRenameDraft("");
+        closeRenameCustomGroup();
+      } else if (creating) {
+        setDraft("");
+        setCompact(false);
+        setSelectedIcon(DEFAULT_CUSTOM_GROUP_ICON);
+        setCreating(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [creating, renamingGroup?.id ?? null, iconPickerGroup?.id ?? null]);
 
   const close = () => {
     setDraft("");
@@ -2943,7 +2974,9 @@ export function CustomGroupCreator({ React, jsx }) {
   const createModal = creating
     ? jsx("div", {
         className: "t3-custom-group-modal-backdrop",
+        "data-t3-create-group-modal": "true",
         onClick: (event) => {
+          event.stopPropagation?.();
           if (event.target === event.currentTarget) close();
         },
         children: jsx("div", {
@@ -2951,6 +2984,7 @@ export function CustomGroupCreator({ React, jsx }) {
           role: "dialog",
           "aria-modal": true,
           "aria-label": "New group",
+          onClick: (event) => event.stopPropagation?.(),
           children: jsx("form", {
             className: "t3-custom-group-form",
             onSubmit: (event) => {
@@ -3031,6 +3065,7 @@ export function CustomGroupCreator({ React, jsx }) {
         className: "t3-custom-group-modal-backdrop",
         "data-t3-rename-group-modal": "true",
         onClick: (event) => {
+          event.stopPropagation?.();
           if (event.target === event.currentTarget) closeRename();
         },
         children: jsx("div", {
@@ -3038,6 +3073,7 @@ export function CustomGroupCreator({ React, jsx }) {
           role: "dialog",
           "aria-modal": true,
           "aria-label": "Rename group",
+          onClick: (event) => event.stopPropagation?.(),
           children: jsx("form", {
             className: "t3-custom-group-form",
             onSubmit: (event) => {
@@ -3087,6 +3123,7 @@ export function CustomGroupCreator({ React, jsx }) {
         className: "t3-custom-group-modal-backdrop",
         "data-t3-icon-group-modal": "true",
         onClick: (event) => {
+          event.stopPropagation?.();
           if (event.target === event.currentTarget) closeIconPickerForCustomGroup();
         },
         children: jsx("div", {
@@ -3094,6 +3131,7 @@ export function CustomGroupCreator({ React, jsx }) {
           role: "dialog",
           "aria-modal": true,
           "aria-label": `Change icon for ${iconPickerGroup.name}`,
+          onClick: (event) => event.stopPropagation?.(),
           children: jsx("div", {
             className: "t3-custom-group-form",
             children: [
@@ -3136,18 +3174,23 @@ export function CustomGroupCreator({ React, jsx }) {
     : null;
 
   const overlays = [createModal, renameModal, iconPickerModal, menuPopover].filter(Boolean);
+  const overlayContent = overlays.length === 0 ? null : overlays.length === 1 ? overlays[0] : overlays;
+  const portalTarget = typeof document !== "undefined" ? document.body : null;
+  const renderedOverlays = overlayContent && typeof createPortal === "function" && portalTarget
+    ? createPortal(overlayContent, portalTarget)
+    : overlayContent;
 
   return jsx("li", {
     ref: anchorRef,
     className: "list-none t3-custom-group-creator-anchor",
     "data-thread-selection-safe": true,
     "aria-hidden": overlays.length === 0 || undefined,
-    children: overlays.length === 0 ? null : overlays.length === 1 ? overlays[0] : overlays,
+    children: renderedOverlays,
   });
 }
 
-export function customGroupCreatorRow(jsx, React) {
-  return jsx(CustomGroupCreator, { React, jsx }, "t3-custom-group-creator");
+export function customGroupCreatorRow(jsx, React, createPortal = null) {
+  return jsx(CustomGroupCreator, { React, jsx, createPortal }, "t3-custom-group-creator");
 }
 
 function threeDotMenuIcon(jsx) {
