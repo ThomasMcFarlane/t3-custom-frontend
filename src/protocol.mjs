@@ -15,3 +15,34 @@ export function isBackendPath(path) {
 export function proof(challenge, instance, url, status, type, digest) {
   return Buffer.from(JSON.stringify(["t3code-frontend-v1", challenge, instance, url, status, type, digest]));
 }
+
+export function parseComposerEmbeds(raw) {
+  let list = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      list = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const embeds = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    const rawUrl = typeof item.url === "string" ? item.url.trim() : "";
+    if (!id || !rawUrl || seen.has(id)) continue;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
+      seen.add(id);
+      embeds.push({ id, url: parsed.href });
+    } catch {
+      continue;
+    }
+  }
+  return embeds;
+}

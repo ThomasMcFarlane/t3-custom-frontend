@@ -1,93 +1,374 @@
 import {
-  ALLOWED_ICON_MEDIA_TYPES,
-  getMomentoStore,
-  parseProjectKey,
-  validateMutation,
-  validateWidgetStateId,
-  validateWidgetStateValue,
-} from "./momento-live.mjs";
-import {
   createComposerBridge,
   findIframeElement,
 } from "./t3-composer-bridge.mjs";
 
 export const BRIDGE_PROTOCOL = "momento.bridge.v1";
 export const DEFAULT_WIDGET_STATE_DEBOUNCE_MS = 250;
+export const DEFAULT_MOMENTO_BASE_URL = "https://momento.dynacom.dev";
+export const TAILSCALE_WIDGET_TOKEN_ENDPOINT = "/api/v1/auth/tailscale-widget-token";
+export const MOMENTO_CLIENT_HEADER_VALUE = "t3-custom-frontend";
+export const DEFAULT_AUTO_TOKEN_TTL_SECONDS = 1800;
+export const TOKEN_REFRESH_LEAD_MS = 2 * 60 * 1000;
+export const MAX_WIDGET_STATE_ID_LENGTH = 256;
+export const MAX_WIDGET_STATE_BYTES = 65536;
 
-const ALLOWED_ICON_DATA_URL_PATTERN = new RegExp(
-  `^data:(${ALLOWED_ICON_MEDIA_TYPES.map((type) => type.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")});base64,`,
-);
+const utf8Encoder = new TextEncoder();
 
-/**
- * Build a read-only map of project icons safe for sandboxed OpenUI iframes.
- * Excludes host-origin blob object URLs and exposes self-contained data URLs only.
- */
-function sanitiseProjectIconsForBridge(projectIcons) {
-  const out = {};
-  if (!projectIcons || typeof projectIcons !== "object") return out;
-  for (const [key, entry] of Object.entries(projectIcons)) {
-    if (!entry || typeof entry !== "object") continue;
-    const dataUrl = typeof entry.dataUrl === "string" && ALLOWED_ICON_DATA_URL_PATTERN.test(entry.dataUrl)
-      ? entry.dataUrl
-      : null;
-    if (!dataUrl) continue;
-    out[key] = {
-      project: key,
-      iconUrl: typeof entry.iconUrl === "string" ? entry.iconUrl : null,
-      iconEtag: typeof entry.iconEtag === "string" ? entry.iconEtag : null,
-      mediaType: typeof entry.mediaType === "string" ? entry.mediaType : null,
-      iconDataUrl: dataUrl,
+export function normaliseBaseUrl(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().replace(/\/+$/, "");
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+export function validateWidgetStateId(value, fieldName = "id") {
+  if (typeof value !== "string") {
+    return { ok: false, error: `${fieldName} must be a non-empty string` };
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, error: `${fieldName} must be a non-empty string` };
+  }
+  if (trimmed.length > MAX_WIDGET_STATE_ID_LENGTH) {
+    return {
+      ok: false,
+      error: `${fieldName} exceeds maximum length of ${MAX_WIDGET_STATE_ID_LENGTH} characters`,
     };
   }
-  return out;
+  return { ok: true, value: trimmed };
+}
+
+export function validateWidgetStateValue(value) {
+  if (value === undefined) {
+    return { ok: false, error: "state must be a JSON-serialisable value" };
+  }
+  let serialised;
+  try {
+    serialised = JSON.stringify(value);
+  } catch {
+    return { ok: false, error: "state must be a JSON-serialisable value" };
+  }
+  if (typeof serialised !== "string") {
+    return { ok: false, error: "state must be a JSON-serialisable value" };
+  }
+  const bytes = utf8Encoder.encode(serialised).byteLength;
+  if (bytes > MAX_WIDGET_STATE_BYTES) {
+    return {
+      ok: false,
+      error: `state exceeds maximum size of ${MAX_WIDGET_STATE_BYTES} bytes`,
+    };
+  }
+  return { ok: true, value, bytes };
+}
+
+function readOptionalInt(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) return Number.NaN;
+  return value;
+}
+
+async function readJsonResponse(response) {
+  const raw = await response.text();
+  let parsed = null;
+  if (raw) {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+  }
+  if (!response.ok) {
+    const message = parsed?.error?.message
+      ?? (typeof parsed?.error === "string" ? parsed.error : null)
+      ?? parsed?.message
+      ?? `HTTP ${response.status}`;
+    const err = new Error(message);
+    err.status = response.status;
+    if (typeof parsed?.error?.code === "string") err.code = parsed.error.code;
+    else if (typeof parsed?.code === "string") err.code = parsed.code;
+    throw err;
+  }
+  return parsed ?? {};
+}
+
+function assertWidgetStateClientConfig({ baseUrl, token, fetchImpl }) {
+  const cleanUrl = normaliseBaseUrl(baseUrl);
+  if (!cleanUrl) throw new Error("Momento base URL is not configured");
+  if (!token) throw new Error("Momento widget token is not configured");
+  if (typeof fetchImpl !== "function") throw new Error("Fetch API is unavailable");
+  return cleanUrl;
 }
 
 /**
- * Strip any host-internal or sensitive fields before posting state to a sandboxed frame.
+ * Exchange Tailscale identity for a short-lived multi-project widget token.
+ * Held strictly in memory; never written to storage or exposed to iframes.
  */
-export function sanitiseStateForBridge(state) {
-  const projectIcons = sanitiseProjectIconsForBridge(state?.projectIcons);
-  const rawSnapshot = state?.snapshot ?? null;
-  let snapshot = rawSnapshot;
-  if (rawSnapshot && typeof rawSnapshot === "object") {
-    const activeProjectKey = rawSnapshot.project ?? state?.project ?? null;
-    const activeIcon = activeProjectKey ? projectIcons[activeProjectKey] ?? null : null;
-    snapshot = {
-      ...rawSnapshot,
-      ...(activeIcon ? { iconDataUrl: activeIcon.iconDataUrl } : {}),
-      ...(Array.isArray(rawSnapshot.projects)
-        ? {
-            projects: rawSnapshot.projects.map((entry) => {
-              const icon = entry?.key ? projectIcons[entry.key] ?? null : null;
-              return icon ? { ...entry, iconDataUrl: icon.iconDataUrl } : entry;
-            }),
-          }
-        : {}),
-    };
-  }
-  return {
-    protocol: BRIDGE_PROTOCOL,
-    type: "momento:state",
-    configured: Boolean(state?.configured),
-    connectionState: state?.connectionState ?? "unconfigured",
-    project: state?.project ?? null,
-    lastEventId: state?.lastEventId ?? null,
-    lastError: state?.lastError ?? null,
-    snapshot,
-    projectIcons,
-  };
-}
+export async function fetchTailscaleWidgetToken({
+  baseUrl = DEFAULT_MOMENTO_BASE_URL,
+  ttlSeconds = DEFAULT_AUTO_TOKEN_TTL_SECONDS,
+  fetchImpl = globalThis.fetch,
+  signal,
+} = {}) {
+  const cleanUrl = normaliseBaseUrl(baseUrl);
+  if (!cleanUrl) throw new Error("Momento base URL is not configured");
+  if (typeof fetchImpl !== "function") throw new Error("Fetch API is unavailable");
 
-export function sanitiseEventForBridge(frame) {
-  return {
-    protocol: BRIDGE_PROTOCOL,
-    type: "momento:event",
-    event: {
-      id: frame?.id ?? null,
-      event: frame?.event ?? "message",
-      data: frame?.data ?? null,
+  const response = await fetchImpl(`${cleanUrl}${TAILSCALE_WIDGET_TOKEN_ENDPOINT}`, {
+    method: "POST",
+    credentials: "omit",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      "X-Momento-Client": MOMENTO_CLIENT_HEADER_VALUE,
     },
+    body: JSON.stringify({
+      project: null,
+      ttl_seconds: ttlSeconds,
+    }),
+    signal,
+  });
+  const data = await readJsonResponse(response);
+  const rawToken = typeof data?.token === "string" ? data.token.trim() : "";
+  if (!rawToken) {
+    throw new Error("Widget token exchange returned an empty token");
+  }
+  return {
+    token: rawToken,
+    expiresAt: typeof data.expires_at === "string" ? data.expires_at : null,
   };
+}
+
+export async function getWidgetState({
+  baseUrl,
+  token,
+  threadId,
+  frameId,
+  fetchImpl = globalThis.fetch,
+}) {
+  const cleanUrl = assertWidgetStateClientConfig({ baseUrl, token, fetchImpl });
+  const validThread = validateWidgetStateId(threadId, "threadId");
+  if (!validThread.ok) throw new Error(validThread.error);
+  const validFrame = validateWidgetStateId(frameId, "frameId");
+  if (!validFrame.ok) throw new Error(validFrame.error);
+
+  const params = new URLSearchParams({
+    thread_id: validThread.value,
+    frame_id: validFrame.value,
+  });
+  const response = await fetchImpl(`${cleanUrl}/api/v1/widget-states?${params.toString()}`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "Momento-Schema-Version": "3",
+    },
+  });
+  return readJsonResponse(response);
+}
+
+export async function listWidgetStates({
+  baseUrl,
+  token,
+  threadId,
+  fetchImpl = globalThis.fetch,
+}) {
+  const cleanUrl = assertWidgetStateClientConfig({ baseUrl, token, fetchImpl });
+  const validThread = validateWidgetStateId(threadId, "threadId");
+  if (!validThread.ok) throw new Error(validThread.error);
+
+  const params = new URLSearchParams({
+    thread_id: validThread.value,
+  });
+  const response = await fetchImpl(`${cleanUrl}/api/v1/widget-states?${params.toString()}`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "Momento-Schema-Version": "3",
+    },
+  });
+  return readJsonResponse(response);
+}
+
+export async function setWidgetState({
+  baseUrl,
+  token,
+  threadId,
+  frameId,
+  project,
+  state: widgetState,
+  expectedRevision,
+  keepalive = false,
+  fetchImpl = globalThis.fetch,
+}) {
+  const cleanUrl = assertWidgetStateClientConfig({ baseUrl, token, fetchImpl });
+  const validThread = validateWidgetStateId(threadId, "threadId");
+  if (!validThread.ok) throw new Error(validThread.error);
+  const validFrame = validateWidgetStateId(frameId, "frameId");
+  if (!validFrame.ok) throw new Error(validFrame.error);
+  const validState = validateWidgetStateValue(widgetState);
+  if (!validState.ok) throw new Error(validState.error);
+
+  const parsedRevision = readOptionalInt(expectedRevision);
+  if (Number.isNaN(parsedRevision)) {
+    throw new Error("expectedRevision must be a non-negative integer");
+  }
+
+  let cleanProject;
+  if (project !== undefined) {
+    if (project === null) {
+      cleanProject = null;
+    } else if (typeof project === "string") {
+      const trimmed = project.trim();
+      cleanProject = trimmed.length > 0 ? trimmed : null;
+    } else {
+      throw new Error("project must be a string or null");
+    }
+  }
+
+  const body = {
+    thread_id: validThread.value,
+    frame_id: validFrame.value,
+    ...(cleanProject !== undefined ? { project: cleanProject } : {}),
+    state: validState.value,
+    ...(parsedRevision !== null ? { expected_revision: parsedRevision } : {}),
+  };
+
+  const response = await fetchImpl(`${cleanUrl}/api/v1/widget-states`, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "Momento-Schema-Version": "3",
+    },
+    body: JSON.stringify(body),
+    ...(keepalive ? { keepalive: true } : {}),
+  });
+  return readJsonResponse(response);
+}
+
+export async function deleteWidgetState({
+  baseUrl,
+  token,
+  threadId,
+  frameId,
+  fetchImpl = globalThis.fetch,
+}) {
+  const cleanUrl = assertWidgetStateClientConfig({ baseUrl, token, fetchImpl });
+  const validThread = validateWidgetStateId(threadId, "threadId");
+  if (!validThread.ok) throw new Error(validThread.error);
+  const validFrame = validateWidgetStateId(frameId, "frameId");
+  if (!validFrame.ok) throw new Error(validFrame.error);
+
+  const params = new URLSearchParams({
+    thread_id: validThread.value,
+    frame_id: validFrame.value,
+  });
+  const response = await fetchImpl(`${cleanUrl}/api/v1/widget-states?${params.toString()}`, {
+    method: "DELETE",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "Momento-Schema-Version": "3",
+    },
+  });
+  return readJsonResponse(response);
+}
+
+/**
+ * Thin headless widget-state client with zero-touch in-memory Tailscale token exchange.
+ * Lazily acquires a token on first widget-state call and retries once on HTTP 401.
+ */
+export function createWidgetStateStore({
+  baseUrl = normaliseBaseUrl(globalThis.__t3MomentoConfig?.baseUrl ?? "") ?? DEFAULT_MOMENTO_BASE_URL,
+  token: initialToken = null,
+  fetchImpl = globalThis.fetch,
+  now = () => Date.now(),
+} = {}) {
+  let cachedToken = typeof initialToken === "string" && initialToken.trim() ? initialToken.trim() : null;
+  let expiresAtMs = null;
+  let inFlightToken = null;
+  const fixedToken = Boolean(cachedToken);
+
+  function isTokenFresh() {
+    if (!cachedToken) return false;
+    if (fixedToken || expiresAtMs === null) return true;
+    return now() < expiresAtMs - TOKEN_REFRESH_LEAD_MS;
+  }
+
+  async function ensureToken(forceRefresh = false) {
+    if (!forceRefresh && isTokenFresh()) return cachedToken;
+    if (fixedToken && !forceRefresh) return cachedToken;
+    if (inFlightToken) return inFlightToken;
+
+    inFlightToken = (async () => {
+      try {
+        const result = await fetchTailscaleWidgetToken({ baseUrl, fetchImpl });
+        cachedToken = result.token;
+        const parsedExp = result.expiresAt ? Date.parse(result.expiresAt) : Number.NaN;
+        expiresAtMs = Number.isFinite(parsedExp)
+          ? parsedExp
+          : now() + DEFAULT_AUTO_TOKEN_TTL_SECONDS * 1000;
+        return cachedToken;
+      } finally {
+        inFlightToken = null;
+      }
+    })();
+    return inFlightToken;
+  }
+
+  async function withAuthRetry(operation) {
+    const token = await ensureToken(false);
+    try {
+      return await operation(token);
+    } catch (error) {
+      if (error?.status === 401 && !fixedToken) {
+        cachedToken = null;
+        expiresAtMs = null;
+        const freshToken = await ensureToken(true);
+        return operation(freshToken);
+      }
+      throw error;
+    }
+  }
+
+  return {
+    getWidgetState: ({ threadId, frameId }) =>
+      withAuthRetry((token) => getWidgetState({ baseUrl, token, threadId, frameId, fetchImpl })),
+    listWidgetStates: ({ threadId }) =>
+      withAuthRetry((token) => listWidgetStates({ baseUrl, token, threadId, fetchImpl })),
+    setWidgetState: ({ threadId, frameId, project, state, expectedRevision, keepalive }) =>
+      withAuthRetry((token) =>
+        setWidgetState({
+          baseUrl,
+          token,
+          threadId,
+          frameId,
+          project,
+          state,
+          expectedRevision,
+          keepalive,
+          fetchImpl,
+        })),
+    deleteWidgetState: ({ threadId, frameId }) =>
+      withAuthRetry((token) => deleteWidgetState({ baseUrl, token, threadId, frameId, fetchImpl })),
+  };
+}
+
+let sharedWidgetStateStore = null;
+export function getWidgetStateStore() {
+  if (!sharedWidgetStateStore) {
+    sharedWidgetStateStore = createWidgetStateStore();
+  }
+  return sharedWidgetStateStore;
 }
 
 function getSandboxTokens(frame) {
@@ -143,9 +424,6 @@ export function isHostIframeWindow(
       const origin = event.origin;
       if (isOpaqueSandboxed) {
         return origin === "null";
-      }
-      if (sandbox?.has("allow-same-origin")) {
-        return isHostSameOrigin(origin, windowImpl);
       }
       return isHostSameOrigin(origin, windowImpl);
     }
@@ -268,67 +546,30 @@ function formatErrorFields(error) {
 }
 
 export function createMomentoBridge({
-  store = getMomentoStore(),
+  store = getWidgetStateStore(),
   windowImpl = globalThis.window ?? null,
   documentImpl = globalThis.document ?? null,
   isTrustedFrame = (source, event) => isHostIframeWindow(source, documentImpl, event, windowImpl),
   getThreadId = null,
   composerBridge = null,
+  handleTopLevelComposer = true,
   widgetStateDebounceMs = DEFAULT_WIDGET_STATE_DEBOUNCE_MS,
   scheduleTimeout = globalThis.setTimeout?.bind(globalThis),
   clearScheduledTimeout = globalThis.clearTimeout?.bind(globalThis),
 } = {}) {
-  const subscribers = new Map();
   const pendingWidgetSaves = new Map();
   const activeComposer = composerBridge ?? createComposerBridge({ documentImpl, windowImpl });
-  let unsubStore = null;
-  let unsubEvents = null;
   let started = false;
-
-  function pruneClosed() {
-    for (const [source] of subscribers) {
-      if (source?.closed) subscribers.delete(source);
-    }
-  }
 
   function safePost(source, origin, message) {
     if (!source || source.closed || typeof source.postMessage !== "function") {
-      subscribers.delete(source);
       return false;
     }
     try {
       source.postMessage(message, targetOriginFor(origin));
       return true;
     } catch {
-      subscribers.delete(source);
       return false;
-    }
-  }
-
-  function matchesProject(subscriber, stateProject) {
-    if (!subscriber.project) return true;
-    return subscriber.project === stateProject;
-  }
-
-  function broadcastState() {
-    pruneClosed();
-    const state = store.getSnapshot();
-    const payload = sanitiseStateForBridge(state);
-    for (const [source, sub] of subscribers) {
-      if (matchesProject(sub, state.project)) {
-        safePost(source, sub.origin, payload);
-      }
-    }
-  }
-
-  function broadcastEvent(frame) {
-    pruneClosed();
-    const state = store.getSnapshot();
-    const payload = sanitiseEventForBridge(frame);
-    for (const [source, sub] of subscribers) {
-      if (matchesProject(sub, state.project)) {
-        safePost(source, sub.origin, payload);
-      }
     }
   }
 
@@ -488,7 +729,6 @@ export function createMomentoBridge({
       return;
     }
 
-    // widget_state_set
     const validState = validateWidgetStateValue(safePayload.state);
     if (!validState.ok) {
       postActionResult(source, origin, requestId, { ok: false, error: validState.error });
@@ -621,19 +861,9 @@ export function createMomentoBridge({
       return;
     }
 
-    const validation = validateMutation(data.action, data.payload);
-    if (!validation.ok) {
-      postActionResult(source, origin, requestId, {
-        ok: false,
-        error: validation.error,
-      });
-      return;
-    }
-
-    const outcome = await store.mutate(data.action, data.payload);
     postActionResult(source, origin, requestId, {
-      ok: Boolean(outcome?.ok),
-      ...(outcome?.ok ? { result: outcome.result } : { error: outcome?.error ?? "Mutation failed" }),
+      ok: false,
+      error: "Unsupported action",
     });
   }
 
@@ -647,7 +877,8 @@ export function createMomentoBridge({
     const data = event?.data;
     if (!data || typeof data !== "object") return;
 
-    const isTopLevelComposer = data.type === "t3:draft_message" || data.type === "t3:send_message";
+    const isTopLevelComposer = handleTopLevelComposer
+      && (data.type === "t3:draft_message" || data.type === "t3:send_message");
     const isBridgeProtocol = data.protocol === BRIDGE_PROTOCOL;
     if (!isTopLevelComposer && !isBridgeProtocol) return;
 
@@ -660,21 +891,6 @@ export function createMomentoBridge({
 
     if (isTopLevelComposer) {
       handleTopLevelComposerMessage(source, origin, data);
-      return;
-    }
-
-    if (data.type === "subscribe") {
-      const requestedProject = data.project ? parseProjectKey(data.project)?.key ?? null : null;
-      subscribers.set(source, { origin, project: requestedProject });
-      const state = store.getSnapshot();
-      if (matchesProject({ project: requestedProject }, state.project)) {
-        safePost(source, origin, sanitiseStateForBridge(state));
-      }
-      return;
-    }
-
-    if (data.type === "unsubscribe") {
-      subscribers.delete(source);
       return;
     }
 
@@ -694,8 +910,6 @@ export function createMomentoBridge({
     windowImpl?.addEventListener?.("message", onMessage);
     windowImpl?.addEventListener?.("pagehide", flushPendingWidgetStates);
     windowImpl?.addEventListener?.("beforeunload", flushPendingWidgetStates);
-    unsubStore = store.subscribe(broadcastState);
-    unsubEvents = store.subscribeEvents(broadcastEvent);
   }
 
   function stop() {
@@ -705,11 +919,6 @@ export function createMomentoBridge({
     windowImpl?.removeEventListener?.("message", onMessage);
     windowImpl?.removeEventListener?.("pagehide", flushPendingWidgetStates);
     windowImpl?.removeEventListener?.("beforeunload", flushPendingWidgetStates);
-    unsubStore?.();
-    unsubEvents?.();
-    unsubStore = null;
-    unsubEvents = null;
-    subscribers.clear();
   }
 
   return {
@@ -717,15 +926,11 @@ export function createMomentoBridge({
     stop,
     onMessage,
     flushPendingWidgetStates,
-    subscriberCount: () => {
-      pruneClosed();
-      return subscribers.size;
-    },
   };
 }
 
 let activeBridge = null;
-export function installMomentoBridge(store = getMomentoStore(), options = {}) {
+export function installMomentoBridge(store = getWidgetStateStore(), options = {}) {
   if (activeBridge) {
     activeBridge.stop();
   }

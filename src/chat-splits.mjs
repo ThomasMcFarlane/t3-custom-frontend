@@ -1,6 +1,5 @@
-import { createMomentoBar } from "./momento-bar.mjs";
 import { installMomentoBridge } from "./momento-bridge.mjs";
-import { getMomentoStore } from "./momento-live.mjs";
+import { installComposerBridge } from "./t3-composer-bridge.mjs";
 
 const storageKey = "t3code:hosted-chat-splits:v1";
 const maxSavedTreeDepth = 256;
@@ -330,70 +329,9 @@ function PaneControls({ React, jsx, chatKey }) {
   ];
 }
 
-const breadcrumbTextByKey = new Map();
-let breadcrumbEventScheduled = false;
-
-function scheduleMicrotask(fn) {
-  if (typeof globalThis.queueMicrotask === "function") {
-    globalThis.queueMicrotask(fn);
-  } else {
-    Promise.resolve().then(fn);
-  }
-}
-
-function collectElementText(node, parts, depth = 0) {
-  if (node == null || typeof node === "boolean" || depth > 8) return;
-  if (typeof node === "string" || typeof node === "number") {
-    const trimmed = String(node).trim();
-    if (trimmed) parts.push(trimmed);
-    return;
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) collectElementText(child, parts, depth + 1);
-    return;
-  }
-  if (typeof node === "object" && node.props) {
-    if (typeof node.props.title === "string" && node.props.title.trim()) {
-      parts.push(node.props.title.trim());
-    }
-    collectElementText(node.props.children, parts, depth + 1);
-  }
-}
-
-function recordBreadcrumbText(chatKey, element) {
-  const parts = [];
-  collectElementText(element, parts);
-  const text = parts.join(" / ");
-  if (!text || breadcrumbTextByKey.get(chatKey) === text) return;
-  breadcrumbTextByKey.set(chatKey, text);
-  if (breadcrumbEventScheduled) return;
-  breadcrumbEventScheduled = true;
-  scheduleMicrotask(() => {
-    breadcrumbEventScheduled = false;
-    if (typeof globalThis.window?.dispatchEvent === "function" && typeof Event === "function") {
-      globalThis.window.dispatchEvent(new Event("t3-breadcrumb-metadata"));
-    }
-  });
-}
-
-function buildActiveThreadContext(chatKey) {
-  if (!chatKey) return null;
-  const meta = globalThis.__t3ThreadMetadata instanceof Map
-    ? globalThis.__t3ThreadMetadata.get(chatKey) ?? null
-    : null;
-  const breadcrumbText = breadcrumbTextByKey.get(chatKey) ?? null;
-  if (!meta && !breadcrumbText) return null;
-  return {
-    ...(meta ?? {}),
-    threadTitle: meta?.title ?? null,
-    breadcrumbText,
-  };
-}
-
 // Prepend the pane controls to the thread breadcrumb row, left of the project icon.
 export function splitBreadcrumb(React, jsx, element, chatKey) {
   if (!React.isValidElement(element) || !parseThreadKey(chatKey)) return element;
-  recordBreadcrumbText(chatKey, element);
   const children = React.Children.toArray(element.props.children);
   return React.cloneElement(element, undefined,
     jsx("span", {
@@ -415,8 +353,6 @@ export function createSplitWorkspace({
   React, jsx, SidebarInset, ThreadRouteView, useNavigate, ComposerContext,
 }) {
   const { use, useEffect, useLayoutEffect, useRef, useState } = React;
-  const momentoStore = getMomentoStore();
-  const MomentoBar = createMomentoBar({ React, jsx, store: momentoStore });
 
   function Chat({ chatKey, active, hidden, modalOpen, box, onActivate }) {
     const sharedHandle = use(ComposerContext);
@@ -685,25 +621,15 @@ export function createSplitWorkspace({
     const activeThreadKeyRef = useRef(null);
     const activeContextKey = routeKey ? (layout.active ?? routeKey) : null;
     activeThreadKeyRef.current = activeContextKey;
+    useEffect(() => installComposerBridge(), []);
     useEffect(
       () =>
-        installMomentoBridge(momentoStore, {
+        installMomentoBridge(undefined, {
           getThreadId: () => parseThreadKey(activeThreadKeyRef.current)?.threadId ?? null,
+          handleTopLevelComposer: false,
         }),
       [],
     );
-    useEffect(() => {
-      const syncContext = () => {
-        momentoStore.setActiveContext(buildActiveThreadContext(activeContextKey));
-      };
-      syncContext();
-      window.addEventListener("t3-thread-metadata", syncContext);
-      window.addEventListener("t3-breadcrumb-metadata", syncContext);
-      return () => {
-        window.removeEventListener("t3-thread-metadata", syncContext);
-        window.removeEventListener("t3-breadcrumb-metadata", syncContext);
-      };
-    }, [activeContextKey]);
 
     if (!layout.tree) return fallback;
 
@@ -763,7 +689,6 @@ export function createSplitWorkspace({
               }, "divider:" + segment.id)),
             ],
           }, "split-root"),
-          jsx(MomentoBar, {}, "momento-bar"),
         ],
       }, "split-workspace"),
       !show && fallback,

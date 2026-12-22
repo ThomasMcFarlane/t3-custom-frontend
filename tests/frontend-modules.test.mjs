@@ -842,10 +842,10 @@ test("splitBreadcrumb and createTrialPendingAtom defer metadata dispatchEvent to
       "env1:thread-b",
     );
 
-    // Must not dispatch synchronously during render.
+    // splitBreadcrumb does not dispatch metadata events during or after render.
     assert.deepEqual(dispatched, []);
     await Promise.resolve();
-    assert.deepEqual(dispatched, ["t3-breadcrumb-metadata"]);
+    assert.deepEqual(dispatched, []);
 
     dispatched.length = 0;
 

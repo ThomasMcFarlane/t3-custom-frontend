@@ -135,13 +135,40 @@ def patch_chat(code: str) -> str:
         'if(e.splitKey&&(!e.enabled||!ownsSplitEvent(e.splitKey,t.target)))return;'
         'if(t.key!==`Escape`||!n&&!e.enabled',
     )
+    # Mount the generic pinned-above-composer widget slot directly above the composer
+    # inside ChatView's Xv memo block, extending HR's React Compiler cache so thread
+    # and project metadata updates always invalidate Xv cleanly.
+    code = replace_once(
+        code,
+        'function HR(e){let t=(0,Q.c)(901)',
+        'function HR(e){let t=(0,Q.c)(907)',
+    )
+    code = replace_once(
+        code,
+        't[779]!==Tu||t[780]!==jv||t[781]!==Mv||t[782]!==qv?'
+        '(Xv=(0,$.jsxs)(`div`,{ref:Tu,className:`relative z-10`,style:jv,children:[Mv,qv,Yv]}),'
+        't[779]=Tu,t[780]=jv,t[781]=Mv,t[782]=qv,t[783]=Xv):Xv=t[783]',
+        't[779]!==Tu||t[780]!==jv||t[781]!==Mv||t[782]!==qv||'
+        't[901]!==O||t[902]!==a||t[903]!==o||t[904]!==ys||t[905]!==po||t[906]!==qr?'
+        '(Xv=(0,$.jsxs)(`div`,{ref:Tu,className:`relative z-10`,style:jv,children:['
+        '(0,$.jsx)(ComposerWidgetSlot,{React:Z,jsx:$.jsx,chatKey:O,environmentId:a,threadId:o,'
+        'workspacePath:ys??qr?.worktreePath??po?.workspaceRoot??null,'
+        'projectKey:po?.repositoryIdentity?.nameWithOwner??po?.repositoryIdentity?.slug??null,'
+        'projectName:po?.title??null,threadTitle:qr?.title??null}),Mv,qv,Yv]}),'
+        't[779]=Tu,t[780]=jv,t[781]=Mv,t[782]=qv,'
+        't[901]=O,t[902]=a,t[903]=o,t[904]=ys,t[905]=po,t[906]=qr,t[783]=Xv):Xv=t[783]',
+    )
     # tP is the thread breadcrumb. n and r are the environment and thread ids,
     # o marks a server thread and Z is React. The pane controls sit left of the project icon.
     code = replace_once(
         code, 't[101]=we):we=t[101],we});function nP(e)',
         't[101]=we):we=t[101],o?splitBreadcrumb(Z,$.jsx,we,n+":"+r):we});function nP(e)',
     )
-    return 'import {ownsSplitEvent,splitBreadcrumb} from "./chat-splits.mjs";\n' + code
+    return (
+        'import {ownsSplitEvent,splitBreadcrumb} from "./chat-splits.mjs";\n'
+        'import {ComposerWidgetSlot} from "./composer-widget-slot.mjs";\n'
+        + code
+    )
 
 
 def apply_splits(dist: Path, write_changed) -> None:
@@ -157,9 +184,8 @@ def apply_splits(dist: Path, write_changed) -> None:
         "chat-splits.mjs",
         "chat-splits.css",
         "reply-chips.css",
-        "momento-live.mjs",
-        "momento-bar.mjs",
-        "momento-bar.css",
+        "composer-widget-slot.mjs",
+        "composer-widget-slot.css",
         "momento-bridge.mjs",
         "t3-composer-bridge.mjs",
     ):
@@ -170,6 +196,6 @@ def apply_splits(dist: Path, write_changed) -> None:
         "  </head>",
         '    <link rel="stylesheet" href="/assets/chat-splits.css">\n'
         '    <link rel="stylesheet" href="/assets/reply-chips.css">\n'
-        '    <link rel="stylesheet" href="/assets/momento-bar.css">\n'
+        '    <link rel="stylesheet" href="/assets/composer-widget-slot.css">\n'
         '  </head>',
     ))
