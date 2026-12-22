@@ -1,7 +1,7 @@
 {
-  "name": "t3-custom-frontend",
+  "name": "t3-infinity",
   "version": "0.1.0",
-  "description": "Custom T3 Desktop frontend patches and signed asset server",
+  "description": "T3 Infinity frontend patches and signed asset server for T3 Desktop",
   "private": true,
   "type": "module",
   "engines": {

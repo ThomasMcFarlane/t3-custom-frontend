@@ -290,10 +290,10 @@ test("mapT3RowsToRailEntries enforces 4-tier attribution on Inbox and ticks-only
     {
       id: "proj-fe",
       environmentId: "hq0",
-      title: "t3-custom-frontend",
+      title: "t3-infinity",
       workspaceRoot: "/repo/fe",
       faviconPath: "favicon.ico",
-      repositoryIdentity: { nameWithOwner: "ThomasMcFarlane/t3-custom-frontend", slug: "t3-custom-frontend" },
+      repositoryIdentity: { nameWithOwner: "ThomasMcFarlane/t3-infinity", slug: "t3-infinity" },
     },
   ];
   const threadShells = [
@@ -327,7 +327,7 @@ test("mapT3RowsToRailEntries enforces 4-tier attribution on Inbox and ticks-only
       id: "row-asst-2",
       kind: "message",
       createdAt: "2026-12-22T18:20:00Z",
-      message: { role: "assistant", text: "Build green on ThomasMcFarlane/t3-custom-frontend" },
+      message: { role: "assistant", text: "Build green on ThomasMcFarlane/t3-infinity" },
     },
   ];
 
@@ -367,7 +367,7 @@ test("mapT3RowsToRailEntries enforces 4-tier attribution on Inbox and ticks-only
   assert.equal(model.srcTurns[0].source.iconUrl, "data:image/png;base64,AAAA");
 
   // Tier 3 thread-link/repo-slug inference + deduplication to latest row + Tier 4 widget-attention -> needs.
-  assert.equal(model.srcTurns[1].source.sourceId, "ThomasMcFarlane/t3-custom-frontend");
+  assert.equal(model.srcTurns[1].source.sourceId, "ThomasMcFarlane/t3-infinity");
   assert.equal(model.srcTurns[1].source.state, "needs");
   assert.equal(model.srcTurns[1].rowIndex, 3);
 });
