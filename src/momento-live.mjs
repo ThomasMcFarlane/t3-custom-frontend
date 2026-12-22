@@ -26,6 +26,8 @@ export const ALLOWED_ICON_MEDIA_TYPES = Object.freeze([
 ]);
 
 export const MAX_ICON_BYTES = 256 * 1024;
+export const MAX_WIDGET_STATE_ID_LENGTH = 256;
+export const MAX_WIDGET_STATE_BYTES = 65536;
 
 const ALLOWED_ICON_MEDIA_TYPE_SET = new Set(ALLOWED_ICON_MEDIA_TYPES);
 
@@ -875,6 +877,11 @@ async function readJsonResponse(response) {
     const err = new Error(detail);
     err.status = response.status;
     err.body = parsed;
+    if (typeof parsed?.error?.code === "string" && parsed.error.code) {
+      err.code = parsed.error.code;
+    } else if (response.status === 409) {
+      err.code = "conflict";
+    }
     throw err;
   }
   return parsed;
@@ -981,6 +988,194 @@ export async function executeMomentoMutation({
       "Idempotency-Key": input.idempotencyKey ?? makeIdempotencyKey(),
     },
     body: JSON.stringify(body),
+  });
+  return readJsonResponse(response);
+}
+
+const utf8Encoder = new TextEncoder();
+
+export function validateWidgetStateId(value, fieldName = "id") {
+  if (typeof value !== "string") {
+    return { ok: false, error: `${fieldName} must be a non-empty string` };
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, error: `${fieldName} must be a non-empty string` };
+  }
+  if (trimmed.length > MAX_WIDGET_STATE_ID_LENGTH) {
+    return {
+      ok: false,
+      error: `${fieldName} exceeds maximum length of ${MAX_WIDGET_STATE_ID_LENGTH} characters`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+export function validateWidgetStateValue(value) {
+  if (value === undefined) {
+    return { ok: false, error: "state must be a JSON-serialisable value" };
+  }
+  let serialised;
+  try {
+    serialised = JSON.stringify(value);
+  } catch {
+    return { ok: false, error: "state must be a JSON-serialisable value" };
+  }
+  if (typeof serialised !== "string") {
+    return { ok: false, error: "state must be a JSON-serialisable value" };
+  }
+  const bytes = utf8Encoder.encode(serialised).byteLength;
+  if (bytes > MAX_WIDGET_STATE_BYTES) {
+    return {
+      ok: false,
+      error: `state exceeds maximum size of ${MAX_WIDGET_STATE_BYTES} bytes`,
+    };
+  }
+  return { ok: true, value, bytes };
+}
+
+function assertWidgetStateClientConfig({ baseUrl, token, fetchImpl }) {
+  const cleanUrl = normaliseBaseUrl(baseUrl);
+  if (!cleanUrl) throw new Error("Momento base URL is not configured");
+  if (!token) throw new Error("Momento widget token is not configured");
+  if (typeof fetchImpl !== "function") throw new Error("Fetch API is unavailable");
+  return cleanUrl;
+}
+
+export async function getWidgetState({
+  baseUrl,
+  token,
+  threadId,
+  frameId,
+  fetchImpl = globalThis.fetch,
+}) {
+  const cleanUrl = assertWidgetStateClientConfig({ baseUrl, token, fetchImpl });
+  const validThread = validateWidgetStateId(threadId, "threadId");
+  if (!validThread.ok) throw new Error(validThread.error);
+  const validFrame = validateWidgetStateId(frameId, "frameId");
+  if (!validFrame.ok) throw new Error(validFrame.error);
+
+  const params = new URLSearchParams({
+    thread_id: validThread.value,
+    frame_id: validFrame.value,
+  });
+  const response = await fetchImpl(`${cleanUrl}/api/v1/widget-states?${params.toString()}`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "Momento-Schema-Version": "3",
+    },
+  });
+  return readJsonResponse(response);
+}
+
+export async function listWidgetStates({
+  baseUrl,
+  token,
+  threadId,
+  fetchImpl = globalThis.fetch,
+}) {
+  const cleanUrl = assertWidgetStateClientConfig({ baseUrl, token, fetchImpl });
+  const validThread = validateWidgetStateId(threadId, "threadId");
+  if (!validThread.ok) throw new Error(validThread.error);
+
+  const params = new URLSearchParams({
+    thread_id: validThread.value,
+  });
+  const response = await fetchImpl(`${cleanUrl}/api/v1/widget-states?${params.toString()}`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "Momento-Schema-Version": "3",
+    },
+  });
+  return readJsonResponse(response);
+}
+
+export async function setWidgetState({
+  baseUrl,
+  token,
+  threadId,
+  frameId,
+  project,
+  state: widgetState,
+  expectedRevision,
+  keepalive = false,
+  fetchImpl = globalThis.fetch,
+}) {
+  const cleanUrl = assertWidgetStateClientConfig({ baseUrl, token, fetchImpl });
+  const validThread = validateWidgetStateId(threadId, "threadId");
+  if (!validThread.ok) throw new Error(validThread.error);
+  const validFrame = validateWidgetStateId(frameId, "frameId");
+  if (!validFrame.ok) throw new Error(validFrame.error);
+  const validState = validateWidgetStateValue(widgetState);
+  if (!validState.ok) throw new Error(validState.error);
+
+  const parsedRevision = readOptionalInt(expectedRevision);
+  if (Number.isNaN(parsedRevision)) {
+    throw new Error("expectedRevision must be a non-negative integer");
+  }
+
+  let cleanProject;
+  if (project !== undefined) {
+    if (project === null) {
+      cleanProject = null;
+    } else if (typeof project === "string") {
+      const trimmed = project.trim();
+      cleanProject = trimmed.length > 0 ? trimmed : null;
+    } else {
+      throw new Error("project must be a string or null");
+    }
+  }
+
+  const body = {
+    thread_id: validThread.value,
+    frame_id: validFrame.value,
+    ...(cleanProject !== undefined ? { project: cleanProject } : {}),
+    state: validState.value,
+    ...(parsedRevision !== null ? { expected_revision: parsedRevision } : {}),
+  };
+
+  const response = await fetchImpl(`${cleanUrl}/api/v1/widget-states`, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "Momento-Schema-Version": "3",
+    },
+    body: JSON.stringify(body),
+    ...(keepalive ? { keepalive: true } : {}),
+  });
+  return readJsonResponse(response);
+}
+
+export async function deleteWidgetState({
+  baseUrl,
+  token,
+  threadId,
+  frameId,
+  fetchImpl = globalThis.fetch,
+}) {
+  const cleanUrl = assertWidgetStateClientConfig({ baseUrl, token, fetchImpl });
+  const validThread = validateWidgetStateId(threadId, "threadId");
+  if (!validThread.ok) throw new Error(validThread.error);
+  const validFrame = validateWidgetStateId(frameId, "frameId");
+  if (!validFrame.ok) throw new Error(validFrame.error);
+
+  const params = new URLSearchParams({
+    thread_id: validThread.value,
+    frame_id: validFrame.value,
+  });
+  const response = await fetchImpl(`${cleanUrl}/api/v1/widget-states?${params.toString()}`, {
+    method: "DELETE",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "Momento-Schema-Version": "3",
+    },
   });
   return readJsonResponse(response);
 }
@@ -1584,6 +1779,41 @@ export function createMomentoStore({
     refreshSnapshot,
     refreshProjectIcons,
     mutate,
+    getWidgetState: ({ threadId, frameId }) =>
+      getWidgetState({
+        baseUrl: state.baseUrl,
+        token,
+        threadId,
+        frameId,
+        fetchImpl,
+      }),
+    listWidgetStates: ({ threadId }) =>
+      listWidgetStates({
+        baseUrl: state.baseUrl,
+        token,
+        threadId,
+        fetchImpl,
+      }),
+    setWidgetState: ({ threadId, frameId, project, state: widgetState, expectedRevision, keepalive }) =>
+      setWidgetState({
+        baseUrl: state.baseUrl,
+        token,
+        threadId,
+        frameId,
+        project: project !== undefined ? project : state.project,
+        state: widgetState,
+        expectedRevision,
+        keepalive,
+        fetchImpl,
+      }),
+    deleteWidgetState: ({ threadId, frameId }) =>
+      deleteWidgetState({
+        baseUrl: state.baseUrl,
+        token,
+        threadId,
+        frameId,
+        fetchImpl,
+      }),
   };
 }
 
