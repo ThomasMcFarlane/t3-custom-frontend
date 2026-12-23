@@ -546,6 +546,8 @@ export function executeOpenThreadRequest(
             environmentId: parsedResolved.environmentId,
             threadId: parsedResolved.threadId,
           };
+        } else {
+          parsed = { ok: false, error: "target thread could not be resolved" };
         }
       }
     }
@@ -928,6 +930,46 @@ export function triggerComposerSubmit(composer, pane, windowImpl = globalThis.wi
   return dispatchEnterSubmit(composer, windowImpl);
 }
 
+function getPaneChatKey(pane) {
+  if (!pane || typeof pane !== "object") return null;
+  const raw = pane.dataset?.t3SplitChat ?? pane.getAttribute?.("data-t3-split-chat") ?? null;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+function isComposerAttached(composer, pane, documentImpl = null, pinnedChatKey = null) {
+  if (!composer) return false;
+  if (composer.isConnected === false) return false;
+  if (pane && pane.isConnected === false) return false;
+  if (documentImpl && typeof documentImpl.contains === "function") {
+    try {
+      if (!documentImpl.contains(composer)) return false;
+      if (pane && !documentImpl.contains(pane)) return false;
+    } catch {
+      // Ignore mock DOMs whose contains() rejects synthetic nodes.
+    }
+  }
+  if (pinnedChatKey) {
+    const paneKey = getPaneChatKey(pane);
+    if (paneKey !== pinnedChatKey) return false;
+  }
+  return true;
+}
+
+function waitForComposerClear(composer, timeoutMs = 250, shouldStop = () => false) {
+  if (!readComposerText(composer).trim()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const check = () => {
+      if (shouldStop() || !readComposerText(composer).trim() || Date.now() - start >= timeoutMs) {
+        resolve();
+        return;
+      }
+      setTimeout(check, 16);
+    };
+    setTimeout(check, 16);
+  });
+}
+
 function scheduleDraftRestore(
   composer,
   savedDraft,
@@ -960,6 +1002,8 @@ function waitForEnabledSubmitAndClick(
     restoreDraftOnSuccess = false,
     timeoutMs = 300,
     onFailure = null,
+    isAttached = () => true,
+    canRestoreOnFailure = () => true,
     hasPendingQueue = () => false,
   } = {},
 ) {
@@ -968,18 +1012,24 @@ function waitForEnabledSubmitAndClick(
     const start = Date.now();
     const finishSuccess = () => {
       if (restoreDraftOnSuccess && originalText.trim() && !hasPendingQueue()) {
-        scheduleDraftRestore(composer, originalText, windowImpl, 600, hasPendingQueue);
+        scheduleDraftRestore(composer, originalText, windowImpl, 600, () => !isAttached() || hasPendingQueue());
       }
       resolve({ ok: true, action: "send" });
     };
-    const finishFailure = (error) => {
+    const finishFailure = (error, { restore = true } = {}) => {
       onFailure?.();
-      applyComposerTextInternal(composer, originalText, "replace", windowImpl);
+      if (restore && isAttached() && canRestoreOnFailure()) {
+        applyComposerTextInternal(composer, originalText, "replace", windowImpl);
+      }
       resolve({ ok: false, error });
     };
     // Yield past the current turn so ProseMirror/TipTap MutationObserver and
     // React state updates commit the inserted text before we click submit.
     const tick = () => {
+      if (!isAttached()) {
+        finishFailure("composer_not_found", { restore: false });
+        return;
+      }
       const elapsed = Date.now() - start;
       const currentNorm = normaliseComparableText(readComposerText(composer));
       const textReady = !expectedNorm || currentNorm === expectedNorm;
@@ -992,11 +1042,6 @@ function waitForEnabledSubmitAndClick(
       if (elapsed >= timeoutMs) {
         if (!textReady) {
           finishFailure("composer_update_failed");
-          return;
-        }
-        if (enabled && typeof enabled.click === "function") {
-          enabled.click();
-          finishSuccess();
           return;
         }
         if (findDisabledSubmitButton(composer, pane)) {
@@ -1055,14 +1100,25 @@ export function createComposerBridge({
     const located = locateComposer(source, targetChatKey);
     if (!located) return { ok: false, error: "composer_not_found" };
 
+    const existingQueue = composerQueues.get(located.composer);
+    if (existingQueue) {
+      existingQueue.draftOverwritten = true;
+    }
     bumpComposerGeneration(located.composer);
     applyComposerText(located.composer, valid.value.text, valid.value.mode, windowImpl);
     return { ok: true, action: "draft" };
   }
 
-  function executeSendNow(located, valid, queueState) {
+  function executeSendNow(located, valid, queueState, pinnedChatKey) {
+    if (!isComposerAttached(located.composer, located.pane, documentImpl, pinnedChatKey)) {
+      forgetSendId(valid.value.requestId);
+      return { ok: false, error: "composer_not_found" };
+    }
     const gen = bumpComposerGeneration(located.composer);
-    const originalText = readComposerText(located.composer);
+    const originalText = queueState ? queueState.originalDraft : readComposerText(located.composer);
+    if (queueState && valid.value.mode === "replace" && originalText.trim()) {
+      queueState.shouldRestoreDraft = true;
+    }
     const { nextValue, usedExecCommand, isTextControl } = applyComposerTextInternal(
       located.composer,
       valid.value.text,
@@ -1070,8 +1126,13 @@ export function createComposerBridge({
       windowImpl,
     );
 
+    const isAttached = () =>
+      isComposerAttached(located.composer, located.pane, documentImpl, pinnedChatKey);
+    const canRestoreOnFailure = () =>
+      composerGenerations.get(located.composer) === gen && !queueState?.draftOverwritten;
     const hasPendingQueue = () =>
       Boolean(queueState && queueState.pendingCount > 1) ||
+      Boolean(queueState?.draftOverwritten) ||
       composerGenerations.get(located.composer) !== gen;
     const shouldYieldAsync =
       usedExecCommand ||
@@ -1084,8 +1145,10 @@ export function createComposerBridge({
       return waitForEnabledSubmitAndClick(located.composer, located.pane, windowImpl, {
         expectedText: nextValue,
         originalText,
-        restoreDraftOnSuccess: valid.value.mode === "replace",
+        restoreDraftOnSuccess: Boolean(queueState ? queueState.shouldRestoreDraft : valid.value.mode === "replace"),
         onFailure: () => forgetSendId(valid.value.requestId),
+        isAttached,
+        canRestoreOnFailure,
         hasPendingQueue,
       });
     }
@@ -1099,8 +1162,10 @@ export function createComposerBridge({
       return waitForEnabledSubmitAndClick(located.composer, located.pane, windowImpl, {
         expectedText: nextValue,
         originalText,
-        restoreDraftOnSuccess: valid.value.mode === "replace",
+        restoreDraftOnSuccess: Boolean(queueState ? queueState.shouldRestoreDraft : valid.value.mode === "replace"),
         onFailure: () => forgetSendId(valid.value.requestId),
+        isAttached,
+        canRestoreOnFailure,
         hasPendingQueue,
       });
     }
@@ -1119,6 +1184,11 @@ export function createComposerBridge({
     const located = locateComposer(source, targetChatKey);
     if (!located) return { ok: false, error: "composer_not_found" };
 
+    const pinnedChatKey = targetChatKey || getPaneChatKey(located.pane) || null;
+    if (!isComposerAttached(located.composer, located.pane, documentImpl, pinnedChatKey)) {
+      return { ok: false, error: "composer_not_found" };
+    }
+
     if (valid.value.requestId) {
       rememberSendId(valid.value.requestId);
     }
@@ -1128,9 +1198,26 @@ export function createComposerBridge({
       existingQueue.pendingCount += 1;
       const chained = existingQueue.tail
         .catch(() => {})
-        .then(() => {
-          const freshLocated = locateComposer(source, targetChatKey) ?? located;
-          return executeSendNow(freshLocated, valid, existingQueue);
+        .then(async () => {
+          const freshLocated = pinnedChatKey
+            ? findComposerForChatKey(pinnedChatKey, documentImpl)
+            : located;
+          if (!freshLocated || !isComposerAttached(freshLocated.composer, freshLocated.pane, documentImpl, pinnedChatKey)) {
+            forgetSendId(valid.value.requestId);
+            return { ok: false, error: "composer_not_found" };
+          }
+          if (!existingQueue.draftOverwritten) {
+            await waitForComposerClear(
+              freshLocated.composer,
+              250,
+              () => !isComposerAttached(freshLocated.composer, freshLocated.pane, documentImpl, pinnedChatKey) || existingQueue.draftOverwritten,
+            );
+          }
+          if (!isComposerAttached(freshLocated.composer, freshLocated.pane, documentImpl, pinnedChatKey)) {
+            forgetSendId(valid.value.requestId);
+            return { ok: false, error: "composer_not_found" };
+          }
+          return executeSendNow(freshLocated, valid, existingQueue, pinnedChatKey);
         })
         .finally(() => {
           existingQueue.pendingCount -= 1;
@@ -1142,8 +1229,14 @@ export function createComposerBridge({
       return chained;
     }
 
-    const queueState = { pendingCount: 1, tail: null };
-    const outcome = executeSendNow(located, valid, queueState);
+    const queueState = {
+      pendingCount: 1,
+      tail: null,
+      originalDraft: readComposerText(located.composer),
+      shouldRestoreDraft: false,
+      draftOverwritten: false,
+    };
+    const outcome = executeSendNow(located, valid, queueState, pinnedChatKey);
     if (outcome && typeof outcome.then === "function") {
       composerQueues.set(located.composer, queueState);
       const tracked = outcome.finally(() => {
@@ -1308,8 +1401,8 @@ export function deliverComposerMessage({
   // If the target matches the owning pane or is already mounted and visible, deliver directly.
   if (owningChatKey && owningChatKey === targetChatKey) {
     return isSend
-      ? bridge.send({ source, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId })
-      : bridge.draft({ source, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId });
+      ? bridge.send({ source, targetChatKey, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId })
+      : bridge.draft({ source, targetChatKey, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId });
   }
 
   const alreadyMounted = findComposerForChatKey(targetChatKey, documentImpl);

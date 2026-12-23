@@ -1805,7 +1805,7 @@ test("mo-ohew5g R2: rejected insert never submits draft, concurrent sends serial
   assert.equal(editor.innerText, "one\ntwo");
 });
 
-test("mo-ohew5g open_thread: preserves literal %3A in delegated thread IDs, routes linked environments, and resolves bare threadId", () => {
+test("mo-ohew5g open_thread: preserves literal %3A in delegated thread IDs, routes linked environments, and resolves bare threadId", async () => {
   // 1. Delegated task href with literal %3A alongside colons preserves %3A (does not corrupt to ':')
   const delegatedId =
     "thread:delegated-task:command%3Amcp%3A83afd45e-1205-42f5-8fd2-077201260d1d%3Adelegate-task%3A4bb2a28b-cd8f-4516-9af8-43339afab266";
@@ -1875,4 +1875,197 @@ test("mo-ohew5g open_thread: preserves literal %3A in delegated thread IDs, rout
     },
     { environmentId: "fe76327a-a8c9-487f-8254-b8c7f3a14f0a", threadId: bareDelegatedId },
   ]);
+
+  // 5. Unresolved bare threadId returns a clear resolution error.
+  const { executeOpenThreadRequest } = await import("../src/t3-composer-bridge.mjs");
+  const unresolvedRes = executeOpenThreadRequest(
+    { requestId: "open-missing", threadId: "thread:does-not-exist" },
+    () => ({ ok: true }),
+    { resolveThreadId: () => null },
+  );
+  assert.equal(unresolvedRes.ok, false);
+  assert.equal(unresolvedRes.error, "target thread could not be resolved");
+});
+
+test("mo-ohew5g R4: queued sends never leak to another thread, preserve draft across concurrent sends, and do not clobber mid-send drafts", async () => {
+  const { createComposerBridge, deliverComposerMessage } = await import("../src/t3-composer-bridge.mjs");
+
+  const makePane = (chatKey, { clearDelayMs = 15 } = {}) => {
+    const submitted = [];
+    let reactState = "";
+    let mounted = true;
+    const button = {
+      disabled: false,
+      click() {
+        submitted.push(reactState);
+        setTimeout(() => {
+          editor.innerText = "";
+          editor.textContent = "";
+          reactState = "";
+        }, clearDelayMs);
+      },
+    };
+    const editor = {
+      tagName: "DIV",
+      isContentEditable: true,
+      get isConnected() { return mounted; },
+      innerText: "",
+      textContent: "",
+      focus() {},
+      dispatchEvent() { return true; },
+      closest(sel) { return sel.includes("split-chat") ? pane : null; },
+      ownerDocument: null,
+    };
+    const pane = {
+      dataset: { t3SplitChat: chatKey },
+      get isConnected() { return mounted; },
+      getAttribute(attr) { return attr === "data-t3-split-chat" ? chatKey : null; },
+      querySelector(sel) {
+        if (sel.includes("contenteditable")) return editor;
+        if (sel.includes("button") && sel.includes("not([disabled])")) return button.disabled ? null : button;
+        if (sel.includes("button") && sel.includes("[disabled]")) return button.disabled ? button : null;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes("contenteditable")) return [editor];
+        if (sel.includes("button") && sel.includes("not([disabled])")) return button.disabled ? [] : [button];
+        if (sel.includes("button") && sel.includes("[disabled]")) return button.disabled ? [button] : [];
+        return [];
+      },
+    };
+    return {
+      chatKey,
+      pane,
+      editor,
+      button,
+      submitted,
+      setMounted(v) { mounted = v; },
+      setReactState(v) { reactState = v; },
+      getReactState() { return reactState; },
+    };
+  };
+
+  let activePane = null;
+  const panes = [];
+  const doc = {
+    activeElement: null,
+    getSelection() {
+      return { removeAllRanges() {}, addRange() {} };
+    },
+    createRange() {
+      return { selectNodeContents() {} };
+    },
+    contains(node) {
+      return Boolean(node && node.isConnected !== false);
+    },
+    execCommand(cmd, _ui, val) {
+      const target = panes.find((p) => p.editor === doc.activeElement) ?? panes[0];
+      if (!target) return false;
+      if (cmd === "selectAll") return true;
+      if (cmd === "delete") {
+        target.editor.innerText = "";
+        target.editor.textContent = "";
+        target.setReactState("");
+        return true;
+      }
+      if (cmd === "insertText") {
+        const text = String(val ?? "");
+        target.editor.innerText = text;
+        target.editor.textContent = text;
+        target.setReactState(text);
+        return true;
+      }
+      return false;
+    },
+    querySelectorAll(sel) {
+      if (sel === "[data-t3-split-chat]") return panes.filter((p) => p.pane.isConnected).map((p) => p.pane);
+      if (sel === "iframe") return [];
+      return [];
+    },
+    querySelector(sel) {
+      if (sel === "[data-t3-split-chat][data-split-active]") {
+        return activePane && activePane.pane.isConnected ? activePane.pane : null;
+      }
+      return null;
+    },
+  };
+  const win = {
+    document: doc,
+    getSelection: () => doc.getSelection(),
+  };
+  doc.defaultView = win;
+
+  // 1. Thread switch during queued send fails closed with composer_not_found instead of sending to thread B.
+  const paneA = makePane("e:threadA", { clearDelayMs: 10 });
+  const paneB = makePane("e:threadB", { clearDelayMs: 10 });
+  paneA.editor.ownerDocument = doc;
+  paneB.editor.ownerDocument = doc;
+  paneA.editor.focus = () => { doc.activeElement = paneA.editor; };
+  paneB.editor.focus = () => { doc.activeElement = paneB.editor; };
+  panes.push(paneA, paneB);
+  activePane = paneA;
+
+  const bridge = createComposerBridge({ documentImpl: doc, windowImpl: win });
+  const p1 = deliverComposerMessage({
+    action: "send",
+    owningChatKey: "e:threadA",
+    data: { environmentId: "e", threadId: "threadA", text: "answer 1", requestId: "r4-q1" },
+    composerBridge: bridge,
+    documentImpl: doc,
+    windowImpl: win,
+  });
+  const p2 = deliverComposerMessage({
+    action: "send",
+    owningChatKey: "e:threadA",
+    data: { environmentId: "e", threadId: "threadA", text: "answer 2", requestId: "r4-q2" },
+    composerBridge: bridge,
+    documentImpl: doc,
+    windowImpl: win,
+  });
+  setTimeout(() => {
+    paneA.setMounted(false);
+    activePane = paneB;
+  }, 5);
+
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.ok, false);
+  assert.equal(r1.error, "composer_not_found");
+  assert.equal(r2.ok, false);
+  assert.equal(r2.error, "composer_not_found");
+  assert.deepEqual(paneB.submitted, []);
+  // Failed requestIds are forgotten so retry succeeds once paneA remounts.
+  paneA.setMounted(true);
+  activePane = paneA;
+  const retryA = await bridge.send({ targetChatKey: "e:threadA", text: "answer 1", requestId: "r4-q1" });
+  assert.deepEqual(retryA, { ok: true, action: "send" });
+  assert.deepEqual(paneA.submitted, ["answer 1"]);
+  await new Promise((r) => setTimeout(r, 30));
+
+  // 2. Concurrent sends preserve USER DRAFT once queue drains (even with slow clear).
+  const paneC = makePane("e:threadC", { clearDelayMs: 60 });
+  paneC.editor.ownerDocument = doc;
+  paneC.editor.focus = () => { doc.activeElement = paneC.editor; };
+  paneC.editor.innerText = "USER DRAFT";
+  paneC.editor.textContent = "USER DRAFT";
+  paneC.setReactState("USER DRAFT");
+  panes.push(paneC);
+
+  const [c1, c2] = await Promise.all([
+    bridge.send({ targetChatKey: "e:threadC", text: "A", requestId: "r4-c1" }),
+    bridge.send({ targetChatKey: "e:threadC", text: "B", requestId: "r4-c2" }),
+  ]);
+  assert.deepEqual([c1, c2], [{ ok: true, action: "send" }, { ok: true, action: "send" }]);
+  assert.deepEqual(paneC.submitted, ["A", "B"]);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(paneC.editor.innerText, "USER DRAFT");
+
+  // 3. draft() during an in-flight failing send is NOT overwritten by finishFailure.
+  paneC.button.disabled = true;
+  const failingSend = bridge.send({ targetChatKey: "e:threadC", text: "WILL FAIL", requestId: "r4-f1" });
+  await new Promise((r) => setTimeout(r, 10));
+  const midDraft = bridge.draft({ targetChatKey: "e:threadC", text: "NEW DRAFT" });
+  assert.deepEqual(midDraft, { ok: true, action: "draft" });
+  const failRes = await failingSend;
+  assert.equal(failRes.ok, false);
+  assert.equal(paneC.editor.innerText, "NEW DRAFT");
 });
