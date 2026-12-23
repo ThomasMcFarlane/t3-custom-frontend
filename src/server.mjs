@@ -16,13 +16,19 @@ import {
 } from "./t3-composer-bridge.mjs";
 
 const {
-  ASSET_DIR, DRAIN_GRACE_MS, FRONTEND_HOST, FRONTEND_PORT, METRICS_PORT, SIGNING_KEY_FILE,
-  T3_INFINITY_CONFIG_FILE, T3_INFINITY_DEFAULT_WIDGETS, T3_INFINITY_RIGHT_PANELS,
+  ASSET_DIR, DRAIN_FORCE_CLOSE_MS, DRAIN_GRACE_MS, FRONTEND_HOST, FRONTEND_PORT, METRICS_PORT,
+  SIGNING_KEY_FILE, T3_INFINITY_CONFIG_FILE, T3_INFINITY_DEFAULT_WIDGETS, T3_INFINITY_RIGHT_PANELS,
 } = process.env;
-const parsedDrainGraceMs = Number(DRAIN_GRACE_MS);
+const rawDrainGrace = typeof DRAIN_GRACE_MS === "string" ? DRAIN_GRACE_MS.trim() : "";
+const parsedDrainGraceMs = rawDrainGrace === "" ? Number.NaN : Number(rawDrainGrace);
 const drainGraceMs = Number.isFinite(parsedDrainGraceMs) && parsedDrainGraceMs >= 0
-  ? Math.min(Math.round(parsedDrainGraceMs), 60_000)
+  ? Math.min(Math.round(parsedDrainGraceMs), 25_000)
   : 15_000;
+const rawForceClose = typeof DRAIN_FORCE_CLOSE_MS === "string" ? DRAIN_FORCE_CLOSE_MS.trim() : "";
+const parsedForceCloseMs = rawForceClose === "" ? Number.NaN : Number(rawForceClose);
+const forceCloseMs = Number.isFinite(parsedForceCloseMs) && parsedForceCloseMs >= 0
+  ? Math.min(Math.round(parsedForceCloseMs), 5_000)
+  : 3_000;
 const configFilePath = T3_INFINITY_CONFIG_FILE || "/etc/t3-infinity/config.json";
 const assetDir = ASSET_DIR ?? "/assets";
 const manifest = readFileSync(join(assetDir, "assets.json"));
@@ -66,10 +72,14 @@ function count(status) {
   requests.set(status, (requests.get(status) ?? 0) + 1);
 }
 
+function writeError(response, status, counted = true) {
+  if (counted) count(status);
+  response.writeHead(status, draining ? { Connection: "close" } : undefined).end();
+}
+
 function openWatch(response, challenge) {
-  if (watches.size >= watchLimit) {
-    count(503);
-    response.writeHead(503).end();
+  if (draining || watches.size >= watchLimit) {
+    writeError(response, 503);
     return;
   }
   response.writeHead(200, {
@@ -181,21 +191,19 @@ const frontend = createServer({ headersTimeout: 5_000, requestTimeout: 10_000 },
   if (request.method !== "GET" || request.headers.host !== FRONTEND_HOST ||
       typeof challenge !== "string" || !/^[a-f0-9]{32}$/.test(challenge) ||
       !target?.startsWith("/") || target.startsWith("//")) {
-    count(404);
-    response.writeHead(404).end();
+    writeError(response, 404);
     return;
   }
   let path;
   try {
     path = decodeURIComponent(target.split("?", 1)[0]);
   } catch {
-    response.writeHead(400).end();
+    writeError(response, 400, false);
     return;
   }
   if (path.includes("\\") || path.includes("\0") || /(?:^|\/)\.{1,2}(?:\/|$)/.test(path) ||
       isBackendPath(path)) {
-    count(404);
-    response.writeHead(404).end();
+    writeError(response, 404);
     return;
   }
   if (target === watchPath) {
@@ -251,12 +259,22 @@ frontend.listen(Number(FRONTEND_PORT ?? 5173), "0.0.0.0", () => {
 function beginGracefulShutdown() {
   if (draining) return;
   draining = true;
+  // End active SSE watches immediately so T3 Desktop reconnects to the surge pod
+  // and picks up its new instance hash before keep-alive closes on asset fetches.
+  for (const response of watches) response.end();
+  watches.clear();
   const finishShutdown = () => {
     frontend.close();
     metrics.close();
     for (const response of watches) response.end();
+    watches.clear();
     frontend.closeIdleConnections?.();
     metrics.closeIdleConnections?.();
+    const forceClose = setTimeout(() => {
+      frontend.closeAllConnections?.();
+      metrics.closeAllConnections?.();
+    }, forceCloseMs);
+    forceClose.unref();
   };
   if (drainGraceMs <= 0) {
     finishShutdown();
@@ -266,5 +284,5 @@ function beginGracefulShutdown() {
   timer.unref();
 }
 
-process.once("SIGTERM", beginGracefulShutdown);
-process.once("SIGINT", beginGracefulShutdown);
+process.on("SIGTERM", beginGracefulShutdown);
+process.on("SIGINT", beginGracefulShutdown);
