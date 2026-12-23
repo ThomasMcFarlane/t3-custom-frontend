@@ -229,53 +229,47 @@ export async function handleRightPanelMessage(event, {
   return false;
 }
 
-function readStoredBool(key, fallback = false) {
-  try {
-    const raw = globalThis.localStorage?.getItem(key);
-    if (raw === "true") return true;
-    if (raw === "false") return false;
-  } catch {
-    // Ignore storage errors.
-  }
-  return fallback;
+let cachedRemotePanels = null;
+let pendingRemotePanelsPromise = null;
+
+export function resetRightPanelsCacheForTests() {
+  cachedRemotePanels = null;
+  pendingRemotePanelsPromise = null;
 }
 
-function writeStoredValue(key, value) {
-  try {
-    globalThis.localStorage?.setItem(key, value);
-  } catch {
-    // Ignore storage errors.
+function fetchConfiguredRemotePanels() {
+  if (Array.isArray(cachedRemotePanels)) {
+    return Promise.resolve(cachedRemotePanels);
   }
+  if (typeof globalThis.fetch !== "function") {
+    return Promise.resolve([]);
+  }
+  if (!pendingRemotePanelsPromise) {
+    pendingRemotePanelsPromise = globalThis.fetch(RUNTIME_CONFIG_PATH, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        const remote = payload ? extractRightPanelsFromPayload(payload) : [];
+        cachedRemotePanels = remote;
+        return remote;
+      })
+      .catch(() => {
+        pendingRemotePanelsPromise = null;
+        return [];
+      });
+  }
+  return pendingRemotePanelsPromise;
 }
 
-export function RightPanelHost({
+export function useConfiguredRightPanels({
   React,
-  jsx,
-  chatKey = null,
-  environmentId = null,
-  threadId = null,
-  workspacePath = null,
-  projectKey = null,
-  projectName = null,
   threadTitle = null,
-  theme = "dark",
-  panels: explicitPanels = null,
+  explicitPanels = null,
 } = {}) {
   const [fetchedPanels, setFetchedPanels] = React.useState(() =>
     Array.isArray(explicitPanels)
       ? mergeRightPanelLists(explicitPanels)
-      : loadRightPanelsFromGlobals(),
+      : mergeRightPanelLists(cachedRemotePanels ?? [], loadRightPanelsFromGlobals()),
   );
-  const [open, setOpen] = React.useState(() => readStoredBool(RIGHT_PANEL_OPEN_STORAGE_KEY, false));
-  const [activeId, setActiveId] = React.useState(() => {
-    try {
-      return globalThis.localStorage?.getItem(RIGHT_PANEL_ACTIVE_STORAGE_KEY) ?? null;
-    } catch {
-      return null;
-    }
-  });
-  const iframeRef = React.useRef(null);
-  const mountUrlRef = React.useRef(new Map());
 
   React.useEffect(() => {
     if (Array.isArray(explicitPanels)) {
@@ -284,43 +278,99 @@ export function RightPanelHost({
     }
     let cancelled = false;
     const basePanels = loadRightPanelsFromGlobals();
-    if (typeof globalThis.fetch !== "function") return;
-    globalThis.fetch(RUNTIME_CONFIG_PATH, { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((payload) => {
-        if (cancelled || !payload) return;
-        const remote = extractRightPanelsFromPayload(payload);
-        if (remote.length > 0) {
-          setFetchedPanels(mergeRightPanelLists(remote, basePanels));
-        }
-      })
-      .catch(() => {
-        // Runtime config fetch is best-effort.
-      });
+    if (Array.isArray(cachedRemotePanels) && cachedRemotePanels.length > 0) {
+      setFetchedPanels(mergeRightPanelLists(cachedRemotePanels, basePanels));
+      return;
+    }
+    fetchConfiguredRemotePanels().then((remote) => {
+      if (cancelled || !Array.isArray(remote) || remote.length === 0) return;
+      setFetchedPanels(mergeRightPanelLists(remote, loadRightPanelsFromGlobals()));
+    });
     return () => {
       cancelled = true;
     };
   }, [explicitPanels]);
 
   const scope = deriveWidgetScope({ threadTitle });
-  const effectiveProjectKey = deriveProjectKey(projectKey, workspacePath) ?? projectName ?? null;
-  const visiblePanels = filterRightPanelsByScope(fetchedPanels, scope);
+  const visiblePanels = React.useMemo(
+    () => filterRightPanelsByScope(fetchedPanels, scope),
+    [fetchedPanels, scope],
+  );
 
-  const activePanel = visiblePanels.find((p) => p.id === activeId) ?? visiblePanels[0] ?? null;
+  return React.useMemo(
+    () => ({
+      scope,
+      allPanels: fetchedPanels,
+      visiblePanels,
+    }),
+    [scope, fetchedPanels, visiblePanels],
+  );
+}
+
+export function createRightPanelSurfaceIcon(jsxs, jsx) {
+  return function RightPanelSurfaceIcon(props = {}) {
+    const className = props?.className ?? "size-4 shrink-0";
+    return jsxs("svg", {
+      xmlns: "http://www.w3.org/2000/svg",
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: 2,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      "aria-hidden": true,
+      className,
+      children: [
+        jsx("rect", { width: "18", height: "18", x: "3", y: "3", rx: "2" }),
+        jsx("path", { d: "M15 3v18" }),
+        jsx("path", { d: "M8 9h3" }),
+        jsx("path", { d: "M8 14h3" }),
+      ],
+    });
+  };
+}
+
+export function RightPanelSurfaceFrame({
+  React,
+  jsx,
+  surface = null,
+  visible = true,
+  chatKey = null,
+  environmentId = null,
+  threadId = null,
+  workspacePath = null,
+  projectKey = null,
+  projectName = null,
+  threadTitle = null,
+  theme = "dark",
+  panels = null,
+} = {}) {
+  const panelId = surface?.panelId ?? null;
+  const panelList = Array.isArray(panels) && panels.length > 0
+    ? panels
+    : mergeRightPanelLists(cachedRemotePanels ?? [], loadRightPanelsFromGlobals());
+  const activePanel = panelList.find((p) => p.id === panelId) ?? null;
+
+  const iframeRef = React.useRef(null);
+  const mountUrlRef = React.useRef(new Map());
+  const activeOriginRef = React.useRef(null);
+
+  const scope = deriveWidgetScope({ threadTitle });
+  const effectiveProjectKey = deriveProjectKey(projectKey, workspacePath) ?? projectName ?? null;
+  const effectiveTheme = theme === "light" ? "light" : "dark";
 
   const currentContext = React.useMemo(() => {
     const cssVars = readHostThemeCssVars();
     return buildRightPanelContextMessage({
-      widgetId: activePanel?.id ?? null,
+      widgetId: activePanel?.id ?? panelId ?? null,
       scope,
       projectKey: effectiveProjectKey,
       threadId: threadId ?? null,
-      theme: theme === "light" ? "light" : "dark",
+      theme: effectiveTheme,
       cssVars,
     });
-  }, [activePanel?.id, scope, effectiveProjectKey, threadId, theme]);
+  }, [activePanel?.id, panelId, scope, effectiveProjectKey, threadId, effectiveTheme]);
 
-  const activeOriginRef = React.useRef(null);
   const resolvedPanel = React.useMemo(() => {
     if (!activePanel) return null;
     const parsed = resolveRightPanelUrl(activePanel, {
@@ -330,7 +380,7 @@ export function RightPanelHost({
       threadId,
       environmentId,
       chatKey,
-      theme,
+      theme: effectiveTheme,
     });
     if (!parsed) return null;
     if (!mountUrlRef.current.has(activePanel.id)) {
@@ -340,23 +390,19 @@ export function RightPanelHost({
       url: mountUrlRef.current.get(activePanel.id),
       origin: parsed.origin,
     };
-  }, [activePanel?.id]);
+  }, [activePanel?.id, activePanel?.url]);
 
   activeOriginRef.current = resolvedPanel?.origin ?? null;
 
   React.useEffect(() => {
-    if (!open || !activePanel || !resolvedPanel) return;
+    if (!visible || !activePanel || !resolvedPanel) return;
     const frame = iframeRef.current;
     if (!frame?.contentWindow) return;
-    try {
-      frame.contentWindow.postMessage(currentContext, resolvedPanel.origin);
-    } catch {
-      // Ignore post errors if frame is not ready yet.
-    }
-  }, [open, activePanel?.id, resolvedPanel?.origin, currentContext]);
+    postToPanel(frame.contentWindow, resolvedPanel.origin, currentContext);
+  }, [visible, activePanel?.id, resolvedPanel?.origin, currentContext]);
 
   React.useEffect(() => {
-    if (!open || !activePanel || !resolvedPanel) return;
+    if (!activePanel || !resolvedPanel) return;
     const onMessage = (event) => {
       void handleRightPanelMessage(event, {
         iframe: iframeRef.current,
@@ -371,86 +417,33 @@ export function RightPanelHost({
     return () => {
       globalThis.window?.removeEventListener("message", onMessage);
     };
-  }, [open, activePanel?.id, resolvedPanel?.origin, chatKey, currentContext]);
+  }, [activePanel?.id, resolvedPanel?.origin, chatKey, currentContext]);
 
-  if (visiblePanels.length === 0) return null;
-
-  const toggleOpen = () => {
-    setOpen((prev) => {
-      const next = !prev;
-      writeStoredValue(RIGHT_PANEL_OPEN_STORAGE_KEY, String(next));
-      return next;
-    });
-  };
-
-  const selectPanel = (id) => {
-    setActiveId(id);
-    writeStoredValue(RIGHT_PANEL_ACTIVE_STORAGE_KEY, id);
-  };
-
-  if (!open) {
-    return jsx("button", {
-      type: "button",
-      className: "t3-right-panel-toggle",
-      "data-t3-right-panel-toggle": "true",
-      "aria-label": `Open ${activePanel?.title ?? "panel"}`,
-      title: `Open ${activePanel?.title ?? "panel"}`,
-      onClick: toggleOpen,
-      children: activePanel?.title ?? "Panel",
+  if (!activePanel || !resolvedPanel) {
+    return jsx("div", {
+      className: "t3-right-panel-surface t3-right-panel-empty",
+      "data-t3-right-panel-surface": panelId ?? "",
+      children: surface?.title ? `Loading ${surface.title}…` : "Panel unavailable",
     });
   }
 
-  return jsx("aside", {
-    className: "t3-right-panel-host",
-    "data-t3-right-panel-host": "true",
-    "data-panel-id": activePanel?.id ?? "",
-    children: [
-      jsx("div", {
-        className: "t3-right-panel-header",
-        children: [
-          jsx("div", {
-            className: "t3-right-panel-tabs",
-            role: "tablist",
-            children: visiblePanels.map((panel) =>
-              jsx("button", {
-                key: panel.id,
-                type: "button",
-                role: "tab",
-                "aria-selected": panel.id === activePanel?.id,
-                className: "t3-right-panel-tab",
-                "data-active": panel.id === activePanel?.id ? "true" : "false",
-                onClick: () => selectPanel(panel.id),
-                children: panel.title,
-              }),
-            ),
-          }),
-          jsx("button", {
-            type: "button",
-            className: "t3-right-panel-close",
-            "aria-label": "Close right panel",
-            title: "Close panel",
-            onClick: toggleOpen,
-            children: "×",
-          }),
-        ],
-      }),
-      resolvedPanel
-        ? jsx("iframe", {
-            key: activePanel.id,
-            ref: iframeRef,
-            className: "t3-right-panel-frame",
-            src: resolvedPanel.url,
-            title: activePanel.title,
-            "data-t3-composer-embed-origin": resolvedPanel.origin,
-            sandbox: "allow-scripts allow-same-origin allow-forms allow-popups",
-            onLoad: () => {
-              const frame = iframeRef.current;
-              if (frame?.contentWindow && activeOriginRef.current) {
-                postToPanel(frame.contentWindow, activeOriginRef.current, currentContext);
-              }
-            },
-          })
-        : null,
-    ],
+  return jsx("div", {
+    className: "t3-right-panel-surface",
+    "data-t3-right-panel-surface": activePanel.id,
+    children: jsx("iframe", {
+      key: activePanel.id,
+      ref: iframeRef,
+      className: "t3-right-panel-frame",
+      src: resolvedPanel.url,
+      title: activePanel.title,
+      "data-t3-composer-embed-origin": resolvedPanel.origin,
+      sandbox: "allow-scripts allow-same-origin allow-forms allow-popups",
+      onLoad: () => {
+        const frame = iframeRef.current;
+        if (frame?.contentWindow && activeOriginRef.current) {
+          postToPanel(frame.contentWindow, activeOriginRef.current, currentContext);
+        }
+      },
+    }),
   });
 }

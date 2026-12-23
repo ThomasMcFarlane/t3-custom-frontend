@@ -95,21 +95,33 @@ class PatcherTests(unittest.TestCase):
             assets.mkdir()
             (assets / "main-1.js").write_text("main")
             (assets / "_chat-1.js").write_text("routes")
+            (assets / "PierreEntryIcon-1.js").write_text("store")
+            (assets / "RightPanelTabs-1.js").write_text("tabs")
             (assets / "ChatView-1.js").write_text("chat")
             (dist / "index.html").write_text("<html>\n  <head>\n  </head>\n</html>\n")
 
             original_patches = (
                 chat_splits.patch_main,
                 chat_splits.patch_routes,
+                chat_splits.patch_right_panel_store,
+                chat_splits.patch_right_panel_tabs,
                 chat_splits.patch_chat,
             )
             try:
                 chat_splits.patch_main = lambda code: code
                 chat_splits.patch_routes = lambda code: code
+                chat_splits.patch_right_panel_store = lambda code: code
+                chat_splits.patch_right_panel_tabs = lambda code: code
                 chat_splits.patch_chat = lambda code: code
                 chat_splits.apply_splits(dist, lambda path, text: path.write_text(text))
             finally:
-                chat_splits.patch_main, chat_splits.patch_routes, chat_splits.patch_chat = original_patches
+                (
+                    chat_splits.patch_main,
+                    chat_splits.patch_routes,
+                    chat_splits.patch_right_panel_store,
+                    chat_splits.patch_right_panel_tabs,
+                    chat_splits.patch_chat,
+                ) = original_patches
 
             for name in (
                 "chat-splits.mjs",
