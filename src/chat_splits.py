@@ -33,11 +33,18 @@ def patch_main(code: str) -> str:
         'x=await a(()=>o.contextMenu.show(_F({canOperate:',
         'x=await a(()=>o.contextMenu.show(_F({trialSplit:!0,canOperate:',
     )
-    return replace_once(
+    code = replace_once(
         code,
         'if(x._tag!==`Failure`&&x.value!==null&&(!oF(x.value)||VX([u],cF(x.value),i))){',
         'if(x._tag!==`Failure`&&x.value!==null&&(!oF(x.value)||VX([u],cF(x.value),i))){'
         'if(x.value.startsWith(`trial-split:`)){openChatInPane(`${u.environmentId}:${u.id}`,x.value.slice(12));return}',
+    )
+    # Reopen Closed Tab (b_e): restore custom-panel surfaces via openCustomPanel
+    # instead of falling through to n.open(r, i.kind) which crashes on unknown kinds.
+    return replace_once(
+        code,
+        'case`workflow-run`:return!1;default:n.open(r,i.kind)',
+        'case`workflow-run`:return!1;case`custom-panel`:n.openCustomPanel(r,{id:i.panelId,title:i.title});break;default:n.open(r,i.kind)',
     )
 
 
@@ -112,14 +119,34 @@ def patch_right_panel_tabs(code: str) -> str:
     )
     code = replace_once(
         code,
+        'disabled:a,"aria-keyshortcuts":e.shortcut,children:[e.children,o]',
+        'disabled:a,"aria-keyshortcuts":e.shortcut||void 0,children:[e.children,o]',
+    )
+    code = replace_once(
+        code,
         '...e.onAddSideChat?[{label:t(`Side chat`),description:t(`Ask a side question while this thread keeps working.`),icon:de,shortcut:`S`,available:e.sideChatAvailable&&!e.sideChatDisabledReason,disabledReason:e.sideChatDisabledReason??o($.sideChat),onClick:e.onAddSideChat}]:[]]',
         '...e.onAddSideChat?[{label:t(`Side chat`),description:t(`Ask a side question while this thread keeps working.`),icon:de,shortcut:`S`,available:e.sideChatAvailable&&!e.sideChatDisabledReason,disabledReason:e.sideChatDisabledReason??o($.sideChat),onClick:e.onAddSideChat}]:[],'
-        '...Array.isArray(e.customPanels)?e.customPanels.map(p=>({label:p.title,description:`Open ${p.title}`,icon:TrialCustomPanelIcon,shortcut:p.shortcut??``,available:!0,onClick:()=>e.onAddCustomPanel?.(p)})):[]]',
+        '...Array.isArray(e.customPanels)?e.customPanels.map(p=>({menuKey:`custom-panel:${p.id}`,isCustomPanel:!0,label:p.title,description:`Open ${p.title}`,icon:TrialCustomPanelIcon,shortcut:p.shortcut??``,available:!0,onClick:()=>e.onAddCustomPanel?.(p)})):[]]',
+    )
+    code = replace_once(
+        code,
+        'className:i(`min-w-0 flex-1 truncate`,t.label===`Browser`&&e.browserProfiles.length>1&&`pr-7`)',
+        'className:i(`min-w-0 flex-1 truncate`,!t.isCustomPanel&&t.label===`Browser`&&e.browserProfiles.length>1&&`pr-7`)',
     )
     code = replace_once(
         code,
         '(0,X.jsx)(nt,{children:t.shortcut})]}),t.label===`Browser`',
-        't.shortcut?(0,X.jsx)(nt,{children:t.shortcut}):null]}),t.label===`Browser`',
+        't.shortcut?(0,X.jsx)(nt,{children:t.shortcut}):null]}),!t.isCustomPanel&&t.label===`Browser`',
+    )
+    code = replace_once(
+        code,
+        '):null]},t.label):(0,X.jsx)(Kt,',
+        '):null]},t.menuKey??t.label):(0,X.jsx)(Kt,',
+    )
+    code = replace_once(
+        code,
+        'children:t.shortcut})]})},t.label)),A;',
+        'children:t.shortcut})]})},t.menuKey??t.label)),A;',
     )
     code = replace_once(
         code,
@@ -141,7 +168,22 @@ def patch_right_panel_tabs(code: str) -> str:
         code,
         '...l.onAddSideChat?[{label:t(`Side chat`),icon:de,shortcut:`S`,available:l.sideChatAvailable===!0&&!l.sideChatDisabledReason,disabledReason:l.sideChatDisabledReason??m(It.sideChat),onClick:l.onAddSideChat}]:[]]',
         '...l.onAddSideChat?[{label:t(`Side chat`),icon:de,shortcut:`S`,available:l.sideChatAvailable===!0&&!l.sideChatDisabledReason,disabledReason:l.sideChatDisabledReason??m(It.sideChat),onClick:l.onAddSideChat}]:[],'
-        '...Array.isArray(l.customPanels)?l.customPanels.map(p=>({label:p.title,icon:TrialCustomPanelIcon,shortcut:p.shortcut??``,available:!0,onClick:()=>l.onAddCustomPanel?.(p)})):[]]',
+        '...Array.isArray(l.customPanels)?l.customPanels.map(p=>({menuKey:`custom-panel:${p.id}`,isCustomPanel:!0,label:p.title,icon:TrialCustomPanelIcon,shortcut:p.shortcut??``,available:!0,onClick:()=>l.onAddCustomPanel?.(p)})):[]]',
+    )
+    code = replace_once(
+        code,
+        'let t=e.icon;return e.label===`Browser`&&e.available?',
+        'let t=e.icon;return!e.isCustomPanel&&e.label===`Browser`&&e.available?',
+    )
+    code = replace_once(
+        code,
+        '},e.label):(0,X.jsxs)(qt,',
+        '},e.menuKey??e.label):(0,X.jsxs)(qt,',
+    )
+    code = replace_once(
+        code,
+        'children:[(0,X.jsx)(t,{}),m(e.label)]},e.label)})',
+        'children:[(0,X.jsx)(t,{}),m(e.label)]},e.menuKey??e.label)})',
     )
     code = replace_once(
         code,
@@ -262,7 +304,7 @@ def patch_chat(code: str) -> str:
         'customPanelContext:{chatKey:O,environmentId:a,threadId:o,'
         'workspacePath:ys??qr?.worktreePath??po?.workspaceRoot??null,'
         'projectKey:po?.repositoryIdentity?.nameWithOwner??po?.repositoryIdentity?.slug??null,'
-        'projectName:po?.title??null,threadTitle:qr?.title??null,theme:jt,panels:trialRightPanels.allPanels},',
+        'projectName:po?.title??null,threadTitle:qr?.title??null,theme:jt,panels:trialRightPanels.allPanels,panelsLoaded:trialRightPanels.loaded},',
     )
     code = replace_once(
         code,

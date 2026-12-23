@@ -1611,7 +1611,7 @@ export function createComposerMessageListener({
     if (!source || source === windowImpl) return;
     if (!isTrustedFrame(source, event)) return;
     // Mounted t3.widget.v1 embed iframes handle protocol-tagged composer messages
-    // inside EmbedWidgetFrame / RightPanelHost to avoid double-handling.
+    // inside EmbedWidgetFrame / RightPanelSurfaceFrame to avoid double-handling.
     if (data.protocol === WIDGET_PROTOCOL && isEmbedWidgetFrame(source, documentImpl)) return;
     if (!claimComposerMessageEvent(event)) return;
 

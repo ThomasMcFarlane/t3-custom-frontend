@@ -33,9 +33,6 @@ export {
   validateRightPanelEntry,
 };
 
-export const RIGHT_PANEL_OPEN_STORAGE_KEY = "t3-infinity.rightPanelOpen";
-export const RIGHT_PANEL_ACTIVE_STORAGE_KEY = "t3-infinity.rightPanelActiveId";
-
 export function loadRightPanelsFromGlobals({
   windowImpl = globalThis.window ?? null,
   storageImpl = globalThis.localStorage ?? null,
@@ -246,7 +243,10 @@ function fetchConfiguredRemotePanels() {
   }
   if (!pendingRemotePanelsPromise) {
     pendingRemotePanelsPromise = globalThis.fetch(RUNTIME_CONFIG_PATH, { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
       .then((payload) => {
         const remote = payload ? extractRightPanelsFromPayload(payload) : [];
         cachedRemotePanels = remote;
@@ -270,21 +270,29 @@ export function useConfiguredRightPanels({
       ? mergeRightPanelLists(explicitPanels)
       : mergeRightPanelLists(cachedRemotePanels ?? [], loadRightPanelsFromGlobals()),
   );
+  const [loaded, setLoaded] = React.useState(() =>
+    Array.isArray(explicitPanels) || Array.isArray(cachedRemotePanels) || typeof globalThis.fetch !== "function",
+  );
 
   React.useEffect(() => {
     if (Array.isArray(explicitPanels)) {
       setFetchedPanels(mergeRightPanelLists(explicitPanels));
+      setLoaded(true);
       return;
     }
     let cancelled = false;
     const basePanels = loadRightPanelsFromGlobals();
-    if (Array.isArray(cachedRemotePanels) && cachedRemotePanels.length > 0) {
+    if (Array.isArray(cachedRemotePanels)) {
       setFetchedPanels(mergeRightPanelLists(cachedRemotePanels, basePanels));
+      setLoaded(true);
       return;
     }
     fetchConfiguredRemotePanels().then((remote) => {
-      if (cancelled || !Array.isArray(remote) || remote.length === 0) return;
-      setFetchedPanels(mergeRightPanelLists(remote, loadRightPanelsFromGlobals()));
+      if (cancelled) return;
+      if (Array.isArray(remote) && remote.length > 0) {
+        setFetchedPanels(mergeRightPanelLists(remote, loadRightPanelsFromGlobals()));
+      }
+      setLoaded(true);
     });
     return () => {
       cancelled = true;
@@ -300,10 +308,11 @@ export function useConfiguredRightPanels({
   return React.useMemo(
     () => ({
       scope,
+      loaded,
       allPanels: fetchedPanels,
       visiblePanels,
     }),
-    [scope, fetchedPanels, visiblePanels],
+    [scope, loaded, fetchedPanels, visiblePanels],
   );
 }
 
@@ -344,6 +353,7 @@ export function RightPanelSurfaceFrame({
   threadTitle = null,
   theme = "dark",
   panels = null,
+  panelsLoaded = false,
 } = {}) {
   const panelId = surface?.panelId ?? null;
   const panelList = Array.isArray(panels) && panels.length > 0
@@ -383,11 +393,12 @@ export function RightPanelSurfaceFrame({
       theme: effectiveTheme,
     });
     if (!parsed) return null;
-    if (!mountUrlRef.current.has(activePanel.id)) {
-      mountUrlRef.current.set(activePanel.id, parsed.url);
+    const cacheKey = `${activePanel.id}\0${activePanel.url}`;
+    if (!mountUrlRef.current.has(cacheKey)) {
+      mountUrlRef.current.set(cacheKey, parsed.url);
     }
     return {
-      url: mountUrlRef.current.get(activePanel.id),
+      url: mountUrlRef.current.get(cacheKey),
       origin: parsed.origin,
     };
   }, [activePanel?.id, activePanel?.url]);
@@ -420,10 +431,13 @@ export function RightPanelSurfaceFrame({
   }, [activePanel?.id, resolvedPanel?.origin, chatKey, currentContext]);
 
   if (!activePanel || !resolvedPanel) {
+    const emptyText = panelsLoaded
+      ? (surface?.title ? `${surface.title} is unavailable` : "Panel unavailable")
+      : (surface?.title ? `Loading ${surface.title}…` : "Panel unavailable");
     return jsx("div", {
       className: "t3-right-panel-surface t3-right-panel-empty",
       "data-t3-right-panel-surface": panelId ?? "",
-      children: surface?.title ? `Loading ${surface.title}…` : "Panel unavailable",
+      children: emptyText,
     });
   }
 
