@@ -11,7 +11,7 @@ const SAFE_MARKER_ICON_URL_PATTERN =
   /^(?:https?:\/\/|data:image\/(?:png|svg\+xml|webp|x-icon|vnd\.microsoft\.icon);base64,)/i;
 const UNSAFE_MARKER_ID_PATTERN = /[\u0000-\u001f\u007f]/;
 const ORCHESTRATOR_SCOPE_TITLE_PATTERN = /\bOrchestrator$/i;
-const INBOX_SCOPE_TITLE_PATTERN = /^inbox(?:\b|\s|$)/i;
+const INBOX_SCOPE_TITLE_PATTERN = /^inbox(?:\s+orchestrator)?$/i;
 const WIDGET_URL_TEMPLATE_TOKEN_PATTERN = /\{(scope|project|thread|threadId|environmentId|chatKey|theme|origin)\}/g;
 
 export function isSafeHttpUrlTemplate(rawUrl) {

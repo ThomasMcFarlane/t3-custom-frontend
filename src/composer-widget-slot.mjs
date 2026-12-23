@@ -1091,36 +1091,22 @@ function EmbedWidgetFrame({
   }));
   const [frameSrc, setFrameSrc] = useState(() => ({
     baseUrl: widget.url,
+    identityKey: `${context.chatKey ?? ""}|${context.threadId ?? ""}|${context.scope ?? ""}|${context.projectKey ?? ""}`,
     src: buildEmbedUrl(widget.url, context),
   }));
 
   useEffect(() => {
-    const nextSrc = buildEmbedUrl(widget.url, context);
+    const identityKey = `${context.chatKey ?? ""}|${context.threadId ?? ""}|${context.scope ?? ""}|${context.projectKey ?? ""}`;
     setFrameSrc((prev) => {
-      if (prev.baseUrl === widget.url && prev.src === nextSrc) return prev;
-      setState({
-        visible: !widget.isDefault,
-        height: widget.height ?? DEFAULT_EMBED_HEIGHT,
-        expanded: !widget.collapsed,
-        title: widget.title ?? null,
-        badge: null,
-        iconUrl: null,
-      });
-      return { baseUrl: widget.url, src: nextSrc };
+      if (prev.baseUrl === widget.url && prev.identityKey === identityKey) return prev;
+      return { baseUrl: widget.url, identityKey, src: buildEmbedUrl(widget.url, context) };
     });
   }, [
     widget.url,
-    widget.isDefault,
-    widget.height,
-    widget.collapsed,
-    widget.title,
     context.chatKey,
     context.threadId,
-    context.workspacePath,
-    context.projectKey,
-    context.projectName,
-    context.threadTitle,
     context.scope,
+    context.projectKey,
   ]);
 
   const hostCssVars = readHostThemeCssVars();
@@ -1346,7 +1332,7 @@ export function ComposerWidgetSlot({
             onVisibilityChange: handleVisibilityChange,
             onUnpin: widget.isDefault ? null : () => pinnedStore.unpin(chatKey, widget.widgetId),
             openThread,
-          }, `embed:${widget.widgetId}`)
+          }, `embed:${chatKey}:${widget.widgetId}`)
         : jsx(PinnedWidgetCard, {
             jsx,
             widget,
