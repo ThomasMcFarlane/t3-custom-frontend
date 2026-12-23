@@ -23,8 +23,10 @@ import {
   CUSTOM_GROUP_ICONS,
   CustomGroupCreator,
   appendCustomGroupContextMenu,
+  buildPendingDisplayGroups,
   getSectionForThread,
   notifySidebarUserAction,
+  resolveActiveHighlightKey,
   applyManualThreadOrder,
   applyOrchestratorDisplayTitle,
   assignThreadToCustomGroup,
@@ -756,7 +758,7 @@ test("partitionSidebarThreads nests active unsettled delegate_task subagents one
     updatedAt: 9500,
     archivedAt: null,
     settledOverride: null,
-    lineage: { parentThreadId: "orch-1", kind: "subagent" },
+    lineage: { parentThreadId: "orch-other", kind: "subagent" },
   };
   const grandchildSubagent = {
     environmentId: "hq0",
@@ -4118,7 +4120,12 @@ test("mo-2x5t33: parent orchestrator + direct child (parentThreadId/subagent) bo
       { key: "hq0:child-regular", isPending: true, isSubagent: false },
     ],
   );
-  assert.deepEqual(grpCollapsed.visibleChildren, []);
+  // Pending children stay immediately visible even while the parent orchestrator is collapsed
+  // so needs-input subthreads are never hidden behind a closed disclosure arrow (mo-0z1ohm).
+  assert.deepEqual(
+    grpCollapsed.visibleChildren.map((c) => c.key),
+    ["hq0:thread:delegated-task:bts-token", "hq0:child-regular"],
+  );
   assert.deepEqual(collapsed.active, []);
 
   // Expanded: BOTH regular pending child AND pending subagent are immediately visible
@@ -4337,7 +4344,9 @@ test("mo-2x5t33: pending child whose parent is NOT in Pending always surfaces cl
     lineage: { parentThreadId: "orch-bts" },
   });
 
-  // Case A: Parent is in Orchestrators (lower than Pending) -> pendingChild stays in Pending.
+  // Case A (mo-0z1ohm): Parent is in Orchestrators (ranked strictly lower than Pending) ->
+  // pendingChild pulls parentOrch up into Pending and nests underneath it (immediately visible
+  // even while collapsed), removing parentOrch from the lower Orchestrators shelf.
   const parentLower = partitionSidebarThreads({
     active: [parentOrch, pendingChild, activeChild],
     allThreads: [parentOrch, pendingChild, activeChild],
@@ -4346,11 +4355,21 @@ test("mo-2x5t33: pending child whose parent is NOT in Pending always surfaces cl
     sectionOrder: ["pending", "orchestrators", "everything", "working", "snoozed", "settled"],
   });
 
-  assert.deepEqual([...parentLower.pendingKeys], ["hq0:child-pending"]);
-  assert.deepEqual(parentLower.orchestratorGroups.map((g) => g.key), ["hq0:orch-bts"]);
+  assert.deepEqual([...parentLower.pendingKeys], ["hq0:orch-bts"]);
+  assert.deepEqual(parentLower.orchestratorGroups.map((g) => g.key), []);
+  const promotedGrp = parentLower.orchestratorGroupsByKey.get("hq0:orch-bts");
+  assert.ok(promotedGrp);
+  assert.equal(promotedGrp.section, "pending");
   assert.deepEqual(
-    parentLower.orchestratorGroupsByKey.get("hq0:orch-bts").children.map((c) => c.key),
-    ["hq0:child-active"],
+    promotedGrp.children.map((c) => ({ key: c.key, isPending: c.isPending })),
+    [
+      { key: "hq0:child-pending", isPending: true },
+      { key: "hq0:child-active", isPending: false },
+    ],
+  );
+  assert.deepEqual(
+    promotedGrp.visibleChildren.map((c) => c.key),
+    ["hq0:child-pending"],
   );
 
   // Case B: Parent is in a higher-ranked custom group (custom:vip ABOVE Pending) and NOT in Pending ->
@@ -4387,4 +4406,221 @@ test("mo-2x5t33: pending child whose parent is NOT in Pending always surfaces cl
 
   assert.deepEqual(orchAbovePending.orchestratorGroups.map((g) => g.key), ["hq0:orch-bts"]);
   assert.deepEqual([...orchAbovePending.pendingKeys], ["hq0:child-pending"]);
+});
+
+test("mo-0z1ohm: pending subthread pulls parent orchestrator into Pending, maps display groups, and highlights only the selected subthread", () => {
+  const mk = (env, id, title, extra = {}) => ({
+    environmentId: env,
+    id,
+    title,
+    projectId: extra.projectId ?? "proj-bts",
+    updatedAt: extra.updatedAt ?? 1000,
+    archivedAt: null,
+    settledOverride: null,
+    ...extra,
+  });
+
+  const parentOrch = mk("hq0", "orch-bts", "BeyondTheSkyline Orchestrator", { updatedAt: 9000 });
+  const midWorker = mk("hq0", "thread:delegated-task:bts-mid", "BTS HoardDB worker", {
+    updatedAt: 8700,
+    lineage: { parentThreadId: "orch-bts", kind: "subagent" },
+  });
+  const pendingLeaf = mk("hq0", "thread:delegated-task:bts-leaf", "wire BTS update token", {
+    updatedAt: 8500,
+    lineage: { parentThreadId: "thread:delegated-task:bts-mid", kind: "subagent" },
+  });
+  const otherOrch = mk("hq0", "orch-other", "Other Orchestrator", {
+    projectId: "proj-other",
+    updatedAt: 8000,
+  });
+
+  // 3-level chain (orch -> intermediate worker in allThreads -> pending leaf):
+  // selecting pendingLeaf sets routeKey = pendingLeaf (Vt) while upstream nn = parentOrch.
+  const part = partitionSidebarThreads({
+    active: [parentOrch, otherOrch],
+    allThreads: [parentOrch, midWorker, pendingLeaf, otherOrch],
+    connectedEnvironmentIds: ["hq0"],
+    pendingKeys: new Set(["hq0:thread:delegated-task:bts-leaf"]),
+    sectionOrder: ["pending", "orchestrators", "everything", "working", "snoozed", "settled"],
+    orchestratorExpanded: {},
+    routeKey: "hq0:thread:delegated-task:bts-leaf",
+  });
+
+  // parentOrch is pulled up into Pending and removed from Orchestrators; otherOrch stays in Orchestrators.
+  assert.deepEqual([...part.pendingKeys], ["hq0:orch-bts"]);
+  assert.deepEqual(part.orchestratorGroups.map((g) => g.key), ["hq0:orch-other"]);
+
+  const pendingOrchGrp = part.orchestratorGroupsByKey.get("hq0:orch-bts");
+  assert.ok(pendingOrchGrp);
+  assert.equal(pendingOrchGrp.section, "pending");
+  assert.equal(pendingOrchGrp.isActive, false);
+  assert.equal(pendingOrchGrp.hasActiveDescendant, true);
+  assert.deepEqual(pendingOrchGrp.visibleChildren.map((c) => c.key), ["hq0:thread:delegated-task:bts-mid"]);
+  assert.equal(pendingOrchGrp.visibleChildren[0].isPending, false);
+  assert.equal(pendingOrchGrp.visibleChildren[0].hasPendingDescendant, true);
+  assert.equal(pendingOrchGrp.visibleChildren[0].isActive, false);
+  assert.equal(pendingOrchGrp.visibleChildren[0].hasActiveDescendant, true);
+  assert.deepEqual(
+    pendingOrchGrp.visibleChildren[0].visibleChildren.map((c) => c.key),
+    ["hq0:thread:delegated-task:bts-leaf"],
+  );
+  assert.equal(pendingOrchGrp.visibleChildren[0].visibleChildren[0].isPending, true);
+  assert.equal(pendingOrchGrp.visibleChildren[0].visibleChildren[0].isActive, true);
+
+  // buildPendingDisplayGroups maps the child's pending request up to the promoted parent root.
+  const rawPendingGroups = [
+    {
+      ref: { environmentId: "hq0", threadId: "thread:delegated-task:bts-leaf" },
+      latestAt: 9500,
+      requests: [{ id: "req-1" }],
+    },
+  ];
+  const displayGroups = buildPendingDisplayGroups(
+    rawPendingGroups,
+    part.pendingKeys,
+    part.orchestratorGroupsByKey,
+  );
+  assert.deepEqual(
+    displayGroups.map((g) => ({ ref: g.ref, latestAt: g.latestAt, count: g.requests.length })),
+    [{ ref: { environmentId: "hq0", threadId: "orch-bts" }, latestAt: 9500, count: 1 }],
+  );
+
+  // resolveActiveHighlightKey highlights the selected subthread (Vt), NEVER jumping to parentOrch (nn).
+  assert.equal(
+    resolveActiveHighlightKey("hq0:thread:delegated-task:bts-leaf", "hq0:orch-bts", part),
+    "hq0:thread:delegated-task:bts-leaf",
+  );
+  // Falls back to nn only when Vt is not rendered anywhere in the sidebar.
+  assert.equal(
+    resolveActiveHighlightKey("hq0:archived-hidden-sub", "hq0:orch-other", part),
+    "hq0:orch-other",
+  );
+});
+
+test("mo-0z1ohm review fixes: orchestrator parent safety, buildPendingDisplayGroups title/createdAt, circular lineage, boundaries, and hover-freeze", () => {
+  const mk = (env, id, title, extra = {}) => ({
+    environmentId: env,
+    id,
+    title,
+    projectId: extra.projectId ?? "proj-a",
+    updatedAt: extra.updatedAt ?? 1000,
+    archivedAt: null,
+    settledOverride: null,
+    ...extra,
+  });
+
+  // 1. Pending orchestrator whose lineage parent is another orchestrator must NOT vanish the parent.
+  const parentOrch = mk("hq0", "orch-parent", "Parent Orchestrator", { updatedAt: 9000 });
+  const childOrch = mk("hq0", "orch-child", "Child Orchestrator", {
+    updatedAt: 8800,
+    lineage: { parentThreadId: "orch-parent" },
+  });
+  const orchOfOrch = partitionSidebarThreads({
+    active: [parentOrch, childOrch],
+    allThreads: [parentOrch, childOrch],
+    connectedEnvironmentIds: ["hq0"],
+    pendingKeys: new Set(["hq0:orch-child"]),
+    sectionOrder: ["pending", "orchestrators", "everything", "working", "snoozed", "settled"],
+  });
+  assert.deepEqual([...orchOfOrch.pendingKeys], ["hq0:orch-child"]);
+  assert.deepEqual(orchOfOrch.orchestratorGroups.map((g) => g.key), ["hq0:orch-parent"]);
+
+  // 2. buildPendingDisplayGroups preserves group.title, sorts by requests[].createdAt,
+  //    and excludes pending rows placed in higher sections above Pending.
+  const fallbackGroups = pendingThreadGroups([
+    { threadKey: "hq0:unknown-old", id: "r1", ref: { environmentId: "hq0", threadId: "unknown-old" }, title: "Older Fallback", createdAt: 1000 },
+    { threadKey: "hq0:unknown-new", id: "r2", ref: { environmentId: "hq0", threadId: "unknown-new" }, title: "Newer Fallback", createdAt: 3000 },
+    { threadKey: "hq0:vip-thread", id: "r3", ref: { environmentId: "hq0", threadId: "vip-thread" }, title: "VIP Higher", createdAt: 5000 },
+  ]);
+  const display = buildPendingDisplayGroups(
+    fallbackGroups,
+    new Set(["hq0:unknown-old", "hq0:unknown-new"]),
+    new Map(),
+  );
+  assert.deepEqual(
+    display.map((g) => ({ id: g.ref.threadId, title: g.title, latestAt: g.latestAt })),
+    [
+      { id: "unknown-new", title: "Newer Fallback", latestAt: 3000 },
+      { id: "unknown-old", title: "Older Fallback", latestAt: 1000 },
+    ],
+  );
+
+  // 3. Circular lineage (A <-> B) does not loop or vanish B from the sidebar.
+  const cycA = mk("hq0", "cyc-a", "Cycle A", { lineage: { parentThreadId: "cyc-b" } });
+  const cycB = mk("hq0", "cyc-b", "Cycle B", { lineage: { parentThreadId: "cyc-a" } });
+  const cycPart = partitionSidebarThreads({
+    active: [cycA, cycB],
+    allThreads: [cycA, cycB],
+    connectedEnvironmentIds: ["hq0"],
+    pendingKeys: new Set(["hq0:cyc-a"]),
+    sectionOrder: ["pending", "orchestrators", "everything", "working", "snoozed", "settled"],
+  });
+  assert.deepEqual([...cycPart.pendingKeys], ["hq0:cyc-a"]);
+  assert.deepEqual(cycPart.active.map((t) => t.id), ["cyc-b"]);
+
+  // 4. Ancestor boundaries: Inbox, Settled, Snoozed, Archived, Disconnected parents are NOT promoted.
+  const inbox = mk("hq0", "inbox-1", "Inbox", { updatedAt: 9900 });
+  const settledP = mk("hq0", "p-settled", "Settled Parent", { settledOverride: "settled" });
+  const snoozedP = mk("hq0", "p-snoozed", "Snoozed Parent", { snoozed: true });
+  const archivedP = mk("hq0", "p-archived", "Archived Parent", { archivedAt: "2026-12-23T00:00:00Z" });
+  const offlineP = mk("offline", "p-offline", "Offline Parent");
+  const cInbox = mk("hq0", "c-inbox", "Inbox child", { lineage: { parentThreadId: "inbox-1" } });
+  const cSettled = mk("hq0", "c-settled", "Settled child", { lineage: { parentThreadId: "p-settled" } });
+  const cSnoozed = mk("hq0", "c-snoozed", "Snoozed child", { lineage: { parentThreadId: "p-snoozed" } });
+  const cArchived = mk("hq0", "c-archived", "Archived child", { lineage: { parentThreadId: "p-archived" } });
+  const cOffline = mk("hq0", "c-offline", "Offline child", {
+    delegatedFrom: { environmentId: "offline", threadId: "p-offline" },
+  });
+  const boundPart = partitionSidebarThreads({
+    active: [inbox, cInbox, cSettled, cSnoozed, cArchived, cOffline],
+    snoozed: [snoozedP],
+    settled: [settledP],
+    allThreads: [inbox, settledP, snoozedP, archivedP, offlineP, cInbox, cSettled, cSnoozed, cArchived, cOffline],
+    connectedEnvironmentIds: ["hq0"],
+    isSnoozed: (t) => Boolean(t.snoozed),
+    pendingKeys: new Set(["hq0:c-inbox", "hq0:c-settled", "hq0:c-snoozed", "hq0:c-archived", "hq0:c-offline"]),
+    sectionOrder: ["pending", "orchestrators", "everything", "working", "snoozed", "settled"],
+  });
+  assert.equal(boundPart.inboxKey, "hq0:inbox-1");
+  assert.deepEqual(
+    [...boundPart.pendingKeys].sort(),
+    ["hq0:c-archived", "hq0:c-inbox", "hq0:c-offline", "hq0:c-settled", "hq0:c-snoozed"],
+  );
+
+  // 5. Hover-frozen partition preserves renderedThreadKeys with custom getKey for resolveActiveHighlightKey.
+  const customGetKey = (t) => `k|${t.environmentId}|${t.id}`;
+  const hzOrch = mk("hq0", "hz-orch", "Freeze Orchestrator", { updatedAt: 9000 });
+  const hzChild = mk("hq0", "hz-child", "Freeze Pending Child", {
+    updatedAt: 8500,
+    lineage: { parentThreadId: "hz-orch", kind: "subagent" },
+  });
+  try {
+    notifySidebarUserAction();
+    const first = partitionSidebarThreads({
+      active: [hzOrch],
+      allThreads: [hzOrch, hzChild],
+      connectedEnvironmentIds: ["hq0"],
+      pendingKeys: new Set(["k|hq0|hz-child"]),
+      routeKey: "k|hq0|hz-child",
+      getKey: customGetKey,
+    });
+    setSidebarHoverFrozen(true);
+    const frozen = partitionSidebarThreads({
+      active: [hzOrch],
+      allThreads: [hzOrch, hzChild],
+      connectedEnvironmentIds: ["hq0"],
+      pendingKeys: new Set(["k|hq0|hz-child"]),
+      routeKey: "k|hq0|hz-child",
+      getKey: customGetKey,
+    });
+    assert.equal(first.renderedThreadKeys.has("k|hq0|hz-child"), true);
+    assert.equal(frozen.renderedThreadKeys.has("k|hq0|hz-child"), true);
+    assert.equal(
+      resolveActiveHighlightKey("k|hq0|hz-child", "k|hq0|hz-orch", frozen),
+      "k|hq0|hz-child",
+    );
+  } finally {
+    setSidebarHoverFrozen(false);
+    notifySidebarUserAction();
+  }
 });

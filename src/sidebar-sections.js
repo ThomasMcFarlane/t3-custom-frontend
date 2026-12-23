@@ -1538,7 +1538,9 @@ function buildVisibilityForNode(parentKey, childNodes, { parentExpanded, subagen
   }
   const subagentsExpanded = subagentsExpandedMap?.[parentKey] === true;
   if (!parentExpanded) {
-    const visibleChildren = childNodes.filter((child) => isBranchShownInView(child, routeKey));
+    const visibleChildren = childNodes.filter(
+      (child) => isBranchShownInView(child, routeKey) || Boolean(child.isPending) || Boolean(child.hasPendingDescendant),
+    );
     return {
       children: childNodes,
       regularChildren,
@@ -1678,7 +1680,16 @@ function capturePartitionSnapshot(result, getKey) {
   };
 }
 
-function reconstructFrozenPartition(snapshot, freshResult, liveByKey, pendingSet, orchestratorExpanded, subagentsExpandedMap, routeKey) {
+function reconstructFrozenPartition(
+  snapshot,
+  freshResult,
+  liveByKey,
+  pendingSet,
+  orchestratorExpanded,
+  subagentsExpandedMap,
+  routeKey,
+  getKey = (thread) => `${thread.environmentId}:${thread.id}`,
+) {
   const inboxKey = snapshot.inboxKey && liveByKey.has(snapshot.inboxKey) ? snapshot.inboxKey : null;
   const inboxThread = inboxKey ? liveByKey.get(inboxKey) : null;
 
@@ -1791,10 +1802,23 @@ function reconstructFrozenPartition(snapshot, freshResult, liveByKey, pendingSet
     ...nestedChildKeys,
   ]);
 
+  const renderedThreadKeys = collectRenderedThreadKeys({
+    inboxKey,
+    pendingKeys: pendingPlacedSet,
+    customGroupThreads,
+    orchestratorGroupsByKey,
+    active,
+    working,
+    snoozed,
+    settled,
+    getKey,
+  });
+
   return {
     inboxThread,
     inboxKey,
     pendingKeys: pendingPlacedSet,
+    renderedThreadKeys,
     pinned: [],
     customGroupThreads,
     orchestratorGroups,
@@ -1806,6 +1830,146 @@ function reconstructFrozenPartition(snapshot, freshResult, liveByKey, pendingSet
     settled,
     claimedKeys,
   };
+}
+
+function collectRenderedThreadKeys({
+  inboxKey,
+  pendingKeys,
+  customGroupThreads,
+  orchestratorGroupsByKey,
+  active,
+  working,
+  snoozed,
+  settled,
+  getKey,
+}) {
+  const keys = new Set();
+  if (inboxKey) keys.add(inboxKey);
+  if (pendingKeys) {
+    for (const k of pendingKeys) keys.add(k);
+  }
+  if (customGroupThreads) {
+    for (const entries of customGroupThreads.values()) {
+      for (const entry of entries) {
+        if (entry?.key) keys.add(entry.key);
+      }
+    }
+  }
+  const addVisibleChildren = (children) => {
+    if (!Array.isArray(children)) return;
+    for (const child of children) {
+      if (!child?.key) continue;
+      keys.add(child.key);
+      addVisibleChildren(child.visibleChildren);
+    }
+  };
+  if (orchestratorGroupsByKey) {
+    for (const grp of orchestratorGroupsByKey.values()) {
+      if (grp?.key) keys.add(grp.key);
+      addVisibleChildren(grp?.visibleChildren);
+    }
+  }
+  for (const list of [active, working, snoozed, settled]) {
+    if (!Array.isArray(list)) continue;
+    for (const thread of list) {
+      if (thread) keys.add(getKey(thread));
+    }
+  }
+  return keys;
+}
+
+// Resolve which sidebar row key should receive active-row highlight and scroll-reveal.
+// Upstream T3 collapses a selected subthread key (Vt) up to its top-level parent key (nn),
+// which causes selecting a pending or nested subthread to highlight the parent row instead.
+// When the exact route thread key is rendered in the sidebar (top-level Pending/Inbox or a
+// visible nested child row), highlight the route thread itself; fall back to the parent key
+// only when the route thread is not rendered in the sidebar.
+export function resolveActiveHighlightKey(routeKey, fallbackKey, partition = null) {
+  if (routeKey && partition) {
+    if (partition.inboxKey && partition.inboxKey === routeKey) return routeKey;
+    if (partition.pendingKeys?.has?.(routeKey)) return routeKey;
+    if (partition.renderedThreadKeys?.has?.(routeKey)) return routeKey;
+  }
+  return fallbackKey ?? routeKey ?? null;
+}
+
+function pendingGroupTimestamp(group) {
+  if (typeof group?.latestAt === "number" && Number.isFinite(group.latestAt)) {
+    return group.latestAt;
+  }
+  let maxTs = 0;
+  for (const req of group?.requests ?? []) {
+    const raw = req?.createdAt;
+    const ts = typeof raw === "number" ? raw : typeof raw === "string" ? Date.parse(raw) : 0;
+    if (Number.isFinite(ts) && ts > maxTs) maxTs = ts;
+  }
+  return maxTs;
+}
+
+// Map raw pending request groups onto the top-level Pending roots placed by
+// partitionSidebarThreads. When a pending subthread pulls its parent orchestrator (or parent
+// thread) up into Pending, the child's pending requests surface under that promoted parent
+// root (preserving title and newest-first ordering by max latestAt/request.createdAt)
+// without duplicating flat rows.
+export function buildPendingDisplayGroups(
+  pendingGroups,
+  placedPendingKeys,
+  orchestratorGroupsByKey,
+  {
+    inboxKey = null,
+    getKey = (ref) => `${ref.environmentId}:${ref.threadId}`,
+    makeRef = (thread) => ({ environmentId: thread.environmentId, threadId: thread.id }),
+  } = {},
+) {
+  if (!Array.isArray(pendingGroups) || pendingGroups.length === 0) return [];
+  const rootGroupByDescendantKey = new Map();
+  if (orchestratorGroupsByKey && typeof orchestratorGroupsByKey.entries === "function") {
+    const indexChildren = (children, rootGrp) => {
+      if (!Array.isArray(children)) return;
+      for (const child of children) {
+        if (!child?.key) continue;
+        rootGroupByDescendantKey.set(child.key, rootGrp);
+        indexChildren(child.children, rootGrp);
+      }
+    };
+    for (const [rootKey, grp] of orchestratorGroupsByKey.entries()) {
+      if (placedPendingKeys && !placedPendingKeys.has(rootKey)) continue;
+      indexChildren(grp?.children, grp);
+    }
+  }
+
+  const merged = new Map();
+  for (const group of pendingGroups) {
+    if (!group?.ref) continue;
+    const key = getKey(group.ref);
+    if (inboxKey && key === inboxKey) continue;
+    let targetKey = null;
+    let targetRef = null;
+    let targetTitle = group.title;
+    if (!placedPendingKeys || placedPendingKeys.has(key)) {
+      targetKey = key;
+      targetRef = group.ref;
+    } else if (rootGroupByDescendantKey.has(key)) {
+      const rootGrp = rootGroupByDescendantKey.get(key);
+      if (rootGrp?.thread) {
+        targetKey = rootGrp.key;
+        targetRef = makeRef(rootGrp.thread);
+        targetTitle = rootGrp.thread.title ?? group.title;
+      }
+    }
+    if (!targetKey || !targetRef) continue;
+    const existing = merged.get(targetKey);
+    const latestAt = pendingGroupTimestamp(group);
+    const requests = Array.isArray(group.requests) ? group.requests : [];
+    if (!existing) {
+      merged.set(targetKey, { ref: targetRef, title: targetTitle, latestAt, requests: [...requests] });
+    } else {
+      if (!existing.title && targetTitle) existing.title = targetTitle;
+      existing.latestAt = Math.max(existing.latestAt, latestAt);
+      if (requests.length > 0) existing.requests.push(...requests);
+    }
+  }
+  return [...merged.values()].sort((a, b) => (b.latestAt ?? 0) - (a.latestAt ?? 0));
 }
 
 // Partition sidebar threads using the user's rendered vertical section order
@@ -1980,9 +2144,10 @@ export function partitionSidebarThreads({
   const customGroupThreads = new Map(groups.map((g) => [g.id, []]));
   const customAssignedKeys = new Set();
   const placedPendingKeys = new Set();
-  const shelfOrchestratorCandidates = [];
-  const placedWorkingList = [];
-  const placedActivePool = [];
+  const winnerSectionByKey = new Map();
+  let shelfOrchestratorCandidates = [];
+  let placedWorkingList = [];
+  let placedActivePool = [];
   const placedSnoozedList = [];
   const placedSettledList = [];
 
@@ -2017,6 +2182,7 @@ export function partitionSidebarThreads({
       isActive: isActiveCandidate,
     });
     const winner = resolveThreadSectionByOrder(qualifying, effectiveOrder);
+    if (winner) winnerSectionByKey.set(key, winner);
     const poolSection = candidatePoolSectionByKey.get(key) ?? "active";
 
     if (winner === "settled") {
@@ -2047,6 +2213,108 @@ export function partitionSidebarThreads({
     }
     if (winner === "everything") {
       placedActivePool.push({ key, thread, section: "active" });
+    }
+  }
+
+  // Pull parent orchestrators / parent threads up into Pending when a descendant subthread is
+  // placed in Pending and the parent currently sits in a section ranked strictly below Pending
+  // (e.g. Orchestrators, Working, Everything else, or a lower Custom Group). Parents in Inbox,
+  // terminal/parked sections (Settled/Snoozed), or sections ranked above Pending stay put.
+  const pendingRank = effectiveOrder.indexOf("pending");
+  if (pendingRank >= 0 && placedPendingKeys.size > 0) {
+    const ancestorLookup = new Map();
+    for (const [k, t] of allListByKey.entries()) {
+      ancestorLookup.set(k, { key: k, thread: t });
+      if (t?.environmentId && t?.id) {
+        ancestorLookup.set(`${t.environmentId}:${t.id}`, { key: k, thread: t });
+      }
+    }
+    for (const [k, t] of candidateByKey.entries()) {
+      ancestorLookup.set(k, { key: k, thread: t });
+      if (t?.environmentId && t?.id) {
+        ancestorLookup.set(`${t.environmentId}:${t.id}`, { key: k, thread: t });
+      }
+    }
+    const promotedToPendingKeys = new Set();
+    for (const startKey of [...placedPendingKeys]) {
+      let cursor = candidateByKey.get(startKey) ?? allListByKey.get(startKey);
+      if (!cursor) continue;
+      // Orchestrators never nest under another thread, so promoting their parent would
+      // remove the parent from its section without nesting this orchestrator underneath it.
+      if (resolveIsOrchestrator(cursor, startKey)) continue;
+      const visited = new Set([startKey]);
+      const chainPromotions = [];
+      const bufferedIntermediates = [];
+      let hitCycle = false;
+      for (let depth = 0; depth < 8 && cursor; depth++) {
+        const parentLookupKeys = getDirectParentLookupKeys(cursor);
+        if (!parentLookupKeys.length) break;
+        let parentEntry = null;
+        for (const pk of parentLookupKeys) {
+          const found = ancestorLookup.get(pk);
+          if (!found) continue;
+          if (visited.has(found.key)) {
+            hitCycle = true;
+            break;
+          }
+          parentEntry = found;
+          break;
+        }
+        if (hitCycle || !parentEntry) break;
+        const { key: ancKey, thread: ancThread } = parentEntry;
+        visited.add(ancKey);
+        if (ancKey === inboxKey) break;
+        if (connected && !connected.has(ancThread.environmentId)) break;
+        if (
+          isArchivedThread(ancThread) ||
+          isSettledThread(ancThread) ||
+          settledByKey.has(ancKey) ||
+          isSnoozed(ancThread) ||
+          snoozedByKey.has(ancKey)
+        ) {
+          break;
+        }
+        const ancIsOrch = resolveIsOrchestrator(ancThread, ancKey);
+        if (placedPendingKeys.has(ancKey) || promotedToPendingKeys.has(ancKey)) {
+          chainPromotions.push(...bufferedIntermediates);
+          bufferedIntermediates.length = 0;
+          if (ancIsOrch) break;
+          cursor = ancThread;
+          continue;
+        }
+        const ancWinner = winnerSectionByKey.get(ancKey) ?? null;
+        if (ancWinner === "settled" || ancWinner === "snoozed") break;
+        if (ancWinner) {
+          const ancRank = effectiveOrder.indexOf(ancWinner);
+          if (ancRank >= 0 && ancRank < pendingRank) break;
+          chainPromotions.push(...bufferedIntermediates, ancKey);
+          bufferedIntermediates.length = 0;
+          if (ancIsOrch) break;
+          cursor = ancThread;
+          continue;
+        }
+        // Ancestor is an intermediate thread present only in allThreads (not top-level candidates).
+        bufferedIntermediates.push(ancKey);
+        cursor = ancThread;
+      }
+      if (!hitCycle) {
+        for (const key of chainPromotions) promotedToPendingKeys.add(key);
+      }
+    }
+    if (promotedToPendingKeys.size > 0) {
+      for (const key of promotedToPendingKeys) {
+        placedPendingKeys.add(key);
+        customAssignedKeys.delete(key);
+      }
+      shelfOrchestratorCandidates = shelfOrchestratorCandidates.filter((e) => !promotedToPendingKeys.has(e.key));
+      placedWorkingList = placedWorkingList.filter((e) => !promotedToPendingKeys.has(e.key));
+      placedActivePool = placedActivePool.filter((e) => !promotedToPendingKeys.has(e.key));
+      for (const [groupId, entries] of customGroupThreads.entries()) {
+        customGroupThreads.set(
+          groupId,
+          entries.filter((e) => !promotedToPendingKeys.has(e.key)),
+        );
+      }
     }
   }
 
@@ -2152,7 +2420,7 @@ export function partitionSidebarThreads({
       key,
       thread,
       section: "pending",
-      isPending: true,
+      isPending: rawPendingSet.has(key),
     });
   }
 
@@ -2315,21 +2583,9 @@ export function partitionSidebarThreads({
   // Second pass (B): attach children of top-level threads just nested in pass 2A.
   attachDirectChildrenPass();
 
-  // Second pass (C): fallback for any remaining ungrouped/pending threads whose ungrouped parent stayed
-  // outside the orchestrator tree (e.g. parent stayed in a higher section or unrelated project).
-  for (const entry of pendingUngrouped) {
-    if (nestedChildKeys.has(entry.key)) continue;
-    const owner = matchOwnerForEntry(entry);
-    if (owner && canNestUnderOwner(entry, owner)) {
-      addDirectChild(
-        owner.key,
-        isSubagentThread(entry.thread) ? { ...entry, isSubagent: true } : { ...entry, isSubagent: false },
-      );
-    }
-  }
-
-  // Second pass (D): nest non-orchestrator parent -> child chains when both parent and child
-  // remain in Pending (e.g. parent is a regular thread or its orchestrator is in a lower section).
+  // Second pass (C): nest direct non-orchestrator parent -> child chains when both parent and
+  // child remain in Pending BEFORE project-match fallback so a promoted non-orchestrator parent
+  // always absorbs its direct pending child instead of being orphaned by another Pending orchestrator.
   const pendingTreeRootEntries = [];
   const remainingPendingEntries = placedPendingEntries.filter((entry) => !nestedChildKeys.has(entry.key));
   if (remainingPendingEntries.length > 1) {
@@ -2384,6 +2640,20 @@ export function partitionSidebarThreads({
       if ((directChildrenByParentKey.get(rootEntry.key)?.length ?? 0) > 0) {
         pendingTreeRootEntries.push(rootEntry);
       }
+    }
+  }
+
+  // Second pass (D): fallback for any remaining ungrouped/pending threads whose ungrouped parent
+  // stayed outside the orchestrator tree (e.g. parent stayed in a higher section or unrelated project).
+  const pendingTreeRootKeySet = new Set(pendingTreeRootEntries.map((entry) => entry.key));
+  for (const entry of pendingUngrouped) {
+    if (nestedChildKeys.has(entry.key) || pendingTreeRootKeySet.has(entry.key)) continue;
+    const owner = matchOwnerForEntry(entry);
+    if (owner && canNestUnderOwner(entry, owner)) {
+      addDirectChild(
+        owner.key,
+        isSubagentThread(entry.thread) ? { ...entry, isSubagent: true } : { ...entry, isSubagent: false },
+      );
     }
   }
 
@@ -2552,10 +2822,23 @@ export function partitionSidebarThreads({
     getKey,
   );
 
+  const renderedThreadKeys = collectRenderedThreadKeys({
+    inboxKey,
+    pendingKeys: placedPendingKeys,
+    customGroupThreads,
+    orchestratorGroupsByKey,
+    active: remainingActive,
+    working: remainingWorking,
+    snoozed: remainingSnoozed,
+    settled: remainingSettled,
+    getKey,
+  });
+
   const freshResult = {
     inboxThread,
     inboxKey,
     pendingKeys: placedPendingKeys,
+    renderedThreadKeys,
     pinned: pinnedOut,
     customGroupThreads,
     orchestratorGroups,
@@ -2590,6 +2873,7 @@ export function partitionSidebarThreads({
       orchestratorExpanded,
       subagentsExpanded,
       routeKey,
+      getKey,
     );
   } else {
     lastPartitionSnapshot = freshSnapshot;

@@ -78,12 +78,13 @@ def main(argv=None):
                  'trialPendingRequests=trialUsePendingRequests(),trialAllThreads=trialUseThreadShells(),trialProjects=trialUseProjects(),trialSections=useSidebarSections(Z),[_,v]=ur')
     replace_once(
         '{pinnedThreads:M,activeThreads:N,workingThreads:P,snoozedThreads:F,settledThreads:I}=j,L;',
-        '''{orchestratorGroups:trialOrchestratorGroups,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,customGroupThreads:trialCustomGroupThreads,pinned:M,active:N,working:P,snoozed:F,settled:I,inboxThread:trialInboxThread,inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys}=trialPartitionSidebar({
+        '''{orchestratorGroups:trialOrchestratorGroups,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,customGroupThreads:trialCustomGroupThreads,pinned:M,active:N,working:P,snoozed:F,settled:I,inboxThread:trialInboxThread,inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys,renderedThreadKeys:trialRenderedThreadKeys}=trialPartitionSidebar({
           pinned:j.pinnedThreads,active:j.activeThreads,working:j.workingThreads,snoozed:j.snoozedThreads,settled:j.settledThreads,
-        },trialAllThreads,trialProjects,a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests),trialSections,l),
-        trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,l)||c.hasActiveDescendant)})).filter(g=>shownInView(g.key,l)||g.visibleChildren.length>0),
+        },trialAllThreads,trialProjects,a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests),trialSections,e.trialRouteThreadKey??l),
+        trialRouteKey=e.trialRouteThreadKey??l,
+        trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,trialRouteKey)||c.hasActiveDescendant)})).filter(g=>shownInView(g.key,trialRouteKey)||g.visibleChildren.length>0),
         trialExpandOrch=thread=>{const grp=trialOrchestratorGroupsByKey.get(RX(thread));return grp?[thread,...grp.visibleChildren.map(c=>c.thread)]:[thread];},
-        trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,l))).flatMap(({thread})=>trialExpandOrch(thread));}),L;''',
+        trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,trialRouteKey)||Boolean(trialOrchestratorGroupsByKey.get(key)?.hasActiveDescendant))).flatMap(({thread})=>trialExpandOrch(thread));}),L;''',
     )
     replace_once('ne=[...M,...te===null?', 'ne=[...(trialInboxThread?[trialInboxThread]:[]),...trialVisible.flatMap(g=>[g.thread,...g.visibleChildren.map(c=>c.thread)]),...trialCustomVisible,...M.flatMap(trialExpandOrch),...te===null?')
     replace_once(
@@ -91,14 +92,18 @@ def main(argv=None):
         '''{...j,workingShelfEnabled:m,pinnedThreads:M,activeThreads:N,workingThreads:P,snoozedThreads:F,settledThreads:I,
         orchestratorCount:trialOrchestratorGroups.length,orchestratorShelfExpanded:trialExpanded,
         toggleOrchestratorShelf:()=>trialSetExpanded(value=>!value),visibleOrchestrators:trialVisible,
-        trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,trialPlacedPendingKeys,
+        trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,trialPlacedPendingKeys,trialRenderedThreadKeys,
         trialCustomGroupThreads,trialPendingRequests,trialAllThreads,trialSections,
         threads:s,searchableThreads:o===null?j.searchableThreads:[...j.pinnedThreads,...j.activeThreads,...j.workingThreads,...j.snoozedThreads,...j.settledThreads],''',
     )
     replace_once(
+        'routeRowThreadKey:nn,',
+        'routeRowThreadKey:nn,trialRouteThreadKey:Vt,',
+    )
+    replace_once(
         'snoozeNow:er,searchableThreads:tr',
         'snoozeNow:er,orchestratorCount:trialCount,orchestratorShelfExpanded:trialExpanded,toggleOrchestratorShelf:trialToggle,'
-        'visibleOrchestrators:trialVisible,trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,trialPlacedPendingKeys,'
+        'visibleOrchestrators:trialVisible,trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,trialPlacedPendingKeys,trialRenderedThreadKeys,'
         'trialCustomGroupThreads,trialPendingRequests:trialPending,trialAllThreads,trialSections,searchableThreads:tr',
     )
     assert code.count('Gn.length+qn.length+Jn.length+Yn.length') == 2
@@ -119,7 +124,9 @@ def main(argv=None):
     # In xY, allow a dedicated row icon override (used by the top Inbox row, or null to omit
     # the project icon on nested child rows) while keeping the native status indicator.
     replace_once('t[187]=gn):gn=t[187];let _n=gn,vn;', 't[187]=gn):gn=t[187];let _n=e.trialRowIcon!==void 0?e.trialRowIcon:gn,vn;')
-    replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 'trialAllPendingKeys=trialPendingThreadKeys(trialPending),trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0,trialHideSuffix=false)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
+    replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 'trialAllPendingKeys=trialPendingThreadKeys(trialPending),trialActiveKey=resolveActiveHighlightKey(Vt,nn,{inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys,renderedThreadKeys:trialRenderedThreadKeys}),trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0,trialHideSuffix=false)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
+    replace_once('isActive:nn===i,revealRef:nn===i?pn:void 0,isRouteThread:Vt===i,', 'isActive:trialActiveKey===i,revealRef:trialActiveKey===i?pn:void 0,isRouteThread:Vt===i,')
+    replace_once('routeThreadKey:nn,', 'routeThreadKey:trialActiveKey,')
     # The thread context menu looks the thread up in the visible list (tr). Pending,
     # Orchestrators, and nested subagents show threads that "Everything else" leaves out,
     # so fall back to all sidebar threads ($t) and threadShellsAtom (trialAllThreads).
@@ -232,13 +239,14 @@ def main(argv=None):
             row:trialBaseRow(trialInboxThread,"active",undefined,"inbox",orchestratorCardLayout),
           }));
         }
-        const trialFilteredPending=trialPending.filter(req=>{
-          const key=lc(Nd(req.ref.environmentId,req.ref.threadId));
-          if(trialInboxKey&&key===trialInboxKey)return false;
-          return trialPlacedPendingKeys?trialPlacedPendingKeys.has(key):true;
-        });
+        const trialPendingDisplayGroups=buildPendingDisplayGroups(
+          pendingThreadGroups(trialPending),
+          trialPlacedPendingKeys,
+          trialOrchestratorGroupsByKey,
+          {inboxKey:trialInboxKey,getKey:ref=>lc(Nd(ref.environmentId,ref.threadId)),makeRef:t=>Nd(t.environmentId,t.id)},
+        );
         const trialPendingGroups=freezeSidebarPendingGroups(
-          applyPinnedAndManualThreadOrder(pendingThreadGroups(trialFilteredPending),"pending",trialSections.pinnedThreads,trialSections.threadOrder,g=>lc(Nd(g.ref.environmentId,g.ref.threadId))),
+          applyPinnedAndManualThreadOrder(trialPendingDisplayGroups,"pending",trialSections.pinnedThreads,trialSections.threadOrder,g=>lc(Nd(g.ref.environmentId,g.ref.threadId))),
           g=>lc(Nd(g.ref.environmentId,g.ref.threadId)),
         );
         a.push(trialHeader("pending","trial-pending-header",
@@ -272,7 +280,7 @@ def main(argv=None):
           const customLayout=customCompact?orchestratorCardLayout:void 0;
           a.push(trialHeader(customSecId,customHeaderKey(customGroup.id),
             customGroup.name,entries.length,expanded,()=>toggleCustomGroupExpanded(customGroup.id)));
-          const visibleEntries=expanded?entries:entries.filter(({key})=>shownInView(key,Vt));
+          const visibleEntries=expanded?entries:entries.filter(({key})=>shownInView(key,Vt)||Boolean(trialOrchestratorGroupsByKey.get(key)?.hasActiveDescendant));
           for(const {key,thread,section} of visibleEntries){
             if(isOrchestratorThread(thread)){
               const orchGroup=trialOrchestratorGroupsByKey.get(key);
