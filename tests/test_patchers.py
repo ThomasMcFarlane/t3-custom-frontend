@@ -25,6 +25,18 @@ class PatcherTests(unittest.TestCase):
     def test_all_python_files_compile(self):
         for py_file in sorted(SRC.glob("*.py")):
             py_compile.compile(str(py_file), doraise=True)
+        scripts_dir = ROOT / "scripts"
+        if scripts_dir.is_dir():
+            for py_file in sorted(scripts_dir.glob("*.py")):
+                py_compile.compile(str(py_file), doraise=True)
+
+    def test_smoke_test_script_cli_help(self):
+        script = ROOT / "scripts" / "smoke-test-built-bundle.py"
+        self.assertTrue(script.is_file())
+        res = subprocess.run([sys.executable, str(script), "--help"], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("--upstream", res.stdout)
+        self.assertIn("--chelator-url", res.stdout)
 
     def test_replace_once_strict_anchor(self):
         chat_splits = load_module(SRC / "chat_splits.py", "chat_splits")
