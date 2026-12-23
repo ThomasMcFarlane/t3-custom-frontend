@@ -784,6 +784,33 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   border-radius: 6px;
   background: color-mix(in srgb, var(--accent) 30%, transparent);
 }
+.t3-orchestrator-child[data-t3-pending="true"] > .t3-thread-drag-wrap,
+.t3-orchestrator-child[data-t3-pending="true"] > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: clip;
+}
+.t3-orchestrator-child[data-t3-pending="true"] .t3-orchestrator-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: clip;
+}
+.t3-pending-indicator {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  margin-left: 6px;
+  border-radius: 9999px;
+  background: var(--warning, #f59e0b);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warning, #f59e0b) 25%, transparent);
+  animation: t3-pending-pulse 1.8s ease-in-out infinite;
+}
+@keyframes t3-pending-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
 .t3-subagent-toggle-row {
   min-width: 0;
   padding: 1px var(--sidebar-row-content-inset, 0.625rem) 2px var(--sidebar-row-content-inset, 0.625rem);

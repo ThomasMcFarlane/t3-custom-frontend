@@ -3547,27 +3547,44 @@ export function orchestratorChildrenGroup(jsx, orchestratorKey, children) {
   }, `orch-branch:${orchestratorKey}`);
 }
 
+function pendingIndicatorDot(jsx, label = "Pending") {
+  return jsx("span", {
+    className: "t3-pending-indicator",
+    "data-t3-pending-indicator": "true",
+    role: "status",
+    "aria-label": label,
+    title: label,
+  }, "pending-indicator");
+}
+
 export function orchestratorChildRow(jsx, orchestratorKey, childKey, child, {
   isSubagent = false,
   compact = false,
   originalTitle = undefined,
   isActive = false,
   hasActiveDescendant = false,
+  isPending = false,
+  hasPendingDescendant = false,
   expanded = false,
   childCount = 0,
 } = {}) {
   const count = Number(childCount) > 0 ? Number(childCount) : 0;
   const hasChildren = count > 0;
+  const pendingDot = isPending ? pendingIndicatorDot(jsx, "Pending") : null;
+  const mainNode = jsx("div", {
+    className: "t3-orchestrator-main",
+    title: originalTitle || undefined,
+    children: child,
+  }, "main");
   const content = hasChildren
     ? [
+        pendingDot,
         orchestratorToggleButton(jsx, childKey, expanded, count, true),
-        jsx("div", {
-          className: "t3-orchestrator-main",
-          title: originalTitle || undefined,
-          children: child,
-        }, "main"),
-      ]
-    : child;
+        mainNode,
+      ].filter(Boolean)
+    : pendingDot
+      ? [pendingDot, mainNode]
+      : child;
   const rowClasses = [
     "list-none",
     "t3-orchestrator-child",
@@ -3576,6 +3593,8 @@ export function orchestratorChildRow(jsx, orchestratorKey, childKey, child, {
     hasChildren ? "t3-orchestrator-has-children" : "",
     isActive ? "t3-active-row" : "",
     hasActiveDescendant ? "t3-active-ancestor" : "",
+    isPending ? "t3-pending-row" : "",
+    hasPendingDescendant ? "t3-pending-ancestor" : "",
   ].filter(Boolean).join(" ");
   return jsx("li", {
     className: rowClasses,
@@ -3590,6 +3609,8 @@ export function orchestratorChildRow(jsx, orchestratorKey, childKey, child, {
     ...(isSubagent ? { "data-t3-subagent": "true" } : {}),
     ...(isActive ? { "data-t3-active": "true", "data-active": "true" } : {}),
     ...(hasActiveDescendant ? { "data-t3-active-ancestor": "true" } : {}),
+    ...(isPending ? { "data-t3-pending": "true" } : {}),
+    ...(hasPendingDescendant ? { "data-t3-pending-ancestor": "true" } : {}),
     children: threadDragWrap(jsx, childKey, content),
   }, `orch-child:${orchestratorKey}:${childKey}`);
 }
@@ -3617,6 +3638,7 @@ export function subagentToggleRow(jsx, parentKey, expanded) {
 
 export function renderOrchestratorTree(jsx, parentKey, node, renderThreadRow, {
   compact = false,
+  pendingKeys = null,
 } = {}) {
   if (!node) return null;
   const visible = Array.isArray(node.visibleChildren) ? node.visibleChildren : [];
@@ -3625,6 +3647,15 @@ export function renderOrchestratorTree(jsx, parentKey, node, renderThreadRow, {
   const items = [];
   for (const child of visible) {
     const childCount = Array.isArray(child.children) ? child.children.length : 0;
+    const isPending = Boolean(
+      child.isPending ||
+      pendingKeys?.has?.(child.key) ||
+      child.thread?.hasPendingApprovals ||
+      child.thread?.hasPendingUserInput ||
+      Number(child.thread?.pendingRequestCount) > 0 ||
+      Boolean(child.thread?.hasPending)
+    );
+    const hasPendingDescendant = Boolean(child.hasPendingDescendant);
     items.push(
       orchestratorChildRow(
         jsx,
@@ -3637,12 +3668,14 @@ export function renderOrchestratorTree(jsx, parentKey, node, renderThreadRow, {
           originalTitle: child.thread?.title,
           isActive: Boolean(child.isActive),
           hasActiveDescendant: Boolean(child.hasActiveDescendant),
+          isPending,
+          hasPendingDescendant,
           expanded: Boolean(child.expanded),
           childCount,
         },
       ),
     );
-    const nested = renderOrchestratorTree(jsx, child.key, child, renderThreadRow, { compact });
+    const nested = renderOrchestratorTree(jsx, child.key, child, renderThreadRow, { compact, pendingKeys });
     if (nested) items.push(nested);
   }
   if (hasToggle) {
