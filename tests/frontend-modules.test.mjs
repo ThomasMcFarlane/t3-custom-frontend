@@ -1561,13 +1561,51 @@ test("sectionDragWrap renders hover three-dot menu button with no star icon acro
       assert.equal(getSidebarState().openMenu, null);
     }
 
-    // Popover style clamps cleanly on 360px mobile viewport without horizontal overflow.
+    // Popover style clamps cleanly on 360px mobile viewport without horizontal overflow (options and sort).
     const mobileStyle = sectionMenuPopoverStyle(
       { top: 40, right: 358, bottom: 72, left: 336 },
       { width: 360, height: 640 },
     );
     const mobileLeft = parseInt(mobileStyle.left, 10);
-    assert.ok(mobileLeft >= 8 && mobileLeft + 176 <= 352, `unexpected mobile left ${mobileLeft}`);
+    assert.ok(mobileLeft >= 8 && mobileLeft + 204 <= 352, `unexpected mobile left ${mobileLeft}`);
+
+    const mobileSortStyle = sectionMenuPopoverStyle(
+      { top: 40, right: 334, bottom: 72, left: 312 },
+      { width: 360, height: 640 },
+      "sort",
+    );
+    const mobileSortLeft = parseInt(mobileSortStyle.left, 10);
+    assert.ok(mobileSortLeft >= 8 && mobileSortLeft + 168 <= 352, `unexpected mobile sort left ${mobileSortLeft}`);
+
+    // Verify sort button click handler opens sort popover, sets aria-expanded, and re-click closes it.
+    const wrap = sectionDragWrap(jsx, "everything", "hdr");
+    const [sortBtn] = wrap.props.children[1].props.children;
+    let sortStopped = false;
+    let sortBlurred = false;
+    sortBtn.props.onClick({
+      stopPropagation: () => { sortStopped = true; },
+      currentTarget: {
+        blur: () => { sortBlurred = true; },
+        getBoundingClientRect: () => ({ top: 40, right: 216, bottom: 72, left: 194 }),
+      },
+    });
+    assert.equal(sortStopped, true);
+    assert.equal(sortBlurred, true);
+    assert.equal(getSidebarState().openMenu?.id, "everything");
+    assert.equal(getSidebarState().openMenu?.kind, "sort");
+    const wrapOpen = sectionDragWrap(jsx, "everything", "hdr");
+    const [sortBtnOpen, menuBtnOpen] = wrapOpen.props.children[1].props.children;
+    assert.equal(sortBtnOpen.props["aria-expanded"], true);
+    assert.equal(menuBtnOpen.props["aria-expanded"], false);
+    toggleSectionSortMenu("everything");
+    assert.equal(getSidebarState().openMenu, null);
+
+    // Verify CSS places .t3-section-sort-popover override after .t3-section-menu-popover at 168px.
+    const cssSrc = readFileSync(new URL("../src/chat-splits.css", import.meta.url), "utf8");
+    const baseIdx = cssSrc.indexOf(".t3-section-menu-popover {");
+    const sortIdx = cssSrc.indexOf(".t3-section-menu-popover.t3-section-sort-popover {");
+    assert.ok(baseIdx >= 0 && sortIdx > baseIdx, "sort popover rule must come after base popover rule");
+    assert.match(cssSrc, /\.t3-section-menu-popover\.t3-section-sort-popover\s*\{[^}]*width:\s*168px;/);
   });
 });
 

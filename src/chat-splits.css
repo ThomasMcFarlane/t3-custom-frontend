@@ -257,9 +257,6 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   width: 13px;
   height: 13px;
 }
-.t3-section-sort-popover {
-  min-width: 156px;
-}
 .t3-section-menu-popover {
   position: fixed;
   z-index: 100;
@@ -275,6 +272,17 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   background: var(--popover, var(--background));
   color: var(--popover-foreground, var(--foreground));
   box-shadow: 0 10px 28px color-mix(in srgb, #000 28%, transparent);
+}
+.t3-section-menu-popover.t3-section-sort-popover {
+  width: 168px;
+  min-width: 168px;
+}
+.t3-section-menu-group-label {
+  padding: 4px 10px 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  user-select: none;
 }
 .t3-section-menu-item {
   display: flex;
