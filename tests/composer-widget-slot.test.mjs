@@ -1012,14 +1012,16 @@ test("createRuntimeConfigStore loads server config, merges window/localStorage o
   );
 });
 
-test("readHostThemeCssVars reads host CSS tokens with fallbacks and buildWidgetContextMessage forwards cssVars", () => {
+test("readHostThemeCssVars reads host CSS tokens with Ergon semantic mappings and buildWidgetContextMessage forwards cssVars", () => {
   const tokenMap = {
     "--background": "#0f1117",
     "--secondary": "#1a1f2b",
+    "--accent": "#191a1d",
     "--border": "#2a3140",
     "--foreground": "#e6edf3",
     "--muted-foreground": "#8b949e",
     "--primary": "#7c5cff",
+    "--destructive": "#d45b5b",
   };
   const fakeDocument = { documentElement: {} };
   const fakeWindow = {
@@ -1034,6 +1036,7 @@ test("readHostThemeCssVars reads host CSS tokens with fallbacks and buildWidgetC
 
   const cssVars = readHostThemeCssVars(fakeDocument, fakeWindow);
   assert.ok(HOST_THEME_CSS_VARS.includes("--card"));
+  assert.ok(HOST_THEME_CSS_VARS.includes("--bg-elevated"));
   assert.deepEqual(cssVars, {
     "--card": "#0f1117",
     "--surface-2": "#1a1f2b",
@@ -1041,6 +1044,13 @@ test("readHostThemeCssVars reads host CSS tokens with fallbacks and buildWidgetC
     "--foreground": "#e6edf3",
     "--muted-foreground": "#8b949e",
     "--primary": "#7c5cff",
+    "--destructive": "#d45b5b",
+    "--bg-elevated": "#0f1117",
+    "--bg-hover": "#191a1d",
+    "--accent": "#7c5cff",
+    "--text": "#e6edf3",
+    "--text-muted": "#8b949e",
+    "--danger": "#d45b5b",
   });
   assert.equal(readHostThemeCssVars(null, null), null);
 
