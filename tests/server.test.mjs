@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, verify } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { createServer as createNetServer } from "node:net";
+import { connect as connectNet, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -56,6 +56,7 @@ async function withServer(extraEnv, run) {
     const env = {
       ...process.env,
       ASSET_DIR: workDir,
+      DRAIN_GRACE_MS: "0",
       FRONTEND_HOST: frontendHost,
       FRONTEND_PORT: String(frontendPort),
       METRICS_PORT: String(metricsPort),
@@ -98,12 +99,17 @@ async function withServer(extraEnv, run) {
 
     await run({
       baseUrl: `http://127.0.0.1:${frontendPort}`,
+      metricsUrl: `http://127.0.0.1:${metricsPort}`,
+      frontendHost,
+      frontendPort,
+      metricsPort,
+      serverProc,
       publicKey,
       workDir,
       getStderr: () => stderr,
     });
   } finally {
-    if (serverProc && serverProc.exitCode === null) {
+    if (serverProc && serverProc.exitCode === null && serverProc.signalCode === null) {
       serverProc.kill("SIGTERM");
       await new Promise((r) => serverProc.once("exit", r));
     }
@@ -264,6 +270,131 @@ test("GET /t3-infinity-config.json falls back safely and logs warning on malform
       assert.equal(payload.defaultWidgets.length, 1);
       assert.equal(payload.defaultWidgets[0].widgetId, "fallback");
       assert.match(getStderr(), /failed to load config file/i);
+    },
+  );
+});
+
+function runHealthProbe(args, env) {
+  return new Promise((resolveProbe) => {
+    const proc = spawn(process.execPath, [join(rootDir, "src/health.mjs"), ...args], {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    proc.stderr.on("data", (chunk) => {
+      stderr += chunk.toString();
+    });
+    proc.once("exit", (code) => resolveProbe({ code, stderr }));
+  });
+}
+
+test("mo-cbcx5p: SIGTERM ends watches immediately, refuses late watches, flips /readyz to 503, and drains signed assets", async () => {
+  await withServer(
+    () => ({ DRAIN_GRACE_MS: "2500", DRAIN_FORCE_CLOSE_MS: "250" }),
+    async ({ baseUrl, metricsUrl, frontendHost, frontendPort, metricsPort, serverProc }) => {
+      const probeEnv = {
+        ...process.env,
+        POD_IP: "127.0.0.1",
+        FRONTEND_HOST: frontendHost,
+        FRONTEND_PORT: String(frontendPort),
+        METRICS_PORT: String(metricsPort),
+      };
+
+      // Before SIGTERM: both readiness and liveness are healthy.
+      assert.equal((await fetch(`${metricsUrl}/readyz`)).status, 200);
+      assert.equal((await fetch(`${metricsUrl}/healthz`)).status, 200);
+      assert.equal((await runHealthProbe(["--readiness"], probeEnv)).code, 0);
+      assert.equal((await runHealthProbe(["--liveness"], probeEnv)).code, 0);
+
+      // Start an SSE watch before SIGTERM so we verify it closes immediately on SIGTERM.
+      const watchController = new AbortController();
+      const watchRes = await fetch(`${baseUrl}/@t3code/desktop-frontend`, {
+        headers: { [challengeHeader]: "11223344556677889900aabbccddeeff" },
+        signal: watchController.signal,
+      });
+      assert.equal(watchRes.status, 200);
+      const watchReader = watchRes.body.getReader();
+      const firstChunk = await watchReader.read();
+      assert.equal(firstChunk.done, false);
+
+      const exitPromise = new Promise((resolveExit) => serverProc.once("exit", resolveExit));
+      const sigtermAt = Date.now();
+      serverProc.kill("SIGTERM");
+      // Duplicate SIGTERM must be ignored rather than terminating immediately.
+      serverProc.kill("SIGTERM");
+
+      // Active watch ends promptly on SIGTERM so T3 Desktop reconnects to the surge pod.
+      const endChunk = await watchReader.read();
+      assert.equal(endChunk.done, true);
+      assert.ok(Date.now() - sigtermAt < 1500, "existing watch should close immediately on SIGTERM");
+
+      // Immediately after SIGTERM: /readyz and --readiness fail, late watches return 503 with Connection: close.
+      assert.equal((await fetch(`${metricsUrl}/readyz`)).status, 503);
+      assert.equal((await fetch(`${metricsUrl}/healthz`)).status, 200);
+      const readyDuringDrain = await runHealthProbe(["--readiness"], probeEnv);
+      assert.notEqual(readyDuringDrain.code, 0);
+
+      const lateWatch = await fetch(`${baseUrl}/@t3code/desktop-frontend`, {
+        headers: { [challengeHeader]: "223344556677889900aabbccddeeff11" },
+      });
+      assert.equal(lateWatch.status, 503);
+      assert.equal(lateWatch.headers.get("connection"), "close");
+
+      // Signed assets and invalid requests continue serving with Connection: close during drain.
+      const docDuringDrain = await fetch(`${baseUrl}/`, {
+        headers: { [challengeHeader]: "aabbccddeeff00112233445566778899" },
+      });
+      assert.equal(docDuringDrain.status, 200);
+      assert.equal(docDuringDrain.headers.get("connection"), "close");
+      assert.match(await docDuringDrain.text(), /<body>ok<\/body>/);
+
+      const badDuringDrain = await fetch(`${baseUrl}/`);
+      assert.equal(badDuringDrain.status, 404);
+      assert.equal(badDuringDrain.headers.get("connection"), "close");
+
+      // Drain window completes and process exits 0.
+      const exitCode = await exitPromise;
+      assert.equal(exitCode, 0);
+    },
+  );
+});
+
+test("mo-cbcx5p R2: blank DRAIN_GRACE_MS keeps default drain and stalled socket exits via SIGINT force-close", async () => {
+  await withServer(
+    () => ({ DRAIN_GRACE_MS: "   " }),
+    async ({ baseUrl, serverProc }) => {
+      serverProc.kill("SIGTERM");
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(serverProc.exitCode, null, "blank DRAIN_GRACE_MS must not exit immediately");
+      const doc = await fetch(`${baseUrl}/`, {
+        headers: { [challengeHeader]: "aabbccddeeff00112233445566778899" },
+      });
+      assert.equal(doc.status, 200);
+      assert.equal(doc.headers.get("connection"), "close");
+      await doc.text();
+      serverProc.kill("SIGKILL");
+      await new Promise((r) => serverProc.once("exit", r));
+    },
+  );
+
+  await withServer(
+    () => ({ DRAIN_GRACE_MS: "100", DRAIN_FORCE_CLOSE_MS: "150" }),
+    async ({ frontendPort, frontendHost, serverProc }) => {
+      // Open a raw socket with an incomplete/stalled request so closeIdleConnections alone would wait.
+      const socket = connectNet(frontendPort, "127.0.0.1");
+      await new Promise((resolveConnect, rejectConnect) => {
+        socket.once("connect", resolveConnect);
+        socket.once("error", rejectConnect);
+      });
+      socket.write(`GET / HTTP/1.1\r\nHost: ${frontendHost}\r\n`);
+
+      const exitPromise = new Promise((resolveExit) => serverProc.once("exit", resolveExit));
+      const startedAt = Date.now();
+      serverProc.kill("SIGINT");
+      const exitCode = await exitPromise;
+      socket.destroy();
+      assert.equal(exitCode, 0);
+      assert.ok(Date.now() - startedAt < 3000, "stalled socket should be force-closed promptly");
     },
   );
 });

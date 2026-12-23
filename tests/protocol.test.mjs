@@ -84,6 +84,7 @@ test("server.mjs serves signed assets and passes health.mjs verification", async
       env: {
         ...process.env,
         ASSET_DIR: workDir,
+        DRAIN_GRACE_MS: "0",
         FRONTEND_HOST: frontendHost,
         FRONTEND_PORT: String(frontendPort),
         METRICS_PORT: String(metricsPort),
@@ -122,6 +123,7 @@ test("server.mjs serves signed assets and passes health.mjs verification", async
           POD_IP: "127.0.0.1",
           FRONTEND_HOST: frontendHost,
           FRONTEND_PORT: String(frontendPort),
+          METRICS_PORT: String(metricsPort),
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
