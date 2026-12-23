@@ -60,6 +60,25 @@ export function detectInboxThread(threadKey, threadShells) {
   return false;
 }
 
+function deriveRepoSlugFromWorkspace(workspaceRoot) {
+  if (typeof workspaceRoot !== "string" || !workspaceRoot.trim()) return null;
+  const normalised = workspaceRoot.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const worktreeMatch = normalised.match(/\/\.worktrees\/([^/]+)\/[^/]+\/([^/]+)(?:\/|$)/);
+  if (worktreeMatch) {
+    return `${worktreeMatch[1]}/${worktreeMatch[2]}`;
+  }
+  const repoMatch = normalised.match(/\/repositories\/([^/.][^/]*)\/([^/]+?)(?:\.git)?(?:\/|$)/);
+  if (repoMatch) {
+    return `${repoMatch[1]}/${repoMatch[2]}`;
+  }
+  return null;
+}
+
+export function faviconLookupKey(project) {
+  if (!project || typeof project !== "object") return "";
+  return `${project.environmentId ?? ""}\0${project.workspaceRoot ?? ""}\0${project.faviconPath ?? ""}`;
+}
+
 function projectKeyForProject(project) {
   if (!project || typeof project !== "object") return null;
   const repo = project.repositoryIdentity;
@@ -69,10 +88,22 @@ function projectKeyForProject(project) {
   if (typeof repo?.slug === "string" && repo.slug.trim()) {
     return repo.slug.trim();
   }
+  const wsSlug = deriveRepoSlugFromWorkspace(project.workspaceRoot);
+  if (wsSlug) return wsSlug;
   if (typeof project.title === "string" && project.title.trim()) {
     return project.title.trim();
   }
   return project.id ?? null;
+}
+
+function appendToMultiMap(map, key, value) {
+  if (!key) return;
+  let list = map.get(key);
+  if (!list) {
+    list = [];
+    map.set(key, list);
+  }
+  if (!list.includes(value)) list.push(value);
 }
 
 export function buildProjectLookup(projects) {
@@ -80,23 +111,56 @@ export function buildProjectLookup(projects) {
   const byKeyLower = new Map();
   const byTitleLower = new Map();
   const byRepoLower = new Map();
+  const byKeyAll = new Map();
+  const byTitleAll = new Map();
+  const byRepoAll = new Map();
 
   for (const project of Array.isArray(projects) ? projects : []) {
     if (!project || typeof project !== "object") continue;
     if (project.id) byId.set(String(project.id), project);
     const key = projectKeyForProject(project);
-    if (key) byKeyLower.set(key.toLowerCase(), project);
+    if (key) {
+      const lower = key.toLowerCase();
+      if (!byKeyLower.has(lower)) byKeyLower.set(lower, project);
+      appendToMultiMap(byKeyAll, lower, project);
+    }
     if (typeof project.title === "string" && project.title.trim()) {
-      byTitleLower.set(project.title.trim().toLowerCase(), project);
+      const lower = project.title.trim().toLowerCase();
+      if (!byTitleLower.has(lower)) byTitleLower.set(lower, project);
+      appendToMultiMap(byTitleAll, lower, project);
     }
-    const nwo = project.repositoryIdentity?.nameWithOwner;
-    if (typeof nwo === "string" && nwo.trim()) {
-      byRepoLower.set(nwo.trim().toLowerCase(), project);
+    const repoCandidates = [
+      project.repositoryIdentity?.nameWithOwner,
+      project.repositoryIdentity?.slug,
+      deriveRepoSlugFromWorkspace(project.workspaceRoot),
+    ];
+    for (const repoCandidate of repoCandidates) {
+      if (typeof repoCandidate === "string" && repoCandidate.trim()) {
+        const lower = repoCandidate.trim().toLowerCase();
+        if (!byRepoLower.has(lower)) byRepoLower.set(lower, project);
+        appendToMultiMap(byRepoAll, lower, project);
+      }
     }
-    const slug = project.repositoryIdentity?.slug;
-    if (typeof slug === "string" && slug.trim()) {
-      byRepoLower.set(slug.trim().toLowerCase(), project);
+  }
+
+  function findAll({ projectId = null, projectKey = null, sourceId = null, label = null } = {}) {
+    const matches = [];
+    const seen = new Set();
+    const push = (proj) => {
+      if (proj && !seen.has(proj)) {
+        seen.add(proj);
+        matches.push(proj);
+      }
+    };
+    if (projectId && byId.has(String(projectId))) push(byId.get(String(projectId)));
+    for (const candidate of [projectKey, sourceId, label]) {
+      if (typeof candidate !== "string" || !candidate.trim()) continue;
+      const lower = candidate.trim().toLowerCase();
+      for (const p of byRepoAll.get(lower) ?? []) push(p);
+      for (const p of byKeyAll.get(lower) ?? []) push(p);
+      for (const p of byTitleAll.get(lower) ?? []) push(p);
     }
+    return matches;
   }
 
   return {
@@ -104,16 +168,9 @@ export function buildProjectLookup(projects) {
     byKeyLower,
     byTitleLower,
     byRepoLower,
-    find({ projectId = null, projectKey = null, sourceId = null, label = null } = {}) {
-      if (projectId && byId.has(String(projectId))) return byId.get(String(projectId));
-      for (const candidate of [projectKey, sourceId, label]) {
-        if (typeof candidate !== "string" || !candidate.trim()) continue;
-        const lower = candidate.trim().toLowerCase();
-        if (byRepoLower.has(lower)) return byRepoLower.get(lower);
-        if (byKeyLower.has(lower)) return byKeyLower.get(lower);
-        if (byTitleLower.has(lower)) return byTitleLower.get(lower);
-      }
-      return null;
+    findAll,
+    find(query = {}) {
+      return findAll(query)[0] ?? null;
     },
   };
 }
@@ -180,25 +237,39 @@ export function resolveProjectIconUrl({
   source,
   projectLookup,
   faviconCache = null,
+  resolvedFavicons = null,
 }) {
-  const project = projectLookup?.find({
+  const query = {
     projectKey: source?.projectKey ?? null,
     sourceId: source?.sourceId ?? null,
     label: source?.label ?? null,
-  });
+  };
+  const candidates =
+    typeof projectLookup?.findAll === "function"
+      ? projectLookup.findAll(query)
+      : [projectLookup?.find?.(query)].filter(Boolean);
 
-  if (project && faviconCache && typeof faviconCache.peek === "function") {
-    try {
-      const cached = faviconCache.peek({
-        environmentId: project.environmentId,
-        cwd: project.workspaceRoot,
-        faviconPath: project.faviconPath,
-      });
-      if (typeof cached === "string" && isSafeIconUrl(cached)) {
-        return cached;
+  for (const project of candidates) {
+    if (!project) continue;
+    if (resolvedFavicons && typeof resolvedFavicons.get === "function") {
+      const resolved = resolvedFavicons.get(faviconLookupKey(project));
+      if (typeof resolved === "string" && isSafeIconUrl(resolved)) {
+        return resolved;
       }
-    } catch {
-      // Ignore favicon cache errors.
+    }
+    if (faviconCache && typeof faviconCache.peek === "function") {
+      try {
+        const cached = faviconCache.peek({
+          environmentId: project.environmentId,
+          cwd: project.workspaceRoot,
+          faviconPath: project.faviconPath,
+        });
+        if (typeof cached === "string" && isSafeIconUrl(cached)) {
+          return cached;
+        }
+      } catch {
+        // Ignore favicon cache errors.
+      }
     }
   }
 
@@ -405,6 +476,7 @@ export function mapT3RowsToRailEntries({
   threadShells = [],
   attentionEntries = [],
   faviconCache = null,
+  resolvedFavicons = null,
 }) {
   if (!Array.isArray(rows) || rows.length === 0) return [];
   const projectLookup = includeIcons ? buildProjectLookup(projects) : null;
@@ -461,6 +533,7 @@ export function mapT3RowsToRailEntries({
           source: marker,
           projectLookup,
           faviconCache,
+          resolvedFavicons,
         });
         entries.push({
           id: row.id || `row-${rowIndex}`,
@@ -598,6 +671,8 @@ export function T3TranscriptRail({
   threadShellsAtom = null,
   useAtomValue = null,
   faviconCache = null,
+  faviconAtomFamily = null,
+  atomRegistry = null,
   onBeforeJump = null,
   onWheel = null,
   markerCache = getSharedMarkerCache(),
@@ -632,6 +707,8 @@ export function T3TranscriptRail({
   );
 
   const [markerRevision, setMarkerRevision] = useState(0);
+  const [faviconRevision, setFaviconRevision] = useState(0);
+  const resolvedFaviconsRef = useRef(new Map());
   const hostRef = useRef(null);
   const viewRef = useRef(null);
   const userMovedRef = useRef(false);
@@ -663,6 +740,20 @@ export function T3TranscriptRail({
     });
   }, [threadKey, markerCache]);
 
+  // Hydrate IndexedDB-backed favicon cache on mount so cached project logos resolve immediately.
+  useEffect(() => {
+    if (!isInbox || !faviconCache || typeof faviconCache.hydrate !== "function") return;
+    let cancelled = false;
+    Promise.resolve(faviconCache.hydrate())
+      .then(() => {
+        if (!cancelled) setFaviconRevision((n) => n + 1);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isInbox, faviconCache]);
+
   const model = useMemo(() => {
     const entries = mapT3RowsToRailEntries({
       rows,
@@ -673,6 +764,7 @@ export function T3TranscriptRail({
       threadShells,
       attentionEntries,
       faviconCache,
+      resolvedFavicons: resolvedFaviconsRef.current,
     });
     return buildRailModel(entries, getSeenSet(threadKey));
   }, [
@@ -685,7 +777,94 @@ export function T3TranscriptRail({
     attentionEntries,
     faviconCache,
     markerRevision,
+    faviconRevision,
   ]);
+
+  // Subscribe to upstream project-favicon atoms ($8n) for every project shown on the rail
+  // so project logos load asynchronously even if the sidebar row has not been scrolled into view.
+  const faviconTargets = useMemo(() => {
+    if (!isInbox || !model.srcTurns.length || !Array.isArray(projects) || projects.length === 0) {
+      return [];
+    }
+    const lookup = buildProjectLookup(projects);
+    const byKey = new Map();
+    for (const turn of model.srcTurns) {
+      const src = turn.source;
+      if (!src) continue;
+      for (const proj of lookup.findAll({
+        projectKey: src.projectKey ?? null,
+        sourceId: src.sourceId ?? null,
+        label: src.label ?? null,
+      })) {
+        if (!proj?.environmentId || !proj?.workspaceRoot) continue;
+        const key = faviconLookupKey(proj);
+        if (!byKey.has(key)) byKey.set(key, proj);
+      }
+    }
+    return [...byKey.values()];
+  }, [isInbox, model.srcTurns, projects]);
+
+  const faviconTargetsSignature = useMemo(
+    () => faviconTargets.map(faviconLookupKey).join("\n"),
+    [faviconTargets],
+  );
+
+  useEffect(() => {
+    if (
+      !isInbox ||
+      !faviconTargets.length ||
+      typeof faviconAtomFamily !== "function" ||
+      !atomRegistry ||
+      typeof atomRegistry.subscribe !== "function"
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const unsubs = [];
+
+    const recordUrl = (key, rawUrl) => {
+      if (cancelled) return;
+      const nextUrl = typeof rawUrl === "string" && isSafeIconUrl(rawUrl) ? rawUrl.trim() : null;
+      const prevUrl = resolvedFaviconsRef.current.get(key) ?? null;
+      if (nextUrl === prevUrl) return;
+      if (nextUrl) {
+        resolvedFaviconsRef.current.set(key, nextUrl);
+      } else {
+        resolvedFaviconsRef.current.delete(key);
+      }
+      setFaviconRevision((n) => n + 1);
+    };
+
+    for (const proj of faviconTargets) {
+      const key = faviconLookupKey(proj);
+      try {
+        const atom = faviconAtomFamily({
+          environmentId: proj.environmentId,
+          cwd: proj.workspaceRoot,
+          faviconPath: proj.faviconPath ?? null,
+        });
+        const unsub = atomRegistry.subscribe(
+          atom,
+          (value) => recordUrl(key, value),
+          { immediate: true },
+        );
+        if (typeof unsub === "function") unsubs.push(unsub);
+      } catch {
+        // Ignore individual atom subscription errors.
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      for (const unsub of unsubs) {
+        try {
+          unsub();
+        } catch {
+          // Ignore unsubscribe errors.
+        }
+      }
+    };
+  }, [isInbox, faviconTargetsSignature, faviconAtomFamily, atomRegistry]);
 
   modelRef.current = model;
 

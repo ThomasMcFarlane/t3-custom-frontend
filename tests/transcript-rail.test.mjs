@@ -18,8 +18,11 @@ import {
   WIDGET_PROTOCOL,
 } from "../src/t3-composer-bridge.mjs";
 import {
+  buildProjectLookup,
   detectInboxThread,
+  faviconLookupKey,
   mapT3RowsToRailEntries,
+  resolveProjectIconUrl,
 } from "../src/t3-transcript-rail.mjs";
 
 function createMemoryStorage() {
@@ -375,6 +378,12 @@ test("mapT3RowsToRailEntries enforces 4-tier attribution on Inbox and ticks-only
 test("isSafeIconUrl and generateMonogramSvg produce safe deterministic output", () => {
   assert.equal(isSafeIconUrl("https://example.com/a.png"), true);
   assert.equal(isSafeIconUrl("data:image/png;base64,abc"), true);
+  assert.equal(isSafeIconUrl("data:image/jpeg;base64,abc"), true);
+  assert.equal(isSafeIconUrl("data:image/gif;base64,abc"), true);
+  assert.equal(isSafeIconUrl("data:image/avif;base64,abc"), true);
+  assert.equal(isSafeIconUrl("/api/assets/favicon.png"), true);
+  assert.equal(isSafeIconUrl("blob:http://100.69.199.83:5173/abc-123"), true);
+  assert.equal(isSafeIconUrl("//evil.example.com/a.png"), false);
   assert.equal(isSafeIconUrl("javascript:alert(1)"), false);
   assert.equal(isSafeIconUrl("data:text/html;base64,abc"), false);
 
@@ -455,4 +464,37 @@ test("mapT3RowsToRailEntries attributes user-role cross-thread agent messages an
   assert.equal(model.srcTurns[0].source.summary, "PR #45 merged and live.");
   assert.equal(model.srcTurns[1].source.sourceId, "DynacomSolutions/Momento");
   assert.equal(model.srcTurns[1].source.summary, "Building /embed/panel now.");
+});
+
+test("resolveProjectIconUrl supports async resolvedFavicons, workspace-derived slugs, and multi-env fallback (mo-z2zyvl)", () => {
+  const projects = [
+    {
+      id: "proj-mo-hq1",
+      environmentId: "hq1",
+      title: "Momento",
+      workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/Momento",
+      faviconPath: null,
+    },
+    {
+      id: "proj-mo-hq0",
+      environmentId: "hq0",
+      title: "Momento",
+      workspaceRoot: "/home/Storage/Projects/repositories/.worktrees/DynacomSolutions/t1/Momento",
+      faviconPath: "favicon.png",
+    },
+  ];
+  const lookup = buildProjectLookup(projects);
+  assert.equal(lookup.findAll({ projectKey: "DynacomSolutions/Momento" }).length, 2);
+
+  // When hq1 has no cached favicon, falls back to hq0's resolved favicon from atom subscription.
+  const resolvedFavicons = new Map([
+    [faviconLookupKey(projects[1]), "/api/assets/momento-favicon.png"],
+  ]);
+  const url = resolveProjectIconUrl({
+    source: { sourceId: "DynacomSolutions/Momento", projectKey: "DynacomSolutions/Momento", label: "Momento" },
+    projectLookup: lookup,
+    faviconCache: { peek: () => null },
+    resolvedFavicons,
+  });
+  assert.equal(url, "/api/assets/momento-favicon.png");
 });

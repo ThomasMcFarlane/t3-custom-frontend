@@ -18,7 +18,7 @@ export const SRC_STATE_LABELS = Object.freeze({
 });
 
 export const SAFE_ICON_URL_PATTERN =
-  /^(?:https?:\/\/|data:image\/(?:png|svg\+xml|webp|x-icon|vnd\.microsoft\.icon);base64,)/i;
+  /^(?:https?:\/\/|blob:|\/(?!\/)|data:image\/(?:png|jpeg|jpg|gif|webp|avif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,)/i;
 
 const UNSAFE_ID_PATTERN = /[\u0000-\u001f\u007f]/;
 const MONOGRAM_PALETTE = Object.freeze([
@@ -43,7 +43,11 @@ export function compactText(text, maxLength = 0) {
 export function isSafeIconUrl(url) {
   if (typeof url !== "string") return false;
   const trimmed = url.trim();
-  return trimmed.length > 0 && SAFE_ICON_URL_PATTERN.test(trimmed);
+  return (
+    trimmed.length > 0 &&
+    !UNSAFE_ID_PATTERN.test(trimmed) &&
+    SAFE_ICON_URL_PATTERN.test(trimmed)
+  );
 }
 
 export function normaliseMarkerState(state) {

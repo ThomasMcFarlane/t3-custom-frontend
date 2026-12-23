@@ -31,6 +31,8 @@ def transform_timeline_bundle(code: str) -> str:
     """Mount T3TranscriptRail in ReadOnlyThreadTimeline and tag html-render rows."""
     code = _inject_named_import(code, PIERRE_IMPORT_RE, "db", "trialRailProjects", "PierreEntryIcon")
     code = _inject_named_import(code, OWNER_IMPORT_RE, "qa", "trialRailFaviconCache", "ownerWindow")
+    code = _inject_named_import(code, OWNER_IMPORT_RE, "Zr", "trialRailFaviconAtom", "ownerWindow")
+    code = _inject_named_import(code, OWNER_IMPORT_RE, "aD", "trialRailAtomRegistry", "ownerWindow")
 
     # Tag html-render containers with attachmentId and rowId so postMessage timeline_marker
     # events from html-render iframes can be mapped back to their virtualized row.
@@ -59,9 +61,10 @@ def transform_timeline_bundle(code: str) -> str:
     replacement = (
         f"let {var_name}=(0,{jsx_ns}.jsx)(T3TranscriptRail,{{"
         f"React:$,jsx:{jsx_ns}.jsx,"
-        f"railRef:Fi,containerRef:co,listRef:N,rows:or,threadKey:K,"
+        f"railRef:Fi,containerRef:co,listRef:N,rows:or,threadKey:jt||K,"
         f"projectsAtom:trialRailProjects.projectsAtom,threadShellsAtom:ea.threadShellsAtom,"
         f"useAtomValue:sr,faviconCache:trialRailFaviconCache,"
+        f"faviconAtomFamily:trialRailFaviconAtom,atomRegistry:trialRailAtomRegistry,"
         f"onBeforeJump:Wr,onWheel:ys}});"
     )
     code = code[: mm.start()] + replacement + code[mm.end() :]
