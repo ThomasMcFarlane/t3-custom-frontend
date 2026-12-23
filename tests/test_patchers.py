@@ -194,8 +194,10 @@ class PatcherTests(unittest.TestCase):
             build_assets,
         )
         self.assertIn("routeRowThreadKey:nn,trialRouteThreadKey:Vt,", build_assets)
-        self.assertIn("trialActiveKey=resolveActiveHighlightKey(Vt,nn,", build_assets)
+        self.assertIn("trialActiveKey=resolveActiveHighlightKey(e.trialRouteThreadKey,l,", build_assets)
+        self.assertIn("trialRenderedThreadKeys,trialActiveKey,", build_assets)
         self.assertIn("isActive:trialActiveKey===i,revealRef:trialActiveKey===i?pn:void 0,isRouteThread:Vt===i,", build_assets)
+        self.assertIn("routeThreadKey:trialActiveKey,", build_assets)
         self.assertIn("buildPendingDisplayGroups(", build_assets)
 
         patch_pending = (SRC / "patch-pending.py").read_text()
@@ -737,6 +739,195 @@ class PatcherTests(unittest.TestCase):
             mjs.write_text(transformed)
             res = subprocess.run(["node", "--check", str(mjs)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_fde_injected_trial_identifiers_are_declared_in_enclosing_scope(self):
+        """Catch ReferenceError bugs where an injected trial* binding is referenced
+        outside the block/IIFE where it was declared (regression for mo-u9mgmm)."""
+        import re
+
+        build_assets = (SRC / "build-assets.py").read_text()
+        # trialActiveKey must be returned by Yue and destructured at top-level of fde,
+        # NOT declared inside the children:[(()=>{...})()] IIFE.
+        iife_line = next(
+            line for line in build_assets.splitlines()
+            if "trialBaseRow=(t,n,r,inTrialShelf=false" in line
+        )
+        self.assertNotIn("trialActiveKey=", iife_line)
+        self.assertIn("trialRenderedThreadKeys,trialActiveKey,", build_assets)
+
+        # Verify against a realistic Yue + fde snippet where routeThreadKey:nn appears
+        # on Bue BEFORE the children:[(()=>{ ... t=(t,n,r)=>{...} ... })()] IIFE.
+        def check_trial_bindings_in_scope(js_code: str, imported_names: set[str]):
+            # Tokenize string-safely and track lexical block scopes for `trial[A-Z]\w*`
+            # identifiers (excluding property accesses `.trialX` and object keys `trialX:`).
+            scopes = [set(imported_names)]
+            i = 0
+            n = len(js_code)
+            in_str = None
+            esc = False
+            ident_re = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+            # Walk tokens while tracking brace depth and bindings declared in each block.
+            while i < n:
+                ch = js_code[i]
+                if in_str:
+                    if esc:
+                        esc = False
+                    elif ch == "\\":
+                        esc = True
+                    elif ch == in_str:
+                        in_str = None
+                    i += 1
+                    continue
+                if ch in ("'", '"', "`"):
+                    in_str = ch
+                    i += 1
+                    continue
+                if ch == "{":
+                    scopes.append(set())
+                    i += 1
+                    continue
+                if ch == "}":
+                    if len(scopes) > 1:
+                        scopes.pop()
+                    i += 1
+                    continue
+                if ch.isalpha() or ch in ("_", "$"):
+                    m = ident_re.match(js_code, i)
+                    tok = m.group(0)
+                    start, end = m.start(), m.end()
+                    i = end
+                    if not tok.startswith("trial") or len(tok) <= 5 or not tok[5].isupper():
+                        continue
+                    # Look behind (skipping whitespace) for `.` (property access)
+                    j = start - 1
+                    while j >= 0 and js_code[j].isspace():
+                        j -= 1
+                    prev_ch = js_code[j] if j >= 0 else ""
+                    if prev_ch == ".":
+                        continue
+                    # Look ahead (skipping whitespace) for `:` (object literal key or destructuring key)
+                    k = end
+                    while k < n and js_code[k].isspace():
+                        k += 1
+                    next_ch = js_code[k] if k < n else ""
+                    next2 = js_code[k:k+2]
+                    # Object property key (`trialFoo: val`) unless preceded by destructuring?
+                    # In `snoozeNow:er,trialActiveKey,trialPendingRequests:trialPending`,
+                    # `trialActiveKey` is followed by `,` (shorthand destructuring binding),
+                    # and `trialPendingRequests:` is a key (followed by `:trialPending`).
+                    if next_ch == ":" and prev_ch in ("{", ","):
+                        continue
+                    # Declaration sites:
+                    # 1) `trialX=` (var/let/const declarator or default param, not `==` or `===`)
+                    # 2) `prop:trialX` (destructuring alias)
+                    # 3) `{...,trialX,...}=` (shorthand destructuring in `let {...,trialX,...}=`)
+                    # 4) `function trialX(`
+                    def is_inside_destructuring_object(pos: int) -> bool:
+                        depth = 1
+                        p = pos
+                        while p < n and depth > 0:
+                            if js_code[p] == "{":
+                                depth += 1
+                            elif js_code[p] == "}":
+                                depth -= 1
+                            p += 1
+                        while p < n and js_code[p].isspace():
+                            p += 1
+                        return p < n and js_code[p] == "=" and js_code[p:p+2] != "=="
+
+                    is_decl = False
+                    in_destruct = False
+                    if next_ch == "=" and next2 != "==" and next2 != "=>":
+                        is_decl = True
+                    elif prev_ch == ":" and next_ch in (",", "}", "=") and is_inside_destructuring_object(k):
+                        is_decl = True
+                        in_destruct = True
+                    elif prev_ch in (",", "{") and next_ch in (",", "}") and is_inside_destructuring_object(k):
+                        is_decl = True
+                        in_destruct = True
+                    if is_decl:
+                        # For `let {a:trialX,trialY}=...`, the `{` pushed a temporary scope; register in parent scope.
+                        if in_destruct and len(scopes) >= 2:
+                            scopes[-2].add(tok)
+                        else:
+                            scopes[-1].add(tok)
+                        continue
+                    # Otherwise it's a reference: must be declared in some active enclosing scope!
+                    if not any(tok in sc for sc in scopes):
+                        snippet = js_code[max(0, start - 60):min(n, end + 60)]
+                        raise AssertionError(
+                            f"Undeclared/out-of-scope injected identifier {tok!r} at offset {start}: ...{snippet}..."
+                        )
+                    continue
+                i += 1
+
+        # Negative test: prove the checker catches the exact mo-u9mgmm bug!
+        broken_fde = (
+            "function fde(e){"
+            "let {snoozeNow:er,trialRenderedThreadKeys}=Wn;"
+            "return Bue({routeThreadKey:trialActiveKey,children:[(()=>{let e=1,trialActiveKey=2;return isActive(trialActiveKey);})()]});"
+            "}"
+        )
+        with self.assertRaises(AssertionError) as ctx:
+            check_trial_bindings_in_scope(broken_fde, set())
+        self.assertIn("trialActiveKey", str(ctx.exception))
+
+        # Positive test: fixed fde passes!
+        fixed_fde = (
+            "function fde(e){"
+            "let {snoozeNow:er,trialRenderedThreadKeys,trialActiveKey}=Wn;"
+            "return Bue({routeThreadKey:trialActiveKey,children:[(()=>{let e=1,trialBaseRow=2;return isActive(trialActiveKey);})()]});"
+            "}"
+        )
+        check_trial_bindings_in_scope(fixed_fde, set())
+
+        # If the cached upstream 0.1.17 client exists locally, build it and run the
+        # scope checker directly on the real patched `fde` function!
+        upstream_0117 = Path("/home/Storage/Projects/repositories/.data/ThomasMcFarlane/t3-custom-frontend/upstream-0.1.17/client")
+        if upstream_0117.is_dir():
+            with tempfile.TemporaryDirectory() as tmp:
+                res = subprocess.run(
+                    [sys.executable, str(SRC / "build-assets.py"), str(upstream_0117), tmp],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                main_js = next((Path(tmp) / "client" / "assets").glob("main-*.js")).read_text()
+                fde_start = main_js.index("function fde(")
+                # Extract fde body
+                brace_i = main_js.index("{", fde_start)
+                depth = 0
+                in_s = None
+                es = False
+                for idx in range(brace_i, len(main_js)):
+                    c = main_js[idx]
+                    if in_s:
+                        if es:
+                            es = False
+                        elif c == "\\":
+                            es = True
+                        elif c == in_s:
+                            in_s = None
+                    else:
+                        if c in ("'", '"', "`"):
+                            in_s = c
+                        elif c == "{":
+                            depth += 1
+                        elif c == "}":
+                            depth -= 1
+                            if depth == 0:
+                                fde_body = main_js[fde_start:idx + 1]
+                                break
+                imported = {
+                    "trialPendingThreadKeys",
+                    "trialVisibleChildKeys",
+                    "trialPartitionSidebar",
+                    "trialUsePendingRequests",
+                    "trialUseThreadShells",
+                    "trialUseProjects",
+                }
+                check_trial_bindings_in_scope(fde_body, imported)
+
 
 
 if __name__ == "__main__":
