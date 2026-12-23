@@ -1248,11 +1248,11 @@ test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px
 
   // 2. {thread} template token expansion + URL encoding
   const expanded = expandWidgetUrlTemplate(
-    "https://momento.dynacom.dev/embed/pinned-feed?scope={scope}&t={thread}",
+    "https://widgets.example.com/embed/pinned-feed?scope={scope}&t={thread}",
     {
       chatKey: "hq0:mcp:launch:abc/1",
       threadId: "mcp:launch:abc/1",
-      projectKey: "DynacomSolutions/Momento",
+      projectKey: "Org/Repo",
       scope: "thread",
       theme: "dark",
     },
@@ -1260,7 +1260,7 @@ test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px
   const templated = buildEmbedUrl(expanded, {
     chatKey: "hq0:mcp:launch:abc/1",
     threadId: "mcp:launch:abc/1",
-    projectKey: "DynacomSolutions/Momento",
+    projectKey: "Org/Repo",
     scope: "thread",
     theme: "dark",
   });
@@ -1270,8 +1270,22 @@ test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px
   assert.equal(parsedTemplated.searchParams.get("thread"), "mcp:launch:abc/1");
   assert.equal(parsedTemplated.searchParams.get("thread_id"), "mcp:launch:abc/1");
 
+  // Explicit scope/thread query params in a pinned URL are preserved (e.g. ?scope=all)
+  const explicitScopeUrl = new URL(buildEmbedUrl(
+    "https://widgets.example.com/embed/pinned-feed?scope=all&thread=custom-ref",
+    {
+      chatKey: "hq0:t-1",
+      threadId: "t-1",
+      scope: "thread",
+      theme: "dark",
+    },
+  ));
+  assert.equal(explicitScopeUrl.searchParams.get("scope"), "all");
+  assert.equal(explicitScopeUrl.searchParams.get("thread"), "custom-ref");
+  assert.equal(explicitScopeUrl.searchParams.get("thread_id"), "t-1");
+
   // 3. buildEmbedUrl with inbox and project scopes
-  const inboxUrl = new URL(buildEmbedUrl("https://momento.dynacom.dev/embed/pinned-feed", {
+  const inboxUrl = new URL(buildEmbedUrl("https://widgets.example.com/embed/pinned-feed", {
     chatKey: "hq0:inbox-1",
     threadId: "inbox-1",
     scope: "inbox",
@@ -1280,15 +1294,15 @@ test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px
   assert.equal(inboxUrl.searchParams.get("scope"), "inbox");
   assert.equal(inboxUrl.searchParams.get("thread"), "inbox-1");
 
-  const projectUrl = new URL(buildEmbedUrl("https://momento.dynacom.dev/embed/pinned-feed", {
+  const projectUrl = new URL(buildEmbedUrl("https://widgets.example.com/embed/pinned-feed", {
     chatKey: "hq0:orch-1",
     threadId: "orch-1",
-    projectKey: "DynacomSolutions/Momento",
+    projectKey: "Org/Repo",
     scope: "project",
     theme: "dark",
   }));
   assert.equal(projectUrl.searchParams.get("scope"), "project");
-  assert.equal(projectUrl.searchParams.get("project"), "DynacomSolutions/Momento");
+  assert.equal(projectUrl.searchParams.get("project"), "Org/Repo");
   assert.equal(projectUrl.searchParams.get("thread"), "orch-1");
 
   // 4. ComposerWidgetSlot keys EmbedWidgetFrame by chatKey + widgetId so thread switches remount cleanly
@@ -1320,8 +1334,8 @@ test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px
       widgetId: "momento-pill",
       kind: "url",
       title: "Momento",
-      url: "https://momento.dynacom.dev/embed/pinned-feed",
-      origin: "https://momento.dynacom.dev",
+      url: "https://widgets.example.com/embed/pinned-feed",
+      origin: "https://widgets.example.com",
       isDefault: true,
     }],
   };
@@ -1401,11 +1415,9 @@ test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px
 
   // Become visible with 44px height, then rename threadTitle only -> src & visibility preserved
   frameStates[1] = { ...frameStates[1], visible: true, height: 44 };
-  const renamedTree = renderFrame({ threadTitle: "Renamed Thread A" });
-  for (const eff of frameEffects) {
-    // Only run the frameSrc identity effect (deps length 5)
-    if (eff.deps && eff.deps.length === 5) eff.fn();
-  }
+  renderFrame({ threadTitle: "Renamed Thread A" });
+  // Run frameSrc identity effect unconditionally so adding threadTitle to deps would fail this test.
+  frameEffects[0].fn();
   const afterRename = renderFrame({ threadTitle: "Renamed Thread A" });
   assert.equal(afterRename.props["data-visible"], "true");
   assert.equal(afterRename.props.children[0].props.style.height, "44px");

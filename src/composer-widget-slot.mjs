@@ -199,8 +199,12 @@ export function buildEmbedUrl(baseUrl, {
   const parsed = new URL(baseUrl);
   const project = projectKey || projectName || "";
   const resolvedScope = deriveWidgetScope({ scope, threadTitle });
-  parsed.searchParams.set("scope", resolvedScope);
-  parsed.searchParams.set("thread", threadId ?? "");
+  if (!parsed.searchParams.has("scope")) {
+    parsed.searchParams.set("scope", resolvedScope);
+  }
+  if (!parsed.searchParams.has("thread")) {
+    parsed.searchParams.set("thread", threadId ?? "");
+  }
   parsed.searchParams.set("thread_id", threadId ?? "");
   parsed.searchParams.set("chat_key", chatKey ?? "");
   parsed.searchParams.set("workspace", workspacePath ?? "");
@@ -1110,11 +1114,22 @@ function EmbedWidgetFrame({
   ]);
 
   const hostCssVars = readHostThemeCssVars();
-  const contextPayload = buildWidgetContextMessage({
-    ...context,
-    expanded: state.expanded,
-    cssVars: hostCssVars,
-  });
+  let explicitUrlScope = null;
+  try {
+    const parsedWidgetUrl = new URL(widget.url);
+    const rawScope = parsedWidgetUrl.searchParams.get("scope");
+    if (rawScope && rawScope.trim()) explicitUrlScope = rawScope.trim();
+  } catch {
+    // Ignore malformed widget.url; validated upstream.
+  }
+  const contextPayload = {
+    ...buildWidgetContextMessage({
+      ...context,
+      expanded: state.expanded,
+      cssVars: hostCssVars,
+    }),
+    ...(explicitUrlScope ? { scope: explicitUrlScope } : {}),
+  };
   const latestPayloadRef = useRef(contextPayload);
   latestPayloadRef.current = contextPayload;
 
