@@ -790,3 +790,104 @@ test("mapT3RowsToRailEntries isolates same-title projects with real repositoryId
     null,
   );
 });
+
+test("mo-z2zyvl: attributes live cross-thread messages via linkedSender and senderThreadId without text header", () => {
+  const projects = [
+    {
+      id: "proj-momento",
+      environmentId: "hq0",
+      title: "Momento",
+      workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/Momento",
+      repositoryIdentity: { owner: "DynacomSolutions", name: "Momento" },
+      faviconPath: "favicon.png",
+    },
+    {
+      id: "proj-cluster",
+      environmentId: "hq1",
+      title: ".cluster",
+      workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/.cluster",
+      repositoryIdentity: { owner: "DynacomSolutions", name: ".cluster" },
+      faviconPath: "favicon.png",
+    },
+  ];
+  const threadShells = [
+    { id: "inbox-1", environmentId: "hq0", title: "Inbox", projectId: "proj-inbox" },
+    { id: "mcp:launch:momento", environmentId: "hq0", title: "Momento Orchestrator", projectId: "proj-momento" },
+    { id: "mcp:launch:cluster", environmentId: "hq1", title: ".cluster Orchestrator", projectId: "proj-cluster" },
+  ];
+  const faviconCache = {
+    peek({ environmentId, cwd }) {
+      if (environmentId === "hq0" && cwd.endsWith("/Momento")) return "data:image/png;base64,TU9NRU5UTw==";
+      if (environmentId === "hq1" && cwd.endsWith("/.cluster")) return "data:image/png;base64,Q0xVU1RFUg==";
+      return null;
+    },
+  };
+  const rows = [
+    {
+      kind: "message",
+      id: "m-human",
+      createdAt: "2026-12-24T04:00:00Z",
+      message: { role: "user", text: "What is the status?" },
+    },
+    {
+      kind: "message",
+      id: "m-linked",
+      createdAt: "2026-12-24T04:01:00Z",
+      message: {
+        role: "user",
+        text: "Rollout is synced and healthy.",
+        linkedSender: { environmentId: "hq1", threadId: "mcp:launch:cluster" },
+      },
+    },
+    {
+      kind: "message",
+      id: "m-sender-id",
+      createdAt: "2026-12-24T04:02:00Z",
+      message: {
+        role: "user",
+        text: "Widget token auth confirmed.",
+        senderThreadId: "mcp:launch:momento",
+      },
+    },
+    {
+      kind: "message",
+      id: "m-fallback-text",
+      createdAt: "2026-12-24T04:03:00Z",
+      message: {
+        role: "user",
+        text: "Update from DynacomSolutions/Momento without shell match.",
+        senderThreadId: "unlisted-thread-id",
+      },
+    },
+  ];
+
+  const entries = mapT3RowsToRailEntries({
+    rows,
+    threadKey: "hq0:inbox-1",
+    activeThreadEnvironmentId: "hq0",
+    includeIcons: true,
+    projects,
+    threadShells,
+    faviconCache,
+  });
+
+  // Human message remains a plain user tick without project icon.
+  assert.equal(entries[0].role, "user");
+  assert.equal(entries[0].source, null);
+
+  // linkedSender resolves cross-environment sender project and icon.
+  assert.equal(entries[1].role, "anchor");
+  assert.equal(entries[1].source?.projectId, "proj-cluster");
+  assert.equal(entries[1].source?.projectKey, "DynacomSolutions/.cluster");
+  assert.equal(entries[1].source?.iconUrl, "data:image/png;base64,Q0xVU1RFUg==");
+
+  // senderThreadId + activeThreadEnvironmentId resolves same-environment sender project and icon.
+  assert.equal(entries[2].role, "anchor");
+  assert.equal(entries[2].source?.projectId, "proj-momento");
+  assert.equal(entries[2].source?.projectKey, "DynacomSolutions/Momento");
+  assert.equal(entries[2].source?.iconUrl, "data:image/png;base64,TU9NRU5UTw==");
+
+  // Unknown senderThreadId still allows text org/repo fallback because it is an agent delivery.
+  assert.equal(entries[3].role, "anchor");
+  assert.equal(entries[3].source?.projectKey, "DynacomSolutions/Momento");
+});

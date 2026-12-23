@@ -361,6 +361,76 @@ export function collectNeedsAttentionIds(attentionEntries, threadLookup, project
   return needsIds;
 }
 
+function parseEnvFromThreadKey(threadKey) {
+  if (typeof threadKey !== "string") return null;
+  const idx = threadKey.indexOf(":");
+  if (idx <= 0 || idx >= threadKey.length - 1) return null;
+  return threadKey.slice(0, idx);
+}
+
+function inferMarkerFromLinkedSender(row, activeThreadEnvironmentId, threadKey, threadLookup, projectLookup) {
+  if (!row || row.kind !== "message" || !row.message || typeof row.message !== "object") {
+    return null;
+  }
+  const msg = row.message;
+  const linked = msg.linkedSender && typeof msg.linkedSender === "object" ? msg.linkedSender : null;
+  const rawSenderThreadId =
+    typeof linked?.threadId === "string" && linked.threadId.trim()
+      ? linked.threadId.trim()
+      : typeof msg.senderThreadId === "string" && msg.senderThreadId.trim()
+        ? msg.senderThreadId.trim()
+        : null;
+  if (!rawSenderThreadId) return null;
+
+  const senderEnvId =
+    (typeof linked?.environmentId === "string" && linked.environmentId.trim()
+      ? linked.environmentId.trim()
+      : null) ??
+    (typeof activeThreadEnvironmentId === "string" && activeThreadEnvironmentId.trim()
+      ? activeThreadEnvironmentId.trim()
+      : null) ??
+    parseEnvFromThreadKey(threadKey);
+
+  const senderThread =
+    (senderEnvId ? threadLookup?.byKey?.get(`${senderEnvId}:${rawSenderThreadId}`) : null) ??
+    threadLookup?.byKey?.get(rawSenderThreadId) ??
+    threadLookup?.byId?.get(rawSenderThreadId) ??
+    null;
+
+  const projectId =
+    senderThread?.projectId ??
+    (typeof linked?.projectId === "string" && linked.projectId.trim() ? linked.projectId.trim() : null);
+  const senderProject = projectId ? projectLookup?.byId?.get(String(projectId)) ?? null : null;
+
+  const rawText = extractRowText(row);
+  const bodyText = rawText.replace(/^\[T3 Code:[^\]]*\]\s*/i, "").trim() || rawText;
+
+  if (senderProject) {
+    const pKey = projectKeyForProject(senderProject);
+    return normaliseTimelineMarker({
+      sourceId: pKey || senderProject.id || rawSenderThreadId,
+      label: senderProject.title || pKey || senderThread?.title || rawSenderThreadId,
+      state: "seen",
+      summary: compactText(bodyText, 240),
+      timestamp: formatRowTimestamp(row.createdAt),
+      projectId: senderProject.id ? String(senderProject.id) : null,
+      projectKey: pKey,
+    });
+  }
+  if (senderThread) {
+    return normaliseTimelineMarker({
+      sourceId: senderThread.environmentId
+        ? `${senderThread.environmentId}:${senderThread.id}`
+        : rawSenderThreadId,
+      label: senderThread.title || rawSenderThreadId,
+      state: "seen",
+      summary: compactText(bodyText, 240),
+      timestamp: formatRowTimestamp(row.createdAt),
+    });
+  }
+  return null;
+}
+
 function inferMarkerFromText(text, row, threadLookup, projectLookup) {
   if (!text) return null;
 
@@ -528,6 +598,7 @@ function applyNeedsAttentionOverride(marker, needsIds) {
 export function mapT3RowsToRailEntries({
   rows,
   threadKey,
+  activeThreadEnvironmentId = null,
   includeIcons = false,
   markerCache = null,
   projects = [],
@@ -566,6 +637,19 @@ export function mapT3RowsToRailEntries({
         marker = inferMarkerFromHtmlRenderMetadata(row, projectLookup);
       }
 
+      // Priority 2.5: Live T3 cross-thread sender metadata (`linkedSender` / `senderThreadId`).
+      // In live ReadOnlyThreadTimeline, cross-thread agent deliveries store sender identity
+      // on `row.message.linkedSender` and/or `row.message.senderThreadId` rather than in text.
+      if (!marker && row.kind === "message") {
+        marker = inferMarkerFromLinkedSender(
+          row,
+          activeThreadEnvironmentId,
+          threadKey,
+          threadLookup,
+          projectLookup,
+        );
+      }
+
       // Priority 3: Cross-thread agent headers, thread-links, and org/repo slug inference.
       // Cross-thread messages sent by project orchestrators arrive as role="user" with
       // `[T3 Code: the agent in T3 thread "<id>" sent this message, not the user.]`.
@@ -578,7 +662,10 @@ export function mapT3RowsToRailEntries({
           marker = inferMarkerFromText(extractRowText(row), row, threadLookup, projectLookup);
         } else if (isUser) {
           const userText = extractRowText(row);
-          if (AGENT_THREAD_SENDER_RE.test(userText)) {
+          if (
+            AGENT_THREAD_SENDER_RE.test(userText) ||
+            Boolean(row.message?.linkedSender || row.message?.senderThreadId)
+          ) {
             marker = inferMarkerFromText(userText, row, threadLookup, projectLookup);
           }
         }
@@ -725,6 +812,7 @@ export function T3TranscriptRail({
   listRef = null,
   rows = [],
   threadKey = "",
+  activeThreadEnvironmentId = null,
   projectsAtom = null,
   threadShellsAtom = null,
   useAtomValue = null,
@@ -816,6 +904,7 @@ export function T3TranscriptRail({
     const entries = mapT3RowsToRailEntries({
       rows,
       threadKey,
+      activeThreadEnvironmentId,
       includeIcons: isInbox,
       markerCache,
       projects,
@@ -828,6 +917,7 @@ export function T3TranscriptRail({
   }, [
     rows,
     threadKey,
+    activeThreadEnvironmentId,
     isInbox,
     markerCache,
     projects,
@@ -881,8 +971,14 @@ export function T3TranscriptRail({
     let cancelled = false;
     const unsubs = [];
 
-    const recordUrl = (key, rawUrl) => {
+    const recordUrl = (key, rawValue) => {
       if (cancelled) return;
+      const rawUrl =
+        typeof rawValue === "string"
+          ? rawValue
+          : typeof rawValue?.dataUrl === "string"
+            ? rawValue.dataUrl
+            : null;
       const nextUrl = typeof rawUrl === "string" && isSafeIconUrl(rawUrl) ? rawUrl.trim() : null;
       const prevUrl = resolvedFaviconsRef.current.get(key) ?? null;
       if (nextUrl === prevUrl) return;
