@@ -186,13 +186,17 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("customGroupCreatorRow(Q.jsx,Z,s6.createPortal)", build_assets)
         self.assertIn("e.style?{...e.style,...g}:g", build_assets)
         self.assertIn(
-            "trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,l)||c.hasActiveDescendant)})).filter(g=>shownInView(g.key,l)||g.visibleChildren.length>0)",
+            "trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,trialRouteKey)||c.hasActiveDescendant)})).filter(g=>shownInView(g.key,trialRouteKey)||g.visibleChildren.length>0)",
             build_assets,
         )
         self.assertIn(
-            "trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,l))).flatMap(({thread})=>trialExpandOrch(thread));})",
+            "trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,trialRouteKey))).flatMap(({thread})=>trialExpandOrch(thread));})",
             build_assets,
         )
+        self.assertIn("routeRowThreadKey:nn,trialRouteThreadKey:Vt,", build_assets)
+        self.assertIn("trialActiveKey=resolveActiveHighlightKey(Vt,nn,", build_assets)
+        self.assertIn("isActive:trialActiveKey===i,revealRef:trialActiveKey===i?pn:void 0,isRouteThread:Vt===i,", build_assets)
+        self.assertIn("buildPendingDisplayGroups(", build_assets)
 
         patch_pending = (SRC / "patch-pending.py").read_text()
         self.assertIn("function trialUseThreadShells(){return vf(km.threadShellsAtom);}", patch_pending)
@@ -200,6 +204,8 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("toggleThreadPinInGroup(", patch_pending)
         self.assertIn("setSidebarHoverFrozen", patch_pending)
         self.assertIn("freezeSidebarPendingGroups", patch_pending)
+        self.assertIn("buildPendingDisplayGroups", patch_pending)
+        self.assertIn("resolveActiveHighlightKey", patch_pending)
 
         build_assets = (SRC / "build-assets.py").read_text()
         self.assertIn("onPointerEnter:()=>setSidebarHoverFrozen(true)", build_assets)

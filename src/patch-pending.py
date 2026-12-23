@@ -32,7 +32,7 @@ def patch_pending(patch, add_module):
     'orchestratorChildrenGroup,orchestratorChildRow,renderOrchestratorTree,'
     'appendCustomGroupContextMenu,unassignThreadFromCustomGroup,toggleThreadPinInGroup,'
     'getSectionForThread,setNativeThreadDropHandler,setSidebarHoverFrozen,notifySidebarUserAction,'
-    'freezeSidebarPendingGroups}'
+    'freezeSidebarPendingGroups,buildPendingDisplayGroups,resolveActiveHighlightKey}'
     ' from "./trial-sidebar-sections.js";\n')
 
     patch("ChatView", [
