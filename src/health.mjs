@@ -1,13 +1,17 @@
 import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
 import { request } from "node:http";
-import { challengeHeader, keyHeader, keyType, proof, proofHeader, watchPath } from "./protocol.mjs";
+import {
+  challengeHeader, keyHeader, keyType, parseFrontendHosts, proof, proofHeader, watchPath,
+} from "./protocol.mjs";
 
 const origin = new URL(`http://${process.env.POD_IP ?? "127.0.0.1"}:${process.env.FRONTEND_PORT ?? 5173}`);
+const [primaryHost] = parseFrontendHosts(process.env.FRONTEND_HOST);
+if (!primaryHost) throw new Error("FRONTEND_HOST is not configured");
 
 function get(path, challenge) {
   return new Promise((resolve, reject) => {
     const req = request(new URL(path, origin), {
-      headers: { Host: process.env.FRONTEND_HOST, [challengeHeader]: challenge },
+      headers: { Host: primaryHost, [challengeHeader]: challenge },
       signal: AbortSignal.timeout(3_000),
     }, resolve);
     req.once("error", reject);

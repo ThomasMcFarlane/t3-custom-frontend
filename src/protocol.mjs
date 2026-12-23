@@ -12,6 +12,19 @@ export function isBackendPath(path) {
   return backendPaths.some((prefix) => path === prefix || path.startsWith(prefix + "/"));
 }
 
+export function parseFrontendHosts(raw) {
+  if (typeof raw !== "string") return [];
+  const hosts = [];
+  const seen = new Set();
+  for (const part of raw.split(",")) {
+    const normalized = part.trim().toLowerCase();
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    hosts.push(normalized);
+  }
+  return hosts;
+}
+
 export function proof(challenge, instance, url, status, type, digest) {
   return Buffer.from(JSON.stringify(["t3code-frontend-v1", challenge, instance, url, status, type, digest]));
 }
