@@ -11,7 +11,8 @@ const SAFE_MARKER_ICON_URL_PATTERN =
   /^(?:https?:\/\/|data:image\/(?:png|svg\+xml|webp|x-icon|vnd\.microsoft\.icon);base64,)/i;
 const UNSAFE_MARKER_ID_PATTERN = /[\u0000-\u001f\u007f]/;
 const ORCHESTRATOR_SCOPE_TITLE_PATTERN = /\bOrchestrator$/i;
-const WIDGET_URL_TEMPLATE_TOKEN_PATTERN = /\{(scope|project|threadId|environmentId|chatKey|theme|origin)\}/g;
+const INBOX_SCOPE_TITLE_PATTERN = /^inbox(?:\b|\s|$)/i;
+const WIDGET_URL_TEMPLATE_TOKEN_PATTERN = /\{(scope|project|thread|threadId|environmentId|chatKey|theme|origin)\}/g;
 
 export function isSafeHttpUrlTemplate(rawUrl) {
   if (typeof rawUrl !== "string") return null;
@@ -40,7 +41,7 @@ export function deriveWidgetScope({
   if (isInbox) return "inbox";
   if (isOrchestrator) return "project";
   const title = typeof threadTitle === "string" ? threadTitle.trim() : "";
-  if (title.toLowerCase() === "inbox") return "inbox";
+  if (INBOX_SCOPE_TITLE_PATTERN.test(title)) return "inbox";
   if (ORCHESTRATOR_SCOPE_TITLE_PATTERN.test(title)) return "project";
   return "thread";
 }
@@ -58,6 +59,7 @@ export function expandWidgetUrlTemplate(templateUrl, context = {}) {
   const replacements = {
     scope,
     project: String(project ?? ""),
+    thread: String(context.threadId ?? ""),
     threadId: String(context.threadId ?? ""),
     environmentId: String(context.environmentId ?? ""),
     chatKey: String(context.chatKey ?? ""),

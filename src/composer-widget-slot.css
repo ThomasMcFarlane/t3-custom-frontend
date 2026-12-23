@@ -17,8 +17,13 @@
 }
 
 .t3-composer-widget-slot[data-has-visible="false"] {
+  height: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
   gap: 0;
   margin-bottom: 0;
+  overflow: hidden;
 }
 
 .t3-composer-embed-item {
@@ -26,9 +31,12 @@
   width: 100%;
   min-width: 0;
   max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   overflow: hidden;
   overflow-x: clip;
-  border-radius: 12px;
   box-sizing: border-box;
 }
 
@@ -178,6 +186,12 @@
   .t3-composer-widget-slot {
     gap: 4px;
     margin-bottom: 4px;
+  }
+
+  .t3-composer-widget-slot[data-has-visible="false"] {
+    height: 0;
+    gap: 0;
+    margin-bottom: 0;
   }
 
   .t3-composer-embed-frame,

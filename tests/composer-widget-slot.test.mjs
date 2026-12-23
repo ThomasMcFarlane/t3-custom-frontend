@@ -125,6 +125,8 @@ test("buildEmbedUrl appends encoded chat context query params without losing exi
   });
   const parsed = new URL(url);
   assert.equal(parsed.searchParams.get("v"), "1");
+  assert.equal(parsed.searchParams.get("scope"), "thread");
+  assert.equal(parsed.searchParams.get("thread"), "thread-42");
   assert.equal(parsed.searchParams.get("chat_key"), "env-1:thread-42");
   assert.equal(parsed.searchParams.get("thread_id"), "thread-42");
   assert.equal(parsed.searchParams.get("workspace"), "/work/Org/Repo");
@@ -133,7 +135,7 @@ test("buildEmbedUrl appends encoded chat context query params without losing exi
   assert.equal(parsed.searchParams.get("theme"), "light");
 });
 
-test("buildWidgetContextMessage emits full t3.widget.v1 payload including expanded", () => {
+test("buildWidgetContextMessage emits full t3.widget.v1 payload including scope and expanded", () => {
   assert.deepEqual(
     buildWidgetContextMessage({
       chatKey: "env-1:t-1",
@@ -156,9 +158,18 @@ test("buildWidgetContextMessage emits full t3.widget.v1 payload including expand
       projectKey: "Org/Repo",
       projectName: "Repo",
       threadTitle: "My Thread",
+      scope: "thread",
       theme: "dark",
       expanded: true,
     },
+  );
+  assert.equal(
+    buildWidgetContextMessage({ threadTitle: "Inbox Orchestrator" }).scope,
+    "inbox",
+  );
+  assert.equal(
+    buildWidgetContextMessage({ threadTitle: "Momento Orchestrator" }).scope,
+    "project",
   );
 });
 
