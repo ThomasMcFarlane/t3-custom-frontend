@@ -39,6 +39,26 @@ export const DEFAULT_EMBED_HEIGHT = 40;
 export const DEFAULT_PINNED_HEIGHT = 160;
 export const MAX_PERSISTED_ENTRY_BYTES = 128 * 1024;
 export const MAX_PROCESSED_DIRECTIVES = 500;
+export const HOST_THEME_CSS_VARS = Object.freeze([
+  "--card",
+  "--surface-2",
+  "--border",
+  "--foreground",
+  "--muted-foreground",
+  "--primary",
+  "--success",
+  "--info",
+  "--warning",
+  "--destructive",
+  "--radius",
+  "--font-sans",
+  "--font-mono",
+]);
+
+const HOST_THEME_CSS_VAR_FALLBACKS = Object.freeze({
+  "--card": ["--background"],
+  "--surface-2": ["--secondary", "--muted"],
+});
 
 const EMPTY_LIST = Object.freeze([]);
 const SAFE_ICON_URL_PATTERN = /^(?:https?:\/\/|data:image\/(?:png|svg\+xml|webp|x-icon|vnd\.microsoft\.icon);base64,)/i;
@@ -172,6 +192,43 @@ export function buildEmbedUrl(baseUrl, {
   return parsed.href;
 }
 
+export function readHostThemeCssVars(
+  documentImpl = globalThis.document ?? null,
+  windowImpl = globalThis.window ?? null,
+) {
+  const root = documentImpl?.documentElement ?? null;
+  if (!root || typeof windowImpl?.getComputedStyle !== "function") return null;
+  let computed;
+  try {
+    computed = windowImpl.getComputedStyle(root);
+  } catch {
+    return null;
+  }
+  if (!computed || typeof computed.getPropertyValue !== "function") return null;
+  const vars = {};
+  let count = 0;
+  for (const name of HOST_THEME_CSS_VARS) {
+    let value = computed.getPropertyValue(name)?.trim?.() ?? "";
+    if (!value) {
+      const fallbacks = HOST_THEME_CSS_VAR_FALLBACKS[name];
+      if (fallbacks) {
+        for (const fallback of fallbacks) {
+          const candidate = computed.getPropertyValue(fallback)?.trim?.() ?? "";
+          if (candidate) {
+            value = candidate;
+            break;
+          }
+        }
+      }
+    }
+    if (value) {
+      vars[name] = value;
+      count += 1;
+    }
+  }
+  return count > 0 ? vars : null;
+}
+
 export function buildWidgetContextMessage({
   chatKey = null,
   threadId = null,
@@ -182,8 +239,9 @@ export function buildWidgetContextMessage({
   threadTitle = null,
   theme = "dark",
   expanded = false,
+  cssVars = null,
 } = {}) {
-  return {
+  const payload = {
     protocol: WIDGET_PROTOCOL,
     type: "t3:widget_context",
     chatKey: chatKey ?? null,
@@ -196,6 +254,10 @@ export function buildWidgetContextMessage({
     theme: theme === "light" ? "light" : "dark",
     expanded: Boolean(expanded),
   };
+  if (cssVars && typeof cssVars === "object" && !Array.isArray(cssVars) && Object.keys(cssVars).length > 0) {
+    payload.cssVars = cssVars;
+  }
+  return payload;
 }
 
 export function parseWidgetStateMessage(data, prev = null) {
@@ -1002,7 +1064,8 @@ function EmbedWidgetFrame({
   const { useCallback, useEffect, useRef, useState } = React;
   const iframeRef = useRef(null);
   const [state, setState] = useState(() => ({
-    visible: true,
+    // Default/global dock widgets stay hidden until the embed reports visible: true via t3:widget_state.
+    visible: !widget.isDefault,
     height: widget.height ?? DEFAULT_EMBED_HEIGHT,
     expanded: !widget.collapsed,
     title: widget.title ?? null,
@@ -1021,9 +1084,11 @@ function EmbedWidgetFrame({
     });
   }, [widget.url]);
 
+  const hostCssVars = readHostThemeCssVars();
   const contextPayload = buildWidgetContextMessage({
     ...context,
     expanded: state.expanded,
+    cssVars: hostCssVars,
   });
   const latestPayloadRef = useRef(contextPayload);
   latestPayloadRef.current = contextPayload;
@@ -1078,12 +1143,15 @@ function EmbedWidgetFrame({
   }, [widget.origin, widget.widgetId, context.chatKey, postContext]);
 
   const accessibleTitle = state.title ?? widget.title ?? widget.widgetId;
+  const canUnpin = !widget.isDefault && typeof onUnpin === "function";
+  const colorScheme = context.theme === "light" ? "light" : "dark";
 
   return jsx("div", {
     className: "t3-composer-embed-item",
     "data-t3-composer-embed-id": widget.widgetId,
     "data-visible": state.visible ? "true" : "false",
-    style: state.visible ? undefined : { display: "none" },
+    "aria-hidden": !state.visible || undefined,
+    inert: !state.visible || undefined,
     children: [
       jsx("iframe", {
         ref: iframeRef,
@@ -1094,9 +1162,13 @@ function EmbedWidgetFrame({
         "data-t3-composer-embed": widget.widgetId,
         "data-t3-composer-embed-origin": widget.origin,
         onLoad: postContext,
-        style: { height: `${Math.max(MIN_WIDGET_HEIGHT, state.height)}px` },
+        style: {
+          height: `${Math.max(MIN_WIDGET_HEIGHT, state.height)}px`,
+          colorScheme,
+          backgroundColor: "transparent",
+        },
       }, "frame"),
-      jsx("button", {
+      canUnpin && jsx("button", {
         type: "button",
         className: "t3-composer-embed-unpin",
         title: "Unpin widget",
@@ -1187,7 +1259,6 @@ export function ComposerWidgetSlot({
   const defaultWidgets = useSyncExternalStore(subscribeConfig, getConfigSnapshot, getConfigSnapshot);
 
   const [embedVisibility, setEmbedVisibility] = useState(() => ({}));
-  const [dismissedDefaultsByChat, setDismissedDefaultsByChat] = useState(() => ({}));
   const handleVisibilityChange = useCallback((widgetId, visible) => {
     setEmbedVisibility((prev) => {
       const next = Boolean(visible);
@@ -1195,26 +1266,6 @@ export function ComposerWidgetSlot({
       return { ...prev, [widgetId]: next };
     });
   }, []);
-
-  const dismissKey = chatKey ?? "__global__";
-  const dismissedForChat = dismissedDefaultsByChat[dismissKey] ?? null;
-
-  const dismissDefaultWidget = useCallback((widgetId) => {
-    setDismissedDefaultsByChat((prev) => ({
-      ...prev,
-      [dismissKey]: { ...(prev[dismissKey] ?? {}), [widgetId]: true },
-    }));
-  }, [dismissKey]);
-
-  const restoreDefaultWidget = useCallback((widgetId) => {
-    setDismissedDefaultsByChat((prev) => {
-      const current = prev[dismissKey];
-      if (!current || !current[widgetId]) return prev;
-      const nextChat = { ...current };
-      delete nextChat[widgetId];
-      return { ...prev, [dismissKey]: nextChat };
-    });
-  }, [dismissKey]);
 
   const resolvedProjectKey = deriveProjectKey(projectKey, workspacePath);
   const context = {
@@ -1234,8 +1285,8 @@ export function ComposerWidgetSlot({
   }
 
   const hasVisible = slotWidgets.some((widget) => {
-    if (widget.isDefault && dismissedForChat?.[widget.widgetId]) return true;
     if (widget.kind === "html") return true;
+    if (widget.isDefault) return embedVisibility[widget.widgetId] === true;
     return embedVisibility[widget.widgetId] !== false;
   });
 
@@ -1243,31 +1294,15 @@ export function ComposerWidgetSlot({
     className: "t3-composer-widget-slot",
     "data-t3-composer-widget-slot": "true",
     "data-has-visible": hasVisible ? "true" : "false",
-    children: slotWidgets.map((widget) => {
-      if (widget.isDefault && dismissedForChat?.[widget.widgetId]) {
-        const label = widget.title || widget.widgetId;
-        return jsx("button", {
-          type: "button",
-          className: "t3-composer-default-restore",
-          "data-t3-default-widget-restore": widget.widgetId,
-          title: `Show ${label}`,
-          "aria-label": `Show ${label}`,
-          onClick: () => restoreDefaultWidget(widget.widgetId),
-          children: `▸ ${label}`,
-        }, `restore:${widget.widgetId}`);
-      }
-      return widget.kind === "url"
+    children: slotWidgets.map((widget) => (
+      widget.kind === "url"
         ? jsx(EmbedWidgetFrame, {
             React,
             jsx,
             widget,
             context,
             onVisibilityChange: handleVisibilityChange,
-            onUnpin: () => (
-              widget.isDefault
-                ? dismissDefaultWidget(widget.widgetId)
-                : pinnedStore.unpin(chatKey, widget.widgetId)
-            ),
+            onUnpin: widget.isDefault ? null : () => pinnedStore.unpin(chatKey, widget.widgetId),
             openThread,
           }, `embed:${widget.widgetId}`)
         : jsx(PinnedWidgetCard, {
@@ -1275,7 +1310,7 @@ export function ComposerWidgetSlot({
             widget,
             onToggle: () => pinnedStore.toggleCollapsed(chatKey, widget.widgetId),
             onUnpin: () => pinnedStore.unpin(chatKey, widget.widgetId),
-          }, `pinned:${widget.widgetId}`);
-    }),
+          }, `pinned:${widget.widgetId}`)
+    )),
   });
 }
