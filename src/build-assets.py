@@ -279,7 +279,7 @@ def main(argv=None):
             }else{
               a.push(t(pendingThread,"active",undefined,"pending",trialPendingLayout));
             }
-          }else{
+          }else if(!group.requests.every(r=>r.kind==="widget_attention")){
             a.push(pendingFallbackRow({jsx:Q,group,labelsById:p,navigate:Ii,current:key===Vt}));
           }
         }
