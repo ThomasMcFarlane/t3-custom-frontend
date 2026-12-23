@@ -4496,3 +4496,131 @@ test("mo-0z1ohm: pending subthread pulls parent orchestrator into Pending, maps 
     "hq0:orch-other",
   );
 });
+
+test("mo-0z1ohm review fixes: orchestrator parent safety, buildPendingDisplayGroups title/createdAt, circular lineage, boundaries, and hover-freeze", () => {
+  const mk = (env, id, title, extra = {}) => ({
+    environmentId: env,
+    id,
+    title,
+    projectId: extra.projectId ?? "proj-a",
+    updatedAt: extra.updatedAt ?? 1000,
+    archivedAt: null,
+    settledOverride: null,
+    ...extra,
+  });
+
+  // 1. Pending orchestrator whose lineage parent is another orchestrator must NOT vanish the parent.
+  const parentOrch = mk("hq0", "orch-parent", "Parent Orchestrator", { updatedAt: 9000 });
+  const childOrch = mk("hq0", "orch-child", "Child Orchestrator", {
+    updatedAt: 8800,
+    lineage: { parentThreadId: "orch-parent" },
+  });
+  const orchOfOrch = partitionSidebarThreads({
+    active: [parentOrch, childOrch],
+    allThreads: [parentOrch, childOrch],
+    connectedEnvironmentIds: ["hq0"],
+    pendingKeys: new Set(["hq0:orch-child"]),
+    sectionOrder: ["pending", "orchestrators", "everything", "working", "snoozed", "settled"],
+  });
+  assert.deepEqual([...orchOfOrch.pendingKeys], ["hq0:orch-child"]);
+  assert.deepEqual(orchOfOrch.orchestratorGroups.map((g) => g.key), ["hq0:orch-parent"]);
+
+  // 2. buildPendingDisplayGroups preserves group.title, sorts by requests[].createdAt,
+  //    and excludes pending rows placed in higher sections above Pending.
+  const fallbackGroups = pendingThreadGroups([
+    { threadKey: "hq0:unknown-old", id: "r1", ref: { environmentId: "hq0", threadId: "unknown-old" }, title: "Older Fallback", createdAt: 1000 },
+    { threadKey: "hq0:unknown-new", id: "r2", ref: { environmentId: "hq0", threadId: "unknown-new" }, title: "Newer Fallback", createdAt: 3000 },
+    { threadKey: "hq0:vip-thread", id: "r3", ref: { environmentId: "hq0", threadId: "vip-thread" }, title: "VIP Higher", createdAt: 5000 },
+  ]);
+  const display = buildPendingDisplayGroups(
+    fallbackGroups,
+    new Set(["hq0:unknown-old", "hq0:unknown-new"]),
+    new Map(),
+  );
+  assert.deepEqual(
+    display.map((g) => ({ id: g.ref.threadId, title: g.title, latestAt: g.latestAt })),
+    [
+      { id: "unknown-new", title: "Newer Fallback", latestAt: 3000 },
+      { id: "unknown-old", title: "Older Fallback", latestAt: 1000 },
+    ],
+  );
+
+  // 3. Circular lineage (A <-> B) does not loop or vanish B from the sidebar.
+  const cycA = mk("hq0", "cyc-a", "Cycle A", { lineage: { parentThreadId: "cyc-b" } });
+  const cycB = mk("hq0", "cyc-b", "Cycle B", { lineage: { parentThreadId: "cyc-a" } });
+  const cycPart = partitionSidebarThreads({
+    active: [cycA, cycB],
+    allThreads: [cycA, cycB],
+    connectedEnvironmentIds: ["hq0"],
+    pendingKeys: new Set(["hq0:cyc-a"]),
+    sectionOrder: ["pending", "orchestrators", "everything", "working", "snoozed", "settled"],
+  });
+  assert.deepEqual([...cycPart.pendingKeys], ["hq0:cyc-a"]);
+  assert.deepEqual(cycPart.active.map((t) => t.id), ["cyc-b"]);
+
+  // 4. Ancestor boundaries: Inbox, Settled, Snoozed, Archived, Disconnected parents are NOT promoted.
+  const inbox = mk("hq0", "inbox-1", "Inbox", { updatedAt: 9900 });
+  const settledP = mk("hq0", "p-settled", "Settled Parent", { settledOverride: "settled" });
+  const snoozedP = mk("hq0", "p-snoozed", "Snoozed Parent", { snoozed: true });
+  const archivedP = mk("hq0", "p-archived", "Archived Parent", { archivedAt: "2026-12-23T00:00:00Z" });
+  const offlineP = mk("offline", "p-offline", "Offline Parent");
+  const cInbox = mk("hq0", "c-inbox", "Inbox child", { lineage: { parentThreadId: "inbox-1" } });
+  const cSettled = mk("hq0", "c-settled", "Settled child", { lineage: { parentThreadId: "p-settled" } });
+  const cSnoozed = mk("hq0", "c-snoozed", "Snoozed child", { lineage: { parentThreadId: "p-snoozed" } });
+  const cArchived = mk("hq0", "c-archived", "Archived child", { lineage: { parentThreadId: "p-archived" } });
+  const cOffline = mk("hq0", "c-offline", "Offline child", {
+    delegatedFrom: { environmentId: "offline", threadId: "p-offline" },
+  });
+  const boundPart = partitionSidebarThreads({
+    active: [inbox, cInbox, cSettled, cSnoozed, cArchived, cOffline],
+    snoozed: [snoozedP],
+    settled: [settledP],
+    allThreads: [inbox, settledP, snoozedP, archivedP, offlineP, cInbox, cSettled, cSnoozed, cArchived, cOffline],
+    connectedEnvironmentIds: ["hq0"],
+    isSnoozed: (t) => Boolean(t.snoozed),
+    pendingKeys: new Set(["hq0:c-inbox", "hq0:c-settled", "hq0:c-snoozed", "hq0:c-archived", "hq0:c-offline"]),
+    sectionOrder: ["pending", "orchestrators", "everything", "working", "snoozed", "settled"],
+  });
+  assert.equal(boundPart.inboxKey, "hq0:inbox-1");
+  assert.deepEqual(
+    [...boundPart.pendingKeys].sort(),
+    ["hq0:c-archived", "hq0:c-inbox", "hq0:c-offline", "hq0:c-settled", "hq0:c-snoozed"],
+  );
+
+  // 5. Hover-frozen partition preserves renderedThreadKeys with custom getKey for resolveActiveHighlightKey.
+  const customGetKey = (t) => `k|${t.environmentId}|${t.id}`;
+  const hzOrch = mk("hq0", "hz-orch", "Freeze Orchestrator", { updatedAt: 9000 });
+  const hzChild = mk("hq0", "hz-child", "Freeze Pending Child", {
+    updatedAt: 8500,
+    lineage: { parentThreadId: "hz-orch", kind: "subagent" },
+  });
+  try {
+    notifySidebarUserAction();
+    const first = partitionSidebarThreads({
+      active: [hzOrch],
+      allThreads: [hzOrch, hzChild],
+      connectedEnvironmentIds: ["hq0"],
+      pendingKeys: new Set(["k|hq0|hz-child"]),
+      routeKey: "k|hq0|hz-child",
+      getKey: customGetKey,
+    });
+    setSidebarHoverFrozen(true);
+    const frozen = partitionSidebarThreads({
+      active: [hzOrch],
+      allThreads: [hzOrch, hzChild],
+      connectedEnvironmentIds: ["hq0"],
+      pendingKeys: new Set(["k|hq0|hz-child"]),
+      routeKey: "k|hq0|hz-child",
+      getKey: customGetKey,
+    });
+    assert.equal(first.renderedThreadKeys.has("k|hq0|hz-child"), true);
+    assert.equal(frozen.renderedThreadKeys.has("k|hq0|hz-child"), true);
+    assert.equal(
+      resolveActiveHighlightKey("k|hq0|hz-child", "k|hq0|hz-orch", frozen),
+      "k|hq0|hz-child",
+    );
+  } finally {
+    setSidebarHoverFrozen(false);
+    notifySidebarUserAction();
+  }
+});

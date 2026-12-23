@@ -84,7 +84,7 @@ def main(argv=None):
         trialRouteKey=e.trialRouteThreadKey??l,
         trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,trialRouteKey)||c.hasActiveDescendant)})).filter(g=>shownInView(g.key,trialRouteKey)||g.visibleChildren.length>0),
         trialExpandOrch=thread=>{const grp=trialOrchestratorGroupsByKey.get(RX(thread));return grp?[thread,...grp.visibleChildren.map(c=>c.thread)]:[thread];},
-        trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,trialRouteKey))).flatMap(({thread})=>trialExpandOrch(thread));}),L;''',
+        trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,trialRouteKey)||Boolean(trialOrchestratorGroupsByKey.get(key)?.hasActiveDescendant))).flatMap(({thread})=>trialExpandOrch(thread));}),L;''',
     )
     replace_once('ne=[...M,...te===null?', 'ne=[...(trialInboxThread?[trialInboxThread]:[]),...trialVisible.flatMap(g=>[g.thread,...g.visibleChildren.map(c=>c.thread)]),...trialCustomVisible,...M.flatMap(trialExpandOrch),...te===null?')
     replace_once(
@@ -280,7 +280,7 @@ def main(argv=None):
           const customLayout=customCompact?orchestratorCardLayout:void 0;
           a.push(trialHeader(customSecId,customHeaderKey(customGroup.id),
             customGroup.name,entries.length,expanded,()=>toggleCustomGroupExpanded(customGroup.id)));
-          const visibleEntries=expanded?entries:entries.filter(({key})=>shownInView(key,Vt));
+          const visibleEntries=expanded?entries:entries.filter(({key})=>shownInView(key,Vt)||Boolean(trialOrchestratorGroupsByKey.get(key)?.hasActiveDescendant));
           for(const {key,thread,section} of visibleEntries){
             if(isOrchestratorThread(thread)){
               const orchGroup=trialOrchestratorGroupsByKey.get(key);
