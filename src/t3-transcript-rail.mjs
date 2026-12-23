@@ -79,17 +79,52 @@ export function faviconLookupKey(project) {
   return `${project.environmentId ?? ""}\0${project.workspaceRoot ?? ""}\0${project.faviconPath ?? ""}`;
 }
 
+function repoSlugsForProject(project) {
+  if (!project || typeof project !== "object") return [];
+  const repo = project.repositoryIdentity;
+  const identityOwnerName =
+    typeof repo?.owner === "string" &&
+    repo.owner.trim() &&
+    typeof repo?.name === "string" &&
+    repo.name.trim()
+      ? `${repo.owner.trim()}/${repo.name.trim()}`
+      : null;
+  const topLevelOwnerName =
+    typeof project.owner === "string" &&
+    project.owner.trim() &&
+    typeof project.name === "string" &&
+    project.name.trim()
+      ? `${project.owner.trim()}/${project.name.trim()}`
+      : null;
+  const raw = [
+    repo?.nameWithOwner,
+    identityOwnerName,
+    repo?.slug,
+    topLevelOwnerName,
+    deriveRepoSlugFromWorkspace(project.workspaceRoot),
+  ];
+  const out = [];
+  const seen = new Set();
+  for (const candidate of raw) {
+    if (typeof candidate !== "string") continue;
+    const trimmed = candidate.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function isExplicitRepoSlug(value) {
+  return typeof value === "string" && /^[^/\s]+\/[^/\s]+$/.test(value.trim());
+}
+
 function projectKeyForProject(project) {
   if (!project || typeof project !== "object") return null;
-  const repo = project.repositoryIdentity;
-  if (typeof repo?.nameWithOwner === "string" && repo.nameWithOwner.trim()) {
-    return repo.nameWithOwner.trim();
-  }
-  if (typeof repo?.slug === "string" && repo.slug.trim()) {
-    return repo.slug.trim();
-  }
-  const wsSlug = deriveRepoSlugFromWorkspace(project.workspaceRoot);
-  if (wsSlug) return wsSlug;
+  const slugs = repoSlugsForProject(project);
+  if (slugs.length > 0) return slugs[0];
   if (typeof project.title === "string" && project.title.trim()) {
     return project.title.trim();
   }
@@ -129,18 +164,10 @@ export function buildProjectLookup(projects) {
       if (!byTitleLower.has(lower)) byTitleLower.set(lower, project);
       appendToMultiMap(byTitleAll, lower, project);
     }
-    const repoCandidates = [
-      project.repositoryIdentity?.nameWithOwner,
-      project.repositoryIdentity?.slug,
-      project.owner && project.name ? `${project.owner}/${project.name}` : null,
-      deriveRepoSlugFromWorkspace(project.workspaceRoot),
-    ];
-    for (const repoCandidate of repoCandidates) {
-      if (typeof repoCandidate === "string" && repoCandidate.trim()) {
-        const lower = repoCandidate.trim().toLowerCase();
-        if (!byRepoLower.has(lower)) byRepoLower.set(lower, project);
-        appendToMultiMap(byRepoAll, lower, project);
-      }
+    for (const repoCandidate of repoSlugsForProject(project)) {
+      const lower = repoCandidate.toLowerCase();
+      if (!byRepoLower.has(lower)) byRepoLower.set(lower, project);
+      appendToMultiMap(byRepoAll, lower, project);
     }
   }
 
@@ -165,12 +192,7 @@ export function buildProjectLookup(projects) {
     // title (e.g. OrgA/website vs OrgB/website) never steal each other's logos.
     if (projectId && byId.has(String(projectId))) {
       const direct = byId.get(String(projectId));
-      const directSlugs = [
-        direct.repositoryIdentity?.nameWithOwner,
-        direct.repositoryIdentity?.slug,
-        direct.owner && direct.name ? `${direct.owner}/${direct.name}` : null,
-        deriveRepoSlugFromWorkspace(direct.workspaceRoot),
-      ].filter((s) => typeof s === "string" && s.trim()).map((s) => s.trim().toLowerCase());
+      const directSlugs = repoSlugsForProject(direct).map((s) => s.toLowerCase());
       const sameRepo = directSlugs.flatMap((slug) => byRepoAll.get(slug) ?? []);
       return collect([direct, ...sameRepo]);
     }
@@ -180,6 +202,12 @@ export function buildProjectLookup(projects) {
 
     const keyMatches = collect(candidates.flatMap((lower) => byKeyAll.get(lower) ?? []));
     if (keyMatches.length > 0) return keyMatches;
+
+    // Never fall back to loose title matching when the caller specified an
+    // explicit owner/name slug that matched no registered project.
+    if (isExplicitRepoSlug(projectKey) || isExplicitRepoSlug(sourceId)) {
+      return [];
+    }
 
     return collect(candidates.flatMap((lower) => byTitleAll.get(lower) ?? []));
   }
@@ -357,6 +385,7 @@ function inferMarkerFromText(text, row, threadLookup, projectLookup) {
         state: "seen",
         summary: compactText(bodyText, 240),
         timestamp: formatRowTimestamp(row.createdAt),
+        projectId: senderProject.id ? String(senderProject.id) : null,
         projectKey: pKey,
       });
     }
@@ -400,6 +429,7 @@ function inferMarkerFromText(text, row, threadLookup, projectLookup) {
         state: "seen",
         summary: compactText(text, 240),
         timestamp: formatRowTimestamp(row.createdAt),
+        projectId: project.id ? String(project.id) : null,
         projectKey: pKey,
       });
     }
@@ -427,6 +457,7 @@ function inferMarkerFromText(text, row, threadLookup, projectLookup) {
         state: "seen",
         summary: compactText(text, 240),
         timestamp: formatRowTimestamp(row.createdAt),
+        projectId: project.id ? String(project.id) : null,
         projectKey: pKey,
       });
     }
@@ -451,6 +482,7 @@ function inferMarkerFromHtmlRenderMetadata(row, projectLookup) {
       state: "seen",
       summary: title,
       timestamp: formatRowTimestamp(row.createdAt),
+      projectId: matchedProject.id ? String(matchedProject.id) : null,
       projectKey: pKey,
     });
   }
@@ -468,6 +500,7 @@ function inferMarkerFromHtmlRenderMetadata(row, projectLookup) {
       state: "seen",
       summary: title,
       timestamp: formatRowTimestamp(row.createdAt),
+      projectId: bySlug?.id ? String(bySlug.id) : null,
       projectKey: pKey || slug,
     });
   }
@@ -817,6 +850,7 @@ export function T3TranscriptRail({
       const src = turn.source;
       if (!src) continue;
       for (const proj of lookup.findAll({
+        projectId: src.projectId ?? null,
         projectKey: src.projectKey ?? null,
         sourceId: src.sourceId ?? null,
         label: src.label ?? null,

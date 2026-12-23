@@ -686,3 +686,80 @@ test("T3TranscriptRail hydrates faviconCache, subscribes to faviconAtomFamily, u
   assert.equal(unsubscribed, 1);
   assert.equal(listeners.size, 0);
 });
+
+test("mapT3RowsToRailEntries isolates same-title projects with real repositoryIdentity.owner/name outside managed paths and rejects unmatched owner/name title fallback (mo-z2zyvl)", () => {
+  const projects = [
+    {
+      id: "proj-a",
+      environmentId: "hq0",
+      title: "website",
+      workspaceRoot: "/srv/a/website",
+      faviconPath: null,
+      repositoryIdentity: { owner: "orga", name: "website" },
+    },
+    {
+      id: "proj-b",
+      environmentId: "hq0",
+      title: "website",
+      workspaceRoot: "/srv/b/website",
+      faviconPath: "favicon.png",
+      repositoryIdentity: { owner: "orgb", name: "website" },
+    },
+  ];
+  const threadShells = [
+    { id: "inbox-1", environmentId: "hq0", title: "Inbox Orchestrator" },
+    { id: "t-a", environmentId: "hq0", title: "OrgA site", projectId: "proj-a" },
+    { id: "t-b", environmentId: "hq0", title: "OrgB site", projectId: "proj-b" },
+  ];
+  const rows = [
+    {
+      id: "r-a",
+      kind: "message",
+      createdAt: "2026-12-23T20:00:00Z",
+      message: {
+        role: "user",
+        text: '[T3 Code: the agent in T3 thread "t-a" sent this message, not the user.]\nOrgA deployed.',
+      },
+    },
+    {
+      id: "r-b",
+      kind: "message",
+      createdAt: "2026-12-23T20:05:00Z",
+      message: {
+        role: "user",
+        text: '[T3 Code: the agent in T3 thread "t-b" sent this message, not the user.]\nOrgB deployed.',
+      },
+    },
+  ];
+  const resolvedFavicons = new Map([
+    [faviconLookupKey(projects[1]), "/api/assets/orgb-favicon.png"],
+  ]);
+
+  const entries = mapT3RowsToRailEntries({
+    rows,
+    threadKey: "hq0:inbox-1",
+    includeIcons: true,
+    projects,
+    threadShells,
+    faviconCache: { peek: () => null },
+    resolvedFavicons,
+  });
+  const model = buildRailModel(entries);
+  assert.equal(model.srcTurns.length, 2);
+  assert.equal(model.srcTurns[0].source.sourceId, "orga/website");
+  assert.equal(model.srcTurns[0].source.projectId, "proj-a");
+  assert.equal(model.srcTurns[0].source.iconUrl, null);
+  assert.equal(model.srcTurns[1].source.sourceId, "orgb/website");
+  assert.equal(model.srcTurns[1].source.projectId, "proj-b");
+  assert.equal(model.srcTurns[1].source.iconUrl, "/api/assets/orgb-favicon.png");
+
+  // Unmatched explicit owner/name slug never falls back to another org's same-title logo.
+  const onlyOrgB = buildProjectLookup([projects[1]]);
+  const unmatchedUrl = resolveProjectIconUrl({
+    source: { projectKey: "OrgA/website", sourceId: "OrgA/website", label: "website" },
+    projectLookup: onlyOrgB,
+    faviconCache: { peek: () => null },
+    resolvedFavicons,
+  });
+  assert.equal(unmatchedUrl, null);
+});

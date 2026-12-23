@@ -68,6 +68,12 @@ export function normaliseTimelineMarker(raw) {
   const state = normaliseMarkerState(raw.state);
   const summary = compactText(raw.summary ?? "", 400);
   const timestamp = compactText(raw.timestamp ?? "", 64);
+  const projectId =
+    typeof raw.projectId === "string" &&
+    raw.projectId.trim().length > 0 &&
+    !UNSAFE_ID_PATTERN.test(raw.projectId)
+      ? raw.projectId.trim().slice(0, 256)
+      : null;
   const projectKey =
     typeof raw.projectKey === "string" && raw.projectKey.trim().length > 0
       ? raw.projectKey.trim().slice(0, 256)
@@ -80,6 +86,7 @@ export function normaliseTimelineMarker(raw) {
     state,
     summary,
     timestamp,
+    projectId,
     projectKey,
     iconUrl,
   };
