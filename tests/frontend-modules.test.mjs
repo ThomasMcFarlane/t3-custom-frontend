@@ -4801,3 +4801,84 @@ test("mo-i2ozli: per-group sort modes persist and sort by status, alphabetical, 
     assert.equal(getSectionSortMode("everything"), "custom");
   });
 });
+
+test("mo-mr5iav: pending subthread renders left-side pending indicator while non-pending subthread does not", () => {
+  const jsx = (type, props, key) => ({ type, props, key });
+  const node = {
+    visibleChildren: [
+      {
+        key: "hq0:sub-pending-key",
+        isSubagent: true,
+        isPending: false,
+        hasPendingDescendant: false,
+        thread: { title: "Pending via pendingKeys" },
+        children: [],
+      },
+      {
+        key: "hq0:sub-pending-count",
+        isSubagent: true,
+        isPending: false,
+        hasPendingDescendant: false,
+        thread: { title: "Pending via count", pendingRequestCount: 2 },
+        children: [],
+      },
+      {
+        key: "hq0:sub-pending-flag",
+        isSubagent: true,
+        isPending: false,
+        hasPendingDescendant: false,
+        thread: { title: "Pending via flag", hasPending: true },
+        children: [],
+      },
+      {
+        key: "hq0:sub-working",
+        isSubagent: true,
+        isPending: false,
+        hasPendingDescendant: false,
+        thread: { title: "Working subthread", status: "working" },
+        children: [],
+      },
+      {
+        key: "hq0:sub-idle",
+        isSubagent: true,
+        isPending: false,
+        hasPendingDescendant: false,
+        thread: { title: "Idle subthread", status: "idle" },
+        children: [],
+      },
+    ],
+    hasSubagentToggle: false,
+  };
+
+  const tree = renderOrchestratorTree(
+    jsx,
+    "hq0:orch-1",
+    node,
+    (child) => `row:${child.key}`,
+    { pendingKeys: new Set(["hq0:sub-pending-key"]) },
+  );
+  const items = tree.props.children.props.children;
+  assert.equal(items.length, 5);
+
+  // First three subthreads are pending and must show the left-side indicator dot.
+  for (const idx of [0, 1, 2]) {
+    const el = items[idx];
+    assert.equal(el.props["data-t3-pending"], "true");
+    assert.match(el.props.className, /\bt3-pending-row\b/);
+    const dragChildren = el.props.children.props.children;
+    assert.ok(Array.isArray(dragChildren), `expected array wrapper for pending row ${idx}`);
+    assert.equal(dragChildren[0].props.className, "t3-pending-indicator");
+    assert.equal(dragChildren[0].props["data-t3-pending-indicator"], "true");
+    assert.equal(dragChildren[0].props.role, "status");
+    assert.equal(dragChildren[0].props["aria-label"], "Pending");
+    assert.equal(dragChildren[1].props.className, "t3-orchestrator-main");
+  }
+
+  // Non-pending subthreads (working / idle) must NOT render the pending indicator.
+  for (const idx of [3, 4]) {
+    const el = items[idx];
+    assert.equal(el.props["data-t3-pending"], undefined);
+    assert.doesNotMatch(el.props.className, /\bt3-pending-row\b/);
+    assert.equal(el.props.children.props.children, `row:${node.visibleChildren[idx].key}`);
+  }
+});
