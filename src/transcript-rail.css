@@ -59,7 +59,7 @@
   width: 24px;
   height: 2px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--tl-muted) 25%, transparent);
+  background: color-mix(in srgb, var(--tl-muted) 38%, transparent);
   transform: translateY(-50%) scaleX(var(--tl-scale, 0.333));
   transform-origin: left;
   transition: transform 150ms var(--tl-ease);
@@ -98,7 +98,8 @@
 }
 
 /* Project icons: 16x16px at left: 20px, pinned to the latest update per project.
-   needs/new stay visible at rest; seen reveals on rail hover/focus and highlights on icon hover. */
+   All project icons stay visible at rest (seen slightly dimmed; needs/new at full opacity)
+   and brighten/scale on hover or focus. */
 .tl-src {
   position: absolute;
   left: 20px;
@@ -108,7 +109,7 @@
   display: grid;
   place-items: center;
   cursor: pointer;
-  opacity: 0;
+  opacity: 0.78;
   transition: opacity 0.18s ease, top 0.2s ease, transform 0.15s ease;
 }
 
@@ -157,7 +158,7 @@
 }
 
 .tl-marks:is(:hover, :focus-within) .tl-src[data-state="seen"] {
-  opacity: 0.7;
+  opacity: 0.92;
 }
 
 .tl-marks .tl-src:hover {

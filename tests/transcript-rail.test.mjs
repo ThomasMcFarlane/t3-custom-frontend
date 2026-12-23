@@ -383,3 +383,76 @@ test("isSafeIconUrl and generateMonogramSvg produce safe deterministic output", 
   assert.equal(svg1, svg2);
   assert.match(svg1, /^<svg[^>]+width="16"[^>]+>.*>IA<\/text><\/svg>$/);
 });
+
+test("mapT3RowsToRailEntries attributes user-role cross-thread agent messages and relaxed Inbox titles (mo-ii35ha)", () => {
+  const projects = [
+    {
+      id: "proj-fe",
+      environmentId: "hq0",
+      title: "t3-infinity",
+      workspaceRoot: "/repo/fe",
+      faviconPath: "favicon.png",
+      repositoryIdentity: { nameWithOwner: "ThomasMcFarlane/t3-infinity", slug: "t3-infinity" },
+    },
+    {
+      id: "proj-momento",
+      environmentId: "hq0",
+      title: "Momento",
+      workspaceRoot: "/repo/momento",
+      faviconPath: "favicon.ico",
+      repositoryIdentity: { nameWithOwner: "DynacomSolutions/Momento", slug: "Momento" },
+    },
+  ];
+  const threadShells = [
+    { id: "inbox-orch", environmentId: "hq0", title: "Inbox Orchestrator", projectId: "proj-fe" },
+    { id: "mcp:launch:fe-orch", environmentId: "hq0", title: "t3-custom-frontend Orchestrator", projectId: "proj-fe" },
+    { id: "mcp:launch:mo-orch", environmentId: "hq0", title: "Momento Orchestrator", projectId: "proj-momento" },
+  ];
+
+  assert.equal(detectInboxThread("hq0:inbox-orch", threadShells), true);
+  assert.equal(detectInboxThread("inbox-orch", threadShells), true);
+  assert.equal(detectInboxThread("hq0:mcp:launch:fe-orch", threadShells), false);
+
+  const rows = [
+    {
+      id: "row-u-human",
+      kind: "message",
+      message: { role: "user", text: "Check status across projects" },
+    },
+    {
+      id: "row-u-agent-1",
+      kind: "message",
+      createdAt: "2026-12-23T13:15:00Z",
+      message: {
+        role: "user",
+        text: '[T3 Code: the agent in T3 thread "mcp:launch:fe-orch" sent this message, not the user.]\n\nPR #45 merged and live.',
+      },
+    },
+    {
+      id: "row-u-agent-2",
+      kind: "message",
+      createdAt: "2026-12-23T13:20:00Z",
+      message: {
+        role: "user",
+        text: '[T3 Code: the agent in T3 thread "mcp:launch:mo-orch" sent this message, not the user.]\n\nBuilding /embed/panel now.',
+      },
+    },
+  ];
+
+  const entries = mapT3RowsToRailEntries({
+    rows,
+    threadKey: "hq0:inbox-orch",
+    includeIcons: true,
+    projects,
+    threadShells,
+  });
+  const model = buildRailModel(entries);
+
+  assert.equal(entries[0].source, null);
+  assert.equal(entries[0].role, "user");
+  assert.equal(model.srcTurns.length, 2);
+  assert.equal(model.srcTurns[0].source.sourceId, "ThomasMcFarlane/t3-infinity");
+  assert.equal(model.srcTurns[0].source.summary, "PR #45 merged and live.");
+  assert.equal(model.srcTurns[1].source.sourceId, "DynacomSolutions/Momento");
+  assert.equal(model.srcTurns[1].source.summary, "Building /embed/panel now.");
+});

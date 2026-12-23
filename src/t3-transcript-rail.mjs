@@ -19,8 +19,9 @@ import { subscribeTimelineMarkerEvents } from "./t3-composer-bridge.mjs";
 import { getWidgetAttentionStore } from "./widget-attention.mjs";
 
 const THREAD_LINK_GLOBAL_RE = /t3-thread:\/\/v2\/([^/\s)\]]+)\/([^/\s)\]#?]+)/g;
+const AGENT_THREAD_SENDER_RE = /\[T3 Code:\s+the agent in T3 thread\s+"([^"]+)"/i;
 const ORG_REPO_SLUG_RE = /\b([A-Za-z0-9_.-]{2,64}\/[A-Za-z0-9_.-]{2,100})\b/g;
-const INBOX_TITLE_RE = /^inbox$/i;
+const INBOX_TITLE_RE = /^inbox(?:\b|\s|$)/i;
 const USER_MOVE_EVENTS = Object.freeze(["wheel", "touchmove", "pointerdown", "keydown"]);
 
 let sharedMarkerCache = null;
@@ -52,7 +53,7 @@ export function detectInboxThread(threadKey, threadShells) {
   for (const thread of threadShells) {
     if (!thread) continue;
     const key = `${thread.environmentId}:${thread.id}`;
-    if (key === threadKey) {
+    if (key === threadKey || String(thread.id) === threadKey) {
       return isInboxThreadShell(thread);
     }
   }
@@ -239,7 +240,44 @@ export function collectNeedsAttentionIds(attentionEntries, threadLookup, project
 function inferMarkerFromText(text, row, threadLookup, projectLookup) {
   if (!text) return null;
 
-  // 3a: t3-thread://v2/<env>/<threadId> links matched against threadShellsAtom + projectsAtom.
+  // 3a: Cross-thread T3 agent delivery header:
+  // `[T3 Code: the agent in T3 thread "<threadId>" sent this message, not the user.]`
+  const senderMatch = AGENT_THREAD_SENDER_RE.exec(text);
+  if (senderMatch) {
+    const senderThreadId = senderMatch[1].trim();
+    const senderThread =
+      threadLookup?.byKey?.get(senderThreadId) ??
+      threadLookup?.byId?.get(senderThreadId) ??
+      null;
+    const senderProject = senderThread?.projectId
+      ? projectLookup?.byId?.get(String(senderThread.projectId)) ?? null
+      : null;
+    const bodyText = text.replace(/^\[T3 Code:[^\]]*\]\s*/i, "").trim() || text;
+    if (senderProject) {
+      const pKey = projectKeyForProject(senderProject);
+      return normaliseTimelineMarker({
+        sourceId: pKey || senderProject.id || senderThreadId,
+        label: senderProject.title || pKey || senderThread?.title || senderThreadId,
+        state: "seen",
+        summary: compactText(bodyText, 240),
+        timestamp: formatRowTimestamp(row.createdAt),
+        projectKey: pKey,
+      });
+    }
+    if (senderThread) {
+      return normaliseTimelineMarker({
+        sourceId: senderThread.environmentId
+          ? `${senderThread.environmentId}:${senderThread.id}`
+          : senderThreadId,
+        label: senderThread.title || senderThreadId,
+        state: "seen",
+        summary: compactText(bodyText, 240),
+        timestamp: formatRowTimestamp(row.createdAt),
+      });
+    }
+  }
+
+  // 3b: t3-thread://v2/<env>/<threadId> links matched against threadShellsAtom + projectsAtom.
   THREAD_LINK_GLOBAL_RE.lastIndex = 0;
   let match;
   while ((match = THREAD_LINK_GLOBAL_RE.exec(text)) !== null) {
@@ -398,13 +436,22 @@ export function mapT3RowsToRailEntries({
         marker = inferMarkerFromHtmlRenderMetadata(row, projectLookup);
       }
 
-      // Priority 3: Thread-link and org/repo slug inference on sent-message & assistant rows.
-      if (
-        !marker &&
-        (row.kind === "sent-message" ||
-          (row.kind === "message" && row.message?.role === "assistant"))
-      ) {
-        marker = inferMarkerFromText(extractRowText(row), row, threadLookup, projectLookup);
+      // Priority 3: Cross-thread agent headers, thread-links, and org/repo slug inference.
+      // Cross-thread messages sent by project orchestrators arrive as role="user" with
+      // `[T3 Code: the agent in T3 thread "<id>" sent this message, not the user.]`.
+      if (!marker) {
+        const isAssistantOrSent =
+          row.kind === "sent-message" ||
+          (row.kind === "message" && row.message?.role === "assistant");
+        const isUser = row.kind === "message" && row.message?.role === "user";
+        if (isAssistantOrSent) {
+          marker = inferMarkerFromText(extractRowText(row), row, threadLookup, projectLookup);
+        } else if (isUser) {
+          const userText = extractRowText(row);
+          if (AGENT_THREAD_SENDER_RE.test(userText)) {
+            marker = inferMarkerFromText(userText, row, threadLookup, projectLookup);
+          }
+        }
       }
 
       if (marker) {
