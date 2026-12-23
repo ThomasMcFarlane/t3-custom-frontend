@@ -354,59 +354,86 @@ test("handleRightPanelMessage verifies origin/source and handles ready, state, o
   assert.equal(posted.at(-1).data.protocol, WIDGET_PROTOCOL);
 });
 
-test("RightPanelHost tags iframe with data-t3-composer-embed-origin so global listener skips protocol messages", async () => {
-  const { RightPanelHost } = await import("../src/right-panel-slot.mjs");
+test("RightPanelSurfaceFrame mounts natively inside T3 right panel and skips global composer listener", async () => {
+  const mod = await import("../src/right-panel-slot.mjs");
+  const { RightPanelSurfaceFrame, createRightPanelSurfaceIcon } = mod;
   const { createComposerMessageListener } = await import("../src/t3-composer-bridge.mjs");
 
-  const states = [];
-  let idx = 0;
+  // Floating RightPanelHost drawer/popover must be removed (mo-fwuy2f).
+  assert.equal("RightPanelHost" in mod, false);
+
+  const posted = [];
+  const refs = [];
   const fakeReact = {
     useState(init) {
-      const i = idx++;
-      if (i >= states.length) {
-        const val = typeof init === "function" ? init() : init;
-        states.push(i === 1 ? true : val); // force open = true on second useState
-      }
-      return [states[i], (n) => { states[i] = typeof n === "function" ? n(states[i]) : n; }];
+      const val = typeof init === "function" ? init() : init;
+      return [val, () => {}];
     },
-    useRef(init) { return { current: init }; },
+    useRef(init) {
+      const ref = { current: init };
+      refs.push(ref);
+      return ref;
+    },
     useCallback(fn) { return fn; },
     useMemo(fn) { return fn(); },
     useEffect() {},
-    useSyncExternalStore(_sub, getSnap) { return getSnap(); },
   };
   const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
+  const jsxs = (type, props, key) => ({ type, props: props ?? {}, key });
 
-  const tree = RightPanelHost({
+  const tree = RightPanelSurfaceFrame({
     React: fakeReact,
     jsx,
+    surface: { id: "custom-panel:momento", kind: "custom-panel", panelId: "momento", title: "Momento" },
+    visible: true,
     panels: [{ id: "momento", title: "Momento", url: "https://widgets.example.com/embed/panel?thread={threadId}" }],
     chatKey: "hq0:thr-1",
     threadId: "thr-1",
     environmentId: "hq0",
     projectKey: "Org/Repo",
     threadTitle: "Feature",
-    themeStore: { subscribe: () => () => {}, getSnapshot: () => "dark" },
+    theme: "dark",
   });
 
-  // Find the iframe node in the rendered tree.
-  const findIframe = (node) => {
-    if (!node || typeof node !== "object") return null;
-    if (node.type === "iframe") return node;
-    const ch = node.props?.children;
-    if (Array.isArray(ch)) {
-      for (const c of ch) {
-        const found = findIframe(c);
-        if (found) return found;
-      }
-    } else if (ch) {
-      return findIframe(ch);
-    }
-    return null;
-  };
-  const iframeNode = findIframe(tree);
-  assert.ok(iframeNode, "Expected RightPanelHost to render an iframe");
+  assert.equal(tree.type, "div");
+  assert.equal(tree.props.className, "t3-right-panel-surface");
+  assert.equal(tree.props["data-t3-right-panel-surface"], "momento");
+
+  const iframeNode = tree.props.children;
+  assert.ok(iframeNode && iframeNode.type === "iframe", "Expected RightPanelSurfaceFrame to render an iframe");
   assert.equal(iframeNode.props["data-t3-composer-embed-origin"], "https://widgets.example.com");
+  assert.equal(typeof iframeNode.props.onLoad, "function");
+
+  // Invoking onLoad posts t3:widget_context to the iframe origin.
+  refs[0].current = {
+    contentWindow: {
+      postMessage(data, origin) {
+        posted.push({ data, origin });
+      },
+    },
+  };
+  iframeNode.props.onLoad();
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].origin, "https://widgets.example.com");
+  assert.equal(posted[0].data.type, "t3:widget_context");
+  assert.equal(posted[0].data.widgetId, "momento");
+
+  // Verify createRightPanelSurfaceIcon produces an accessible SVG element.
+  const Icon = createRightPanelSurfaceIcon(jsxs, jsx);
+  const svg = Icon({ className: "size-3 shrink-0" });
+  assert.equal(svg.type, "svg");
+  assert.equal(svg.props.className, "size-3 shrink-0");
+  assert.equal(svg.props["aria-hidden"], true);
+
+  // Missing panel renders loading placeholder instead of throwing.
+  const missingTree = RightPanelSurfaceFrame({
+    React: fakeReact,
+    jsx,
+    surface: { id: "custom-panel:missing", kind: "custom-panel", panelId: "missing", title: "Momento" },
+    visible: true,
+    panels: [],
+  });
+  assert.equal(missingTree.props.className, "t3-right-panel-surface t3-right-panel-empty");
 
   // Verify createComposerMessageListener skips protocol-tagged messages from this iframe.
   const panelWin = { postMessage() {} };
@@ -433,7 +460,6 @@ test("RightPanelHost tags iframe with data-t3-composer-embed-origin so global li
     data: { protocol: WIDGET_PROTOCOL, type: "t3:composer_submit", requestId: "no-dup-1", text: "Hello" },
   });
   assert.equal(listenerSent, 0);
-  assert.equal(typeof iframeNode.props.onLoad, "function");
 });
 
 test("mo-2un1zv: composer ack hardening prevents double-handling, preserves result envelope, and appends parentOrigin", async () => {
@@ -536,4 +562,123 @@ test("mo-2un1zv: composer ack hardening prevents double-handling, preserves resu
     parentOrigin: "http://100.69.199.83:5173",
   });
   assert.equal(new URL(explicitParentUrl).searchParams.get("parentOrigin"), "t3code://app");
+});
+
+test("mo-fwuy2f: non-OK runtime config response retries cleanly, URL cache tracks URL changes, and missing panel shows unavailable after load", async () => {
+  const {
+    RightPanelSurfaceFrame,
+    resetRightPanelsCacheForTests,
+    useConfiguredRightPanels,
+  } = await import("../src/right-panel-slot.mjs");
+
+  // 1. A transient 503 must NOT cache an empty list; a subsequent mount retries and succeeds.
+  resetRightPanelsCacheForTests();
+  const originalFetch = globalThis.fetch;
+  let fetchCount = 0;
+  globalThis.fetch = async () => {
+    fetchCount += 1;
+    if (fetchCount === 1) {
+      return { ok: false, status: 503, json: async () => ({ rightPanels: [] }) };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        rightPanels: [{ id: "momento", title: "Momento", url: "https://momento.example.com/embed/panel" }],
+      }),
+    };
+  };
+
+  function runHookMount() {
+    const states = [];
+    const effects = [];
+    let stateIdx = 0;
+    const fakeReact = {
+      useState(init) {
+        const idx = stateIdx++;
+        if (!(idx in states)) {
+          states[idx] = typeof init === "function" ? init() : init;
+        }
+        return [states[idx], (v) => { states[idx] = typeof v === "function" ? v(states[idx]) : v; }];
+      },
+      useEffect(fn) {
+        effects.push(fn);
+      },
+      useMemo(fn) {
+        return fn();
+      },
+    };
+    const initial = useConfiguredRightPanels({ React: fakeReact, threadTitle: "Feature" });
+    for (const eff of effects) eff();
+    return { states, initial };
+  }
+
+  try {
+    const mount1 = runHookMount();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(fetchCount, 1);
+    assert.equal(mount1.states[0].length, 0);
+    assert.equal(mount1.states[1], true);
+
+    // Second mount retries against now-healthy server and receives Momento.
+    const mount2 = runHookMount();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(fetchCount, 2);
+    assert.equal(mount2.states[0].length, 1);
+    assert.equal(mount2.states[0][0].id, "momento");
+    assert.equal(mount2.states[1], true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetRightPanelsCacheForTests();
+  }
+
+  // 2. URL cache keys by (panel.id, panel.url) so a changed origin updates iframe src.
+  const sharedRefs = [];
+  let refCursor = 0;
+  const statefulReact = {
+    useRef(init) {
+      const idx = refCursor++;
+      if (!sharedRefs[idx]) sharedRefs[idx] = { current: init };
+      return sharedRefs[idx];
+    },
+    useMemo(fn) { return fn(); },
+    useEffect() {},
+  };
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
+
+  refCursor = 0;
+  const treeA = RightPanelSurfaceFrame({
+    React: statefulReact,
+    jsx,
+    surface: { id: "custom-panel:momento", kind: "custom-panel", panelId: "momento", title: "Momento" },
+    visible: true,
+    panels: [{ id: "momento", title: "Momento", url: "https://old.example.com/embed/panel" }],
+    panelsLoaded: true,
+  });
+  assert.equal(treeA.props.children.props.src, "https://old.example.com/embed/panel");
+  assert.equal(treeA.props.children.props["data-t3-composer-embed-origin"], "https://old.example.com");
+
+  refCursor = 0;
+  const treeB = RightPanelSurfaceFrame({
+    React: statefulReact,
+    jsx,
+    surface: { id: "custom-panel:momento", kind: "custom-panel", panelId: "momento", title: "Momento" },
+    visible: true,
+    panels: [{ id: "momento", title: "Momento", url: "https://new.example.com/embed/panel" }],
+    panelsLoaded: true,
+  });
+  assert.equal(treeB.props.children.props.src, "https://new.example.com/embed/panel");
+  assert.equal(treeB.props.children.props["data-t3-composer-embed-origin"], "https://new.example.com");
+
+  // 3. Missing panel shows unavailable once panelsLoaded is true instead of endless Loading...
+  refCursor = 0;
+  const unavailableTree = RightPanelSurfaceFrame({
+    React: statefulReact,
+    jsx,
+    surface: { id: "custom-panel:removed", kind: "custom-panel", panelId: "removed", title: "Momento" },
+    visible: true,
+    panels: [],
+    panelsLoaded: true,
+  });
+  assert.equal(unavailableTree.props.children, "Momento is unavailable");
 });

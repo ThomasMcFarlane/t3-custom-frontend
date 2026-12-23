@@ -95,21 +95,33 @@ class PatcherTests(unittest.TestCase):
             assets.mkdir()
             (assets / "main-1.js").write_text("main")
             (assets / "_chat-1.js").write_text("routes")
+            (assets / "PierreEntryIcon-1.js").write_text("store")
+            (assets / "RightPanelTabs-1.js").write_text("tabs")
             (assets / "ChatView-1.js").write_text("chat")
             (dist / "index.html").write_text("<html>\n  <head>\n  </head>\n</html>\n")
 
             original_patches = (
                 chat_splits.patch_main,
                 chat_splits.patch_routes,
+                chat_splits.patch_right_panel_store,
+                chat_splits.patch_right_panel_tabs,
                 chat_splits.patch_chat,
             )
             try:
                 chat_splits.patch_main = lambda code: code
                 chat_splits.patch_routes = lambda code: code
+                chat_splits.patch_right_panel_store = lambda code: code
+                chat_splits.patch_right_panel_tabs = lambda code: code
                 chat_splits.patch_chat = lambda code: code
                 chat_splits.apply_splits(dist, lambda path, text: path.write_text(text))
             finally:
-                chat_splits.patch_main, chat_splits.patch_routes, chat_splits.patch_chat = original_patches
+                (
+                    chat_splits.patch_main,
+                    chat_splits.patch_routes,
+                    chat_splits.patch_right_panel_store,
+                    chat_splits.patch_right_panel_tabs,
+                    chat_splits.patch_chat,
+                ) = original_patches
 
             for name in (
                 "chat-splits.mjs",
@@ -948,6 +960,58 @@ class PatcherTests(unittest.TestCase):
                 }
                 check_trial_bindings_in_scope(fde_body, imported)
 
+    def test_native_right_panel_patchers_cover_store_tabs_and_reopen_closed_tab(self):
+        chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_native_right_panel")
+
+        # 1. patch_main adds custom-panel reopen branch in b_e before default.
+        sample_main = (
+            '[...e.canPopout?[{id:`popout`,label:e.isPoppedOut?t(x(`Return to main window`)):t(x(`Pop out into window`))}]:[],'
+            'function oF(e){return![`find`,]}'
+            'x=await a(()=>o.contextMenu.show(_F({canOperate:!0})));'
+            'if(x._tag!==`Failure`&&x.value!==null&&(!oF(x.value)||VX([u],cF(x.value),i))){}'
+            'switch(i.kind){case`workflow-run`:return!1;default:n.open(r,i.kind)}'
+        )
+        patched_main = chat_splits.patch_main(sample_main)
+        self.assertIn(
+            'case`workflow-run`:return!1;case`custom-panel`:n.openCustomPanel(r,{id:i.panelId,title:i.title});break;default:n.open(r,i.kind)',
+            patched_main,
+        )
+
+        # 2. patch_right_panel_store registers custom-panel kind, persistence, and openCustomPanel.
+        sample_store = (
+            'const Lg=[`diff`,`files`,`file`,`preview`,`device`,`terminal`,`pull-request`,`pull-requests`,`subagents`,`issue`,`thread`,`linked-thread`,`workflow-run`];'
+            'function S_(e){if(e.kind!==`terminal`)return[e];return[]}'
+            'const st={openThread:(t,n)=>e(e=>m_(t).threadId===n?e:h_(e,W(t),e=>s_(e,Rg(n)))),};'
+        )
+        patched_store = chat_splits.patch_right_panel_store(sample_store)
+        self.assertIn('`custom-panel`', patched_store)
+        self.assertIn('openCustomPanel:(t,n)=>', patched_store)
+        self.assertIn('if(e.kind===`custom-panel`){', patched_store)
+
+        # 3. patch_right_panel_tabs uses unique menuKey, guards Browser profile menu, and omits empty aria-keyshortcuts.
+        sample_tabs = (
+            'var X=e(f(),1),Y=2;'
+            'function Wt(e,n){return e.find(e=>e.available&&e.shortcut.toLowerCase()===n)??null}'
+            'function qt(e){t[0]===e.shortcut?o=t[1]:(o=(0,X.jsx)(c,{children:e.shortcut}),t[0]=e.shortcut,t[1]=o);'
+            's=(0,X.jsxs)(M,{disabled:a,"aria-keyshortcuts":e.shortcut,children:[e.children,o]});}'
+            'function Jt(e){let u=[...e.onAddSideChat?[{label:t(`Side chat`),description:t(`Ask a side question while this thread keeps working.`),icon:de,shortcut:`S`,available:e.sideChatAvailable&&!e.sideChatDisabledReason,disabledReason:e.sideChatDisabledReason??o($.sideChat),onClick:e.onAddSideChat}]:[]];'
+            'let k=u.map(t=>t.available?(0,X.jsxs)(`div`,{children:[(0,X.jsxs)(`button`,{children:[(0,X.jsx)(`span`,{className:i(`min-w-0 flex-1 truncate`,t.label===`Browser`&&e.browserProfiles.length>1&&`pr-7`)}),(0,X.jsx)(nt,{children:t.shortcut})]}),t.label===`Browser`?(x):null]},t.label):(0,X.jsx)(Kt,{trigger:(0,X.jsxs)(`div`,{children:[(0,X.jsx)(nt,{children:t.shortcut})]})},t.label)),A;}'
+            'function lbl(e){switch(e.kind){case`subagents`:return i(t(`Subagents`));}}'
+            'function ico(e){switch(e.kind){case`diff`:{let e;return t[3]===Symbol.for(`react.memo_cache_sentinel`)?(e=(0,X.jsx)(Je,{className:`size-3 shrink-0`}),t[3]=e):e=t[3],e}}}'
+            'function bn(e){let n=(0,Z.c)(179),'
+            'he=[...l.onAddSideChat?[{label:t(`Side chat`),icon:de,shortcut:`S`,available:l.sideChatAvailable===!0&&!l.sideChatDisabledReason,disabledReason:l.sideChatDisabledReason??m(It.sideChat),onClick:l.onAddSideChat}]:[]];'
+            'he.map(e=>{let t=e.icon;return e.label===`Browser`&&e.available?(0,X.jsxs)(C,{},e.label):(0,X.jsxs)(qt,{children:[(0,X.jsx)(t,{}),m(e.label)]},e.label)});'
+            'n[159]!==l.subagentsAvailable||n[160]!==l.terminalAvailable?(Zt=l.activeSurfaceId===null?(0,X.jsx)(Jt,{a:1}):null,'
+            'n[159]=l.subagentsAvailable,n[160]=l.terminalAvailable,n[161]=Zt):Zt=n[161];}'
+        )
+        patched_tabs = chat_splits.patch_right_panel_tabs(sample_tabs)
+        self.assertIn('"aria-keyshortcuts":e.shortcut||void 0', patched_tabs)
+        self.assertIn('menuKey:`custom-panel:${p.id}`,isCustomPanel:!0', patched_tabs)
+        self.assertIn('!t.isCustomPanel&&t.label===`Browser`', patched_tabs)
+        self.assertIn('!e.isCustomPanel&&e.label===`Browser`&&e.available?', patched_tabs)
+        self.assertIn('t.menuKey??t.label', patched_tabs)
+        self.assertIn('e.menuKey??e.label', patched_tabs)
+        self.assertIn('function bn(e){let n=(0,Z.c)(181),', patched_tabs)
 
 
 if __name__ == "__main__":

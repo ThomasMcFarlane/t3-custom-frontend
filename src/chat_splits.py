@@ -33,11 +33,18 @@ def patch_main(code: str) -> str:
         'x=await a(()=>o.contextMenu.show(_F({canOperate:',
         'x=await a(()=>o.contextMenu.show(_F({trialSplit:!0,canOperate:',
     )
-    return replace_once(
+    code = replace_once(
         code,
         'if(x._tag!==`Failure`&&x.value!==null&&(!oF(x.value)||VX([u],cF(x.value),i))){',
         'if(x._tag!==`Failure`&&x.value!==null&&(!oF(x.value)||VX([u],cF(x.value),i))){'
         'if(x.value.startsWith(`trial-split:`)){openChatInPane(`${u.environmentId}:${u.id}`,x.value.slice(12));return}',
+    )
+    # Reopen Closed Tab (b_e): restore custom-panel surfaces via openCustomPanel
+    # instead of falling through to n.open(r, i.kind) which crashes on unknown kinds.
+    return replace_once(
+        code,
+        'case`workflow-run`:return!1;default:n.open(r,i.kind)',
+        'case`workflow-run`:return!1;case`custom-panel`:n.openCustomPanel(r,{id:i.panelId,title:i.title});break;default:n.open(r,i.kind)',
     )
 
 
@@ -65,6 +72,131 @@ def patch_routes(code: str) -> str:
         'n?(0,E.jsx)(d,{className:`h-dvh`}):(0,E.jsx)(u,{})})',
     )
     return 'import {createSplitWorkspace} from "./chat-splits.mjs";\n' + code
+
+
+def patch_right_panel_store(code: str) -> str:
+    """Register `custom-panel` surfaces in T3's native right-panel Zustand store."""
+    code = replace_once(
+        code,
+        'Lg=[`diff`,`files`,`file`,`preview`,`device`,`terminal`,`pull-request`,`pull-requests`,`subagents`,`issue`,`thread`,`linked-thread`,`workflow-run`]',
+        'Lg=[`diff`,`files`,`file`,`preview`,`device`,`terminal`,`pull-request`,`pull-requests`,`subagents`,`issue`,`thread`,`linked-thread`,`workflow-run`,`custom-panel`]',
+    )
+    code = replace_once(
+        code,
+        'if(e.kind!==`terminal`)return[e];',
+        'if(e.kind===`custom-panel`){'
+        'if(typeof e.panelId!=`string`||!e.panelId||typeof e.title!=`string`||!e.title)return[];'
+        'return[{id:`custom-panel:${e.panelId}`,kind:`custom-panel`,panelId:e.panelId,title:e.title}]}'
+        'if(e.kind!==`terminal`)return[e];',
+    )
+    code = replace_once(
+        code,
+        'openThread:(t,n)=>e(e=>m_(t).threadId===n?e:h_(e,W(t),e=>s_(e,Rg(n)))),',
+        'openThread:(t,n)=>e(e=>m_(t).threadId===n?e:h_(e,W(t),e=>s_(e,Rg(n)))),'
+        'openCustomPanel:(t,n)=>e(e=>!n||typeof n.id!=`string`||!n.id?e:'
+        'h_(e,W(t),e=>s_(e,{id:`custom-panel:${n.id}`,kind:`custom-panel`,panelId:n.id,title:n.title||n.id}))),',
+    )
+    return code
+
+
+def patch_right_panel_tabs(code: str) -> str:
+    """Expose configured custom right panels natively in T3's 'Open a surface' picker, '+' menu, and tab bar."""
+    code = 'import {createRightPanelSurfaceIcon} from "./right-panel-slot.mjs";\n' + code
+    code = replace_once(
+        code,
+        'var X=e(f(),1),',
+        'var X=e(f(),1),TrialCustomPanelIcon=createRightPanelSurfaceIcon(X.jsxs,X.jsx),',
+    )
+    code = replace_once(
+        code,
+        'return e.find(e=>e.available&&e.shortcut.toLowerCase()===n)??null',
+        'return e.find(e=>e.available&&e.shortcut&&e.shortcut.toLowerCase()===n)??null',
+    )
+    code = replace_once(
+        code,
+        't[0]===e.shortcut?o=t[1]:(o=(0,X.jsx)(c,{children:e.shortcut}),t[0]=e.shortcut,t[1]=o);',
+        't[0]===e.shortcut?o=t[1]:(o=e.shortcut?(0,X.jsx)(c,{children:e.shortcut}):null,t[0]=e.shortcut,t[1]=o);',
+    )
+    code = replace_once(
+        code,
+        'disabled:a,"aria-keyshortcuts":e.shortcut,children:[e.children,o]',
+        'disabled:a,"aria-keyshortcuts":e.shortcut||void 0,children:[e.children,o]',
+    )
+    code = replace_once(
+        code,
+        '...e.onAddSideChat?[{label:t(`Side chat`),description:t(`Ask a side question while this thread keeps working.`),icon:de,shortcut:`S`,available:e.sideChatAvailable&&!e.sideChatDisabledReason,disabledReason:e.sideChatDisabledReason??o($.sideChat),onClick:e.onAddSideChat}]:[]]',
+        '...e.onAddSideChat?[{label:t(`Side chat`),description:t(`Ask a side question while this thread keeps working.`),icon:de,shortcut:`S`,available:e.sideChatAvailable&&!e.sideChatDisabledReason,disabledReason:e.sideChatDisabledReason??o($.sideChat),onClick:e.onAddSideChat}]:[],'
+        '...Array.isArray(e.customPanels)?e.customPanels.map(p=>({menuKey:`custom-panel:${p.id}`,isCustomPanel:!0,label:p.title,description:`Open ${p.title}`,icon:TrialCustomPanelIcon,shortcut:p.shortcut??``,available:!0,onClick:()=>e.onAddCustomPanel?.(p)})):[]]',
+    )
+    code = replace_once(
+        code,
+        'className:i(`min-w-0 flex-1 truncate`,t.label===`Browser`&&e.browserProfiles.length>1&&`pr-7`)',
+        'className:i(`min-w-0 flex-1 truncate`,!t.isCustomPanel&&t.label===`Browser`&&e.browserProfiles.length>1&&`pr-7`)',
+    )
+    code = replace_once(
+        code,
+        '(0,X.jsx)(nt,{children:t.shortcut})]}),t.label===`Browser`',
+        't.shortcut?(0,X.jsx)(nt,{children:t.shortcut}):null]}),!t.isCustomPanel&&t.label===`Browser`',
+    )
+    code = replace_once(
+        code,
+        '):null]},t.label):(0,X.jsx)(Kt,',
+        '):null]},t.menuKey??t.label):(0,X.jsx)(Kt,',
+    )
+    code = replace_once(
+        code,
+        'children:t.shortcut})]})},t.label)),A;',
+        'children:t.shortcut})]})},t.menuKey??t.label)),A;',
+    )
+    code = replace_once(
+        code,
+        'case`subagents`:return i(t(`Subagents`));',
+        'case`subagents`:return i(t(`Subagents`));case`custom-panel`:return e.title;',
+    )
+    code = replace_once(
+        code,
+        'case`diff`:{let e;return t[3]===Symbol.for(`react.memo_cache_sentinel`)?(e=(0,X.jsx)(Je,{className:`size-3 shrink-0`}),t[3]=e):e=t[3],e}',
+        'case`custom-panel`:return(0,X.jsx)(TrialCustomPanelIcon,{className:`size-3 shrink-0`});'
+        'case`diff`:{let e;return t[3]===Symbol.for(`react.memo_cache_sentinel`)?(e=(0,X.jsx)(Je,{className:`size-3 shrink-0`}),t[3]=e):e=t[3],e}',
+    )
+    code = replace_once(
+        code,
+        'function bn(e){let n=(0,Z.c)(179),',
+        'function bn(e){let n=(0,Z.c)(181),',
+    )
+    code = replace_once(
+        code,
+        '...l.onAddSideChat?[{label:t(`Side chat`),icon:de,shortcut:`S`,available:l.sideChatAvailable===!0&&!l.sideChatDisabledReason,disabledReason:l.sideChatDisabledReason??m(It.sideChat),onClick:l.onAddSideChat}]:[]]',
+        '...l.onAddSideChat?[{label:t(`Side chat`),icon:de,shortcut:`S`,available:l.sideChatAvailable===!0&&!l.sideChatDisabledReason,disabledReason:l.sideChatDisabledReason??m(It.sideChat),onClick:l.onAddSideChat}]:[],'
+        '...Array.isArray(l.customPanels)?l.customPanels.map(p=>({menuKey:`custom-panel:${p.id}`,isCustomPanel:!0,label:p.title,icon:TrialCustomPanelIcon,shortcut:p.shortcut??``,available:!0,onClick:()=>l.onAddCustomPanel?.(p)})):[]]',
+    )
+    code = replace_once(
+        code,
+        'let t=e.icon;return e.label===`Browser`&&e.available?',
+        'let t=e.icon;return!e.isCustomPanel&&e.label===`Browser`&&e.available?',
+    )
+    code = replace_once(
+        code,
+        '},e.label):(0,X.jsxs)(qt,',
+        '},e.menuKey??e.label):(0,X.jsxs)(qt,',
+    )
+    code = replace_once(
+        code,
+        'children:[(0,X.jsx)(t,{}),m(e.label)]},e.label)})',
+        'children:[(0,X.jsx)(t,{}),m(e.label)]},e.menuKey??e.label)})',
+    )
+    code = replace_once(
+        code,
+        'n[159]!==l.subagentsAvailable||n[160]!==l.terminalAvailable?(Zt=l.activeSurfaceId===null?(0,X.jsx)(Jt,{',
+        'n[159]!==l.subagentsAvailable||n[160]!==l.terminalAvailable||n[179]!==l.customPanels||n[180]!==l.onAddCustomPanel?'
+        '(Zt=l.activeSurfaceId===null?(0,X.jsx)(Jt,{customPanels:l.customPanels,onAddCustomPanel:l.onAddCustomPanel,',
+    )
+    code = replace_once(
+        code,
+        'n[159]=l.subagentsAvailable,n[160]=l.terminalAvailable,n[161]=Zt):Zt=n[161]',
+        'n[159]=l.subagentsAvailable,n[160]=l.terminalAvailable,n[179]=l.customPanels,n[180]=l.onAddCustomPanel,n[161]=Zt):Zt=n[161]',
+    )
+    return code
 
 
 def patch_chat(code: str) -> str:
@@ -154,13 +286,38 @@ def patch_chat(code: str) -> str:
         '(0,$.jsx)(ComposerWidgetSlot,{React:Z,jsx:$.jsx,chatKey:O,environmentId:a,threadId:o,'
         'workspacePath:ys??qr?.worktreePath??po?.workspaceRoot??null,'
         'projectKey:po?.repositoryIdentity?.nameWithOwner??po?.repositoryIdentity?.slug??null,'
-        'projectName:po?.title??null,threadTitle:qr?.title??null}),'
-        '(0,$.jsx)(RightPanelHost,{React:Z,jsx:$.jsx,chatKey:O,environmentId:a,threadId:o,'
-        'workspacePath:ys??qr?.worktreePath??po?.workspaceRoot??null,'
-        'projectKey:po?.repositoryIdentity?.nameWithOwner??po?.repositoryIdentity?.slug??null,'
         'projectName:po?.title??null,threadTitle:qr?.title??null}),Mv,qv,Yv]}),'
         't[779]=Tu,t[780]=jv,t[781]=Mv,t[782]=qv,'
         't[901]=O,t[902]=a,t[903]=o,t[904]=ys,t[905]=po,t[906]=qr,t[783]=Xv):Xv=t[783]',
+    )
+    # Wire configured custom right panels natively into T3's built-in right panel
+    # ("Open a surface" picker, '+' menu, and tab body renderer Tw).
+    code = replace_once(
+        code,
+        'let f0=d0;if(!qr){',
+        'let f0=d0;const trialRightPanels=useConfiguredRightPanels({React:Z,threadTitle:qr?.title??null});if(!qr){',
+    )
+    code = replace_once(
+        code,
+        'let p0=ia?(0,$.jsx)(Tw,{surface:$a,',
+        'let p0=ia?(0,$.jsx)(Tw,{surface:$a,'
+        'customPanelContext:{chatKey:O,environmentId:a,threadId:o,'
+        'workspacePath:ys??qr?.worktreePath??po?.workspaceRoot??null,'
+        'projectKey:po?.repositoryIdentity?.nameWithOwner??po?.repositoryIdentity?.slug??null,'
+        'projectName:po?.title??null,threadTitle:qr?.title??null,theme:jt,panels:trialRightPanels.allPanels,panelsLoaded:trialRightPanels.loaded},',
+    )
+    code = replace_once(
+        code,
+        'onAddSideChat:u_?x_:void 0,',
+        'onAddSideChat:u_?x_:void 0,'
+        'customPanels:trialRightPanels.visiblePanels,'
+        'onAddCustomPanel:p=>{ia&&ih.getState().openCustomPanel(ia,p)},',
+    )
+    code = replace_once(
+        code,
+        'case`subagents`:{let e;t[96]===r?e=t[97]:(e=xo(r),t[96]=r,t[97]=e);',
+        'case`custom-panel`:return(0,$.jsx)(RightPanelSurfaceFrame,{React:Z,jsx:$.jsx,surface:n,visible:i,...e.customPanelContext},n.id);'
+        'case`subagents`:{let e;t[96]===r?e=t[97]:(e=xo(r),t[96]=r,t[97]=e);',
     )
     # tP is the thread breadcrumb. n and r are the environment and thread ids,
     # o marks a server thread and Z is React. The pane controls sit left of the project icon.
@@ -171,7 +328,7 @@ def patch_chat(code: str) -> str:
     return (
         'import {ownsSplitEvent,splitBreadcrumb} from "./chat-splits.mjs";\n'
         'import {ComposerWidgetSlot} from "./composer-widget-slot.mjs";\n'
-        'import {RightPanelHost} from "./right-panel-slot.mjs";\n'
+        'import {RightPanelSurfaceFrame,useConfiguredRightPanels} from "./right-panel-slot.mjs";\n'
         + code
     )
 
@@ -181,6 +338,8 @@ def apply_splits(dist: Path, write_changed) -> None:
     for pattern, patch in (
         ("main-*.js", patch_main),
         ("_chat-*.js", patch_routes),
+        ("PierreEntryIcon-*.js", patch_right_panel_store),
+        ("RightPanelTabs-*.js", patch_right_panel_tabs),
         ("ChatView-*.js", patch_chat),
     ):
         path, = assets.glob(pattern)
