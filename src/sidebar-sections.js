@@ -1335,12 +1335,19 @@ export function reorderThreadInSection(sectionId, sourceKey, targetKey, after = 
   const targetIndex = withoutSource.indexOf(targetKey);
   if (targetIndex < 0) return false;
   withoutSource.splice(targetIndex + (after ? 1 : 0), 0, sourceKey);
-  update({
+  const patch = {
     threadOrder: {
       ...state.threadOrder,
       [secId]: withoutSource,
     },
-  });
+  };
+  if (getSectionSortMode(secId) !== "custom") {
+    patch.sectionSortModes = {
+      ...state.sectionSortModes,
+      [secId]: "custom",
+    };
+  }
+  update(patch);
   return true;
 }
 

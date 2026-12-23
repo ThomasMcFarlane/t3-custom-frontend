@@ -4778,5 +4778,26 @@ test("mo-i2ozli: per-group sort modes persist and sort by status, alphabetical, 
     sortAlphaBtn.props.onClick({ stopPropagation: () => {} });
     assert.equal(getSectionSortMode("everything"), "alphabetical");
     assert.equal(getSidebarState().openMenu, null);
+
+    // Dragging a thread while in alphabetical or status mode switches the group to custom and keeps the dragged order
+    assert.equal(reorderThreadInSection("everything", "env:b", "env:a1", false, ["env:a1", "env:b", "env:z"]), true);
+    assert.equal(getSectionSortMode("everything"), "custom");
+    const afterDragFromAlpha = applySectionSortMode(
+      [{ key: "env:a1", title: "Alpha" }, { key: "env:b", title: "Beta" }, { key: "env:z", title: "Zeta" }],
+      "everything",
+      {
+        sectionSortModes: getSidebarState().sectionSortModes,
+        pinnedThreads: {},
+        threadOrder: getSidebarState().threadOrder,
+        getKey: (item) => item.key,
+        getThread: (item) => item,
+      },
+    );
+    assert.deepEqual(afterDragFromAlpha.map((i) => i.key), ["env:b", "env:a1", "env:z"]);
+
+    setSectionSortMode("everything", "status");
+    assert.equal(getSectionSortMode("everything"), "status");
+    assert.equal(reorderThreadInSection("everything", "env:z", "env:b", false, ["env:b", "env:a1", "env:z"]), true);
+    assert.equal(getSectionSortMode("everything"), "custom");
   });
 });
