@@ -1648,3 +1648,159 @@ test("mo-ohew5g: ProseMirror/TipTap execCommand yields before submit so drafts a
     },
   });
 });
+
+test("mo-ohew5g R2: rejected insert never submits draft, concurrent sends serialize, multi-line + extra disabled button succeeds, append retry does not duplicate, slow clear restores multi-line draft", async () => {
+  const { createComposerBridge } = await import("../src/t3-composer-bridge.mjs");
+
+  const fakeSel = { removeAllRanges() {}, addRange() {} };
+  let rejectInsert = false;
+  let clearDelayMs = 0;
+  let reactState = "DRAFT";
+  const submitted = [];
+
+  const editor = {
+    tagName: "DIV",
+    textContent: "DRAFT",
+    innerText: "DRAFT",
+    focus() {},
+    getAttribute(name) { return name === "contenteditable" ? "true" : null; },
+    closest() { return null; },
+    dispatchEvent() {},
+  };
+  const submitButton = {
+    disabled: false,
+    click() {
+      if (!this.disabled) {
+        submitted.push(reactState);
+        const clear = () => {
+          reactState = "";
+          editor.textContent = "";
+          editor.innerText = "";
+        };
+        if (clearDelayMs > 0) setTimeout(clear, clearDelayMs);
+        else clear();
+      }
+    },
+    getAttribute() { return null; },
+    closest() { return null; },
+  };
+  const unrelatedDisabledButton = {
+    disabled: true,
+    click() { throw new Error("should never click disabled button"); },
+    getAttribute() { return null; },
+    closest() { return null; },
+  };
+  const pane = {
+    dataset: { t3SplitChat: "hq0:t-r2" },
+    getAttribute(name) { return name === "data-t3-split-chat" ? "hq0:t-r2" : null; },
+    closest() { return null; },
+    querySelectorAll(sel) {
+      if (sel.includes("contenteditable")) return [editor];
+      if (sel.includes("button")) return [unrelatedDisabledButton, submitButton];
+      return [];
+    },
+  };
+  let lastCollapsed = false;
+  const doc = {
+    createRange() {
+      lastCollapsed = false;
+      return {
+        selectNodeContents() {},
+        collapse() { lastCollapsed = true; },
+      };
+    },
+    getSelection() { return fakeSel; },
+    execCommand(cmd, _showUi, value) {
+      if (cmd === "delete") {
+        setTimeout(() => {
+          editor.textContent = "";
+          editor.innerText = "";
+          reactState = "";
+        }, 5);
+        return true;
+      }
+      if (cmd === "insertText") {
+        if (rejectInsert) return true; // editor plugin swallows/rejects insert
+        const nextText = lastCollapsed ? `${editor.innerText}${value}` : value;
+        setTimeout(() => {
+          // Simulate TipTap: textContent strips newlines, innerText preserves them.
+          editor.textContent = nextText.replace(/\n+/g, "");
+          editor.innerText = nextText;
+          reactState = nextText;
+        }, 10);
+        return true;
+      }
+      return false;
+    },
+    querySelectorAll(sel) { return sel === "[data-t3-split-chat]" ? [pane] : []; },
+    querySelector() { return null; },
+  };
+  editor.ownerDocument = doc;
+  const win = { getSelection() { return fakeSel; }, document: doc };
+  const bridge = createComposerBridge({ documentImpl: doc, windowImpl: win });
+
+  // 1. Rejected insert: never clicks submit, returns composer_update_failed, forgets requestId.
+  rejectInsert = true;
+  const rejRes = await bridge.send({ targetChatKey: "hq0:t-r2", text: "ANSWER", requestId: "rej-1" });
+  assert.deepEqual(rejRes, { ok: false, error: "composer_update_failed" });
+  assert.deepEqual(submitted, []);
+  assert.equal(bridge.hasSeenSendId("rej-1"), false);
+  rejectInsert = false;
+
+  // 2. Multi-line answer with unrelated disabled button in pane succeeds quickly.
+  const t0 = Date.now();
+  const mlRes = await bridge.send({ targetChatKey: "hq0:t-r2", text: "L1\nL2", requestId: "ml-1" });
+  assert.deepEqual(mlRes, { ok: true, action: "send" });
+  assert.equal(submitted.at(-1), "L1\nL2");
+  assert.ok(Date.now() - t0 < 250, "Expected multi-line send to match immediately without 300ms timeout");
+
+  // 3. Two concurrent sends serialize cleanly and never submit DRAFT.
+  editor.innerText = "DRAFT";
+  editor.textContent = "DRAFT";
+  reactState = "DRAFT";
+  submitted.length = 0;
+  const [c1, c2] = await Promise.all([
+    bridge.send({ targetChatKey: "hq0:t-r2", text: "Option A", requestId: "conc-1" }),
+    bridge.send({ targetChatKey: "hq0:t-r2", text: "Option A and B", requestId: "conc-2" }),
+  ]);
+  assert.deepEqual(c1, { ok: true, action: "send" });
+  assert.deepEqual(c2, { ok: true, action: "send" });
+  assert.deepEqual(submitted, ["Option A", "Option A and B"]);
+
+  // 4. Append mode failure restores original draft so retry does not duplicate text.
+  editor.innerText = "D";
+  editor.textContent = "D";
+  reactState = "D";
+  submitButton.disabled = true;
+  const appFail = await bridge.send({ targetChatKey: "hq0:t-r2", text: "X", mode: "append", requestId: "app-1" });
+  assert.deepEqual(appFail, { ok: false, error: "submit_unavailable" });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(editor.innerText, "D");
+
+  submitButton.disabled = false;
+  const appRetry = await bridge.send({ targetChatKey: "hq0:t-r2", text: "X", mode: "append", requestId: "app-1" });
+  assert.deepEqual(appRetry, { ok: true, action: "send" });
+  assert.equal(submitted.at(-1), "D\nX");
+
+  // 5. Empty composer failure clears failed text back to empty via delete.
+  editor.innerText = "";
+  editor.textContent = "";
+  reactState = "";
+  submitButton.disabled = true;
+  const emptyFail = await bridge.send({ targetChatKey: "hq0:t-r2", text: "STUCK", requestId: "emp-1" });
+  assert.deepEqual(emptyFail, { ok: false, error: "submit_unavailable" });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(editor.innerText, "");
+
+  // 6. Two-paragraph draft with slow 250ms clear restores newline-preserved draft.
+  submitButton.disabled = false;
+  editor.innerText = "one\ntwo";
+  editor.textContent = "onetwo";
+  reactState = "one\ntwo";
+  clearDelayMs = 250;
+  const slowRes = await bridge.send({ targetChatKey: "hq0:t-r2", text: "FINAL", requestId: "slow-1" });
+  assert.deepEqual(slowRes, { ok: true, action: "send" });
+  assert.equal(submitted.at(-1), "FINAL");
+  await new Promise((r) => setTimeout(r, 320));
+  assert.equal(editor.innerText, "one\ntwo");
+});
