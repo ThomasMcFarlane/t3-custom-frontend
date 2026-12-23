@@ -118,7 +118,7 @@ function repoSlugsForProject(project) {
 }
 
 function isExplicitRepoSlug(value) {
-  return typeof value === "string" && /^[^/\s]+\/[^/\s]+$/.test(value.trim());
+  return typeof value === "string" && /^[^/\s]+(?:\/[^/\s]+)+$/.test(value.trim());
 }
 
 function projectKeyForProject(project) {
@@ -200,14 +200,14 @@ export function buildProjectLookup(projects) {
     const repoMatches = collect(candidates.flatMap((lower) => byRepoAll.get(lower) ?? []));
     if (repoMatches.length > 0) return repoMatches;
 
-    const keyMatches = collect(candidates.flatMap((lower) => byKeyAll.get(lower) ?? []));
-    if (keyMatches.length > 0) return keyMatches;
-
-    // Never fall back to loose title matching when the caller specified an
-    // explicit owner/name slug that matched no registered project.
+    // Never fall back to key/title matching when the caller specified an
+    // explicit owner/name slug that matched no registered repository.
     if (isExplicitRepoSlug(projectKey) || isExplicitRepoSlug(sourceId)) {
       return [];
     }
+
+    const keyMatches = collect(candidates.flatMap((lower) => byKeyAll.get(lower) ?? []));
+    if (keyMatches.length > 0) return keyMatches;
 
     return collect(candidates.flatMap((lower) => byTitleAll.get(lower) ?? []));
   }

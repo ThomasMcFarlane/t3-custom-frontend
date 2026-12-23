@@ -753,7 +753,8 @@ test("mapT3RowsToRailEntries isolates same-title projects with real repositoryId
   assert.equal(model.srcTurns[1].source.projectId, "proj-b");
   assert.equal(model.srcTurns[1].source.iconUrl, "/api/assets/orgb-favicon.png");
 
-  // Unmatched explicit owner/name slug never falls back to another org's same-title logo.
+  // Unmatched explicit owner/name slug never falls back to another org's same-title logo,
+  // even when the other project has repositoryIdentity: null (so its projectKey equals its title).
   const onlyOrgB = buildProjectLookup([projects[1]]);
   const unmatchedUrl = resolveProjectIconUrl({
     source: { projectKey: "OrgA/website", sourceId: "OrgA/website", label: "website" },
@@ -762,4 +763,30 @@ test("mapT3RowsToRailEntries isolates same-title projects with real repositoryId
     resolvedFavicons,
   });
   assert.equal(unmatchedUrl, null);
+
+  const identitylessProject = {
+    id: "proj-local",
+    environmentId: "hq0",
+    title: "website",
+    workspaceRoot: "/srv/b/website",
+    repositoryIdentity: null,
+    iconUrl: "https://b.example.com/logo.png",
+  };
+  const identitylessLookup = buildProjectLookup([identitylessProject]);
+  assert.equal(
+    resolveProjectIconUrl({
+      source: { projectKey: "OrgA/website", sourceId: "OrgA/website", label: "website" },
+      projectLookup: identitylessLookup,
+      faviconCache: { peek: () => null },
+    }),
+    null,
+  );
+  assert.equal(
+    resolveProjectIconUrl({
+      source: { projectKey: "group/sub/website", sourceId: "group/sub/website", label: "website" },
+      projectLookup: identitylessLookup,
+      faviconCache: { peek: () => null },
+    }),
+    null,
+  );
 });
