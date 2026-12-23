@@ -213,6 +213,19 @@ node --test tests/*.test.mjs
 python3 -m unittest discover -s tests -v
 ```
 
+### Mandatory pre-rollout real-browser smoke test
+
+Before merging or rolling out any bundle patch, run the real-browser smoke test
+against the built `0.1.17` client bundle to verify `fde` mounts cleanly across
+desktop and mobile routes with zero uncaught errors, `ReferenceError`s, or
+`console.error` calls:
+
+```bash
+UPSTREAM_CLIENT_DIR=/path/to/upstream/t3/client \
+CHELATOR_PROFILE_URL=http://<browser-profile-endpoint> \
+npm run smoke-test
+```
+
 ## License
 
 MIT
