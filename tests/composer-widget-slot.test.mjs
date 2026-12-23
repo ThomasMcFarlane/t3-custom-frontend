@@ -1804,3 +1804,75 @@ test("mo-ohew5g R2: rejected insert never submits draft, concurrent sends serial
   await new Promise((r) => setTimeout(r, 320));
   assert.equal(editor.innerText, "one\ntwo");
 });
+
+test("mo-ohew5g open_thread: preserves literal %3A in delegated thread IDs, routes linked environments, and resolves bare threadId", () => {
+  // 1. Delegated task href with literal %3A alongside colons preserves %3A (does not corrupt to ':')
+  const delegatedId =
+    "thread:delegated-task:command%3Amcp%3A83afd45e-1205-42f5-8fd2-077201260d1d%3Adelegate-task%3A4bb2a28b-cd8f-4516-9af8-43339afab266";
+  const delegatedHref = `t3-thread://v2/f3837a5f-1d84-4e86-83e2-67f505c42446/${delegatedId}`;
+  assert.deepEqual(parseT3ThreadHref(delegatedHref), {
+    ok: true,
+    environmentId: "f3837a5f-1d84-4e86-83e2-67f505c42446",
+    threadId: delegatedId,
+  });
+
+  // 2. Linked environment (hq1) href parses cleanly
+  const hq1Href =
+    "t3-thread://v2/fe76327a-a8c9-487f-8254-b8c7f3a14f0a/mcp:launch:2e74c0110e63c164f2420a0bb6df4cc05ef21827c23f757d5a6cd6b177bcaf5d";
+  assert.deepEqual(parseT3ThreadHref(hq1Href), {
+    ok: true,
+    environmentId: "fe76327a-a8c9-487f-8254-b8c7f3a14f0a",
+    threadId: "mcp:launch:2e74c0110e63c164f2420a0bb6df4cc05ef21827c23f757d5a6cd6b177bcaf5d",
+  });
+
+  // 3. Pure percent-encoded mcp%3Alaunch%3Adeadbeef still decodes to mcp:launch:deadbeef
+  assert.deepEqual(parseT3ThreadHref("t3-thread://v2/hq0/mcp%3Alaunch%3Adeadbeef"), {
+    ok: true,
+    environmentId: "hq0",
+    threadId: "mcp:launch:deadbeef",
+  });
+
+  // 4. handleEmbedWidgetMessage resolves bare threadId (empty href) and delegated/linked hrefs via openThread
+  const posted = [];
+  const iframeWindow = {
+    closed: false,
+    postMessage(message, targetOrigin) {
+      posted.push({ message, targetOrigin });
+    },
+  };
+  const opened = [];
+  const bareDelegatedId =
+    "thread:delegated-task:command%3Amcp%3A6528a0dd-c9dc-44da-9e58-e65e9fc5c7ce%3Adelegate-task%3Aff-opus56-full-audit-20261223-2";
+
+  for (const payload of [
+    { protocol: WIDGET_PROTOCOL, type: "t3:open_thread", requestId: "open-hq0", href: delegatedHref },
+    { protocol: WIDGET_PROTOCOL, type: "t3:open_thread", requestId: "open-hq1", href: hq1Href },
+    { protocol: WIDGET_PROTOCOL, type: "t3:open_thread", requestId: "open-bare", threadId: bareDelegatedId },
+  ]) {
+    assert.equal(
+      handleEmbedWidgetMessage(
+        { source: iframeWindow, origin: "https://widgets.example.com", data: payload },
+        {
+          iframeWindow,
+          widgetOrigin: "https://widgets.example.com",
+          openThread: (target) => {
+            opened.push(target);
+            return { ok: true };
+          },
+          resolveThreadId: (tid) => (tid === bareDelegatedId ? `fe76327a-a8c9-487f-8254-b8c7f3a14f0a:${bareDelegatedId}` : null),
+        },
+      ),
+      true,
+    );
+    assert.equal(posted.at(-1).message.ok, true);
+  }
+
+  assert.deepEqual(opened, [
+    { environmentId: "f3837a5f-1d84-4e86-83e2-67f505c42446", threadId: delegatedId },
+    {
+      environmentId: "fe76327a-a8c9-487f-8254-b8c7f3a14f0a",
+      threadId: "mcp:launch:2e74c0110e63c164f2420a0bb6df4cc05ef21827c23f757d5a6cd6b177bcaf5d",
+    },
+    { environmentId: "fe76327a-a8c9-487f-8254-b8c7f3a14f0a", threadId: bareDelegatedId },
+  ]);
+});

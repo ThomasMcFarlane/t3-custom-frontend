@@ -209,7 +209,20 @@ export function createTrialPendingAtom(
   const latestShellKeyByThreadId = new Map();
   setHostThreadIdResolver((threadId) => {
     if (typeof threadId !== "string" || !threadId.trim()) return null;
-    return latestShellKeyByThreadId.get(threadId.trim()) ?? null;
+    const trimmed = threadId.trim();
+    const direct = latestShellKeyByThreadId.get(trimmed);
+    if (direct) return direct;
+    if (trimmed.includes("%")) {
+      try {
+        const decoded = decodeURIComponent(trimmed);
+        if (decoded !== trimmed) {
+          return latestShellKeyByThreadId.get(decoded) ?? null;
+        }
+      } catch {
+        // Ignore malformed percent-encoding.
+      }
+    }
+    return null;
   });
   publishOpenCards = (token, cards) => {
     if (cards) openCards.set(token, cards);

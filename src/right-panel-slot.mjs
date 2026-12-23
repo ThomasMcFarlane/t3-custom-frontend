@@ -163,9 +163,10 @@ export async function handleRightPanelMessage(event, {
   }
 
   if (type === "t3:open_thread") {
+    const resolver = resolveThreadId ?? getHostThreadIdResolver();
     const response = openThreadHandler === undefined
-      ? executeOpenThreadRequest(event.data)
-      : executeOpenThreadRequest(event.data, openThreadHandler);
+      ? executeOpenThreadRequest(event.data, undefined, { resolveThreadId: resolver })
+      : executeOpenThreadRequest(event.data, openThreadHandler, { resolveThreadId: resolver });
     postToPanel(sourceWindow, targetOrigin, response);
     return true;
   }

@@ -382,19 +382,31 @@ export function parseT3ThreadHref(href) {
   if (!match) {
     return { ok: false, error: "invalid t3-thread://v2/ href" };
   }
-  let rawEnv;
-  let rawThread;
+  const rawEnvSegment = match[1];
+  const rawThreadSegment = match[2];
+  let decodedEnv;
+  let decodedThread;
   try {
-    rawEnv = decodeURIComponent(match[1]);
-    rawThread = decodeURIComponent(match[2]);
+    decodedEnv = decodeURIComponent(rawEnvSegment);
+    decodedThread = decodeURIComponent(rawThreadSegment);
   } catch {
     return { ok: false, error: "invalid t3-thread://v2/ href encoding" };
   }
-  const environmentId = validateThreadSegment(rawEnv, { forbidColon: true });
-  const threadId = validateThreadSegment(rawThread);
-  if (!environmentId || !threadId) {
+  const environmentId = validateThreadSegment(decodedEnv, { forbidColon: true });
+  const validatedDecodedThread = validateThreadSegment(decodedThread);
+  if (!environmentId || !validatedDecodedThread) {
     return { ok: false, error: "invalid t3-thread://v2/ href segments" };
   }
+  // T3 delegated-task thread IDs literally embed "%3A" alongside raw colons
+  // (e.g. "thread:delegated-task:command%3Amcp%3A..."). When the segment
+  // already contains literal colons and "%3A", preserve the literal "%3A"
+  // rather than decoding it into ":" (which breaks thread lookup).
+  const hasLiteralColonAndEncodedColon =
+    rawThreadSegment.includes(":") && /%3a/i.test(rawThreadSegment);
+  const validatedRawThread = hasLiteralColonAndEncodedColon
+    ? validateThreadSegment(rawThreadSegment)
+    : null;
+  const threadId = validatedRawThread ?? validatedDecodedThread;
   return { ok: true, environmentId, threadId };
 }
 
@@ -507,9 +519,37 @@ export function buildOpenThreadResultMessage({ requestId = null, ok, error = nul
   return payload;
 }
 
-export function executeOpenThreadRequest(data, openThread = getHostOpenThreadHandler()) {
+export function executeOpenThreadRequest(
+  data,
+  openThread = getHostOpenThreadHandler(),
+  { resolveThreadId = null } = {},
+) {
   const requestId = normaliseRequestId(data?.requestId);
-  const parsed = parseOpenThreadTarget(data);
+  let parsed = parseOpenThreadTarget(data);
+  if (!parsed.ok) {
+    const fallback = parseThreadTarget(data, {
+      allowBareThreadId: typeof resolveThreadId === "function",
+    });
+    if (fallback.ok) {
+      if (fallback.environmentId && fallback.threadId) {
+        parsed = { ok: true, environmentId: fallback.environmentId, threadId: fallback.threadId };
+      } else if (fallback.threadId && typeof resolveThreadId === "function") {
+        const resolved = resolveThreadId(fallback.threadId);
+        const parsedResolved = typeof resolved === "string"
+          ? parseChatKey(resolved)
+          : resolved && typeof resolved === "object"
+            ? parseChatKey(`${resolved.environmentId}:${resolved.threadId}`)
+            : null;
+        if (parsedResolved) {
+          parsed = {
+            ok: true,
+            environmentId: parsedResolved.environmentId,
+            threadId: parsedResolved.threadId,
+          };
+        }
+      }
+    }
+  }
   if (!parsed.ok) {
     return buildOpenThreadResultMessage({ requestId, ok: false, error: parsed.error });
   }

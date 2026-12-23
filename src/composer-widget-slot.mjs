@@ -1067,9 +1067,10 @@ export function handleEmbedWidgetMessage(event, {
   }
 
   if (data.type === "t3:open_thread") {
+    const resolver = resolveThreadId ?? getHostThreadIdResolver();
     const response = openThread === undefined
-      ? executeOpenThreadRequest(data)
-      : executeOpenThreadRequest(data, openThread);
+      ? executeOpenThreadRequest(data, undefined, { resolveThreadId: resolver })
+      : executeOpenThreadRequest(data, openThread, { resolveThreadId: resolver });
     safePostToEmbed(iframeWindow, widgetOrigin, response);
     return true;
   }
