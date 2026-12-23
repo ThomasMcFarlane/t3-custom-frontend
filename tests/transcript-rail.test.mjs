@@ -18,6 +18,7 @@ import {
   WIDGET_PROTOCOL,
 } from "../src/t3-composer-bridge.mjs";
 import {
+  T3TranscriptRail,
   buildProjectLookup,
   detectInboxThread,
   faviconLookupKey,
@@ -497,4 +498,191 @@ test("resolveProjectIconUrl supports async resolvedFavicons, workspace-derived s
     resolvedFavicons,
   });
   assert.equal(url, "/api/assets/momento-favicon.png");
+
+  // Backslash protocol-relative bypass is rejected.
+  assert.equal(isSafeIconUrl("/\\evil.example.com/a.png"), false);
+  assert.equal(isSafeIconUrl("/api/assets/logo.png"), true);
+
+  // Two projects sharing a title in different orgs never cross-contaminate logos.
+  const sameTitleProjects = [
+    {
+      id: "proj-orga",
+      environmentId: "hq0",
+      title: "website",
+      repositoryIdentity: { nameWithOwner: "OrgA/website" },
+      iconUrl: "https://orga.example.com/logo.png",
+    },
+    {
+      id: "proj-orgb",
+      environmentId: "hq0",
+      title: "website",
+      repositoryIdentity: { nameWithOwner: "OrgB/website" },
+      faviconPath: "favicon.png",
+    },
+  ];
+  const sameTitleLookup = buildProjectLookup(sameTitleProjects);
+  const sameTitleFavicons = new Map([
+    [faviconLookupKey(sameTitleProjects[1]), "https://orgb.example.com/cached.png"],
+  ]);
+  assert.equal(
+    resolveProjectIconUrl({
+      source: { projectId: "proj-orga", projectKey: "OrgA/website", label: "website" },
+      projectLookup: sameTitleLookup,
+      faviconCache: { peek: () => null },
+      resolvedFavicons: sameTitleFavicons,
+    }),
+    "https://orga.example.com/logo.png",
+  );
+  assert.equal(
+    resolveProjectIconUrl({
+      source: { projectKey: "OrgA/website", label: "website" },
+      projectLookup: sameTitleLookup,
+      faviconCache: { peek: () => null },
+      resolvedFavicons: sameTitleFavicons,
+    }),
+    "https://orga.example.com/logo.png",
+  );
+});
+
+test("T3TranscriptRail hydrates faviconCache, subscribes to faviconAtomFamily, updates on late icon arrival, and unsubscribes on unmount (mo-z2zyvl)", () => {
+  const states = [];
+  const effects = [];
+  const cleanups = [];
+  let hookIdx = 0;
+  let rerenderCount = 0;
+
+  const fakeReact = {
+    useState(initial) {
+      const idx = hookIdx++;
+      if (idx >= states.length) {
+        states.push(typeof initial === "function" ? initial() : initial);
+      }
+      return [
+        states[idx],
+        (next) => {
+          const prev = states[idx];
+          const val = typeof next === "function" ? next(prev) : next;
+          if (val !== prev) {
+            states[idx] = val;
+            rerenderCount += 1;
+          }
+        },
+      ];
+    },
+    useRef(initial) {
+      const idx = hookIdx++;
+      if (idx >= states.length) states.push({ current: initial });
+      return states[idx];
+    },
+    useMemo(fn) {
+      return fn();
+    },
+    useCallback(fn) {
+      return fn;
+    },
+    useEffect(fn, deps) {
+      effects.push({ fn, deps });
+    },
+    useSyncExternalStore(_sub, getSnap) {
+      return getSnap();
+    },
+    useImperativeHandle() {},
+  };
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
+
+  let hydrateCalls = 0;
+  const faviconCache = {
+    hydrate() {
+      hydrateCalls += 1;
+      return Promise.resolve();
+    },
+    peek: () => null,
+  };
+
+  const listeners = new Map();
+  let unsubscribed = 0;
+  const atomValues = new Map();
+  const faviconAtomFamily = (key) => ({ key });
+  const atomRegistry = {
+    get(atom) {
+      return atomValues.get(atom.key) ?? null;
+    },
+    subscribe(atom, listener, opts) {
+      listeners.set(atom.key, listener);
+      if (opts?.immediate) listener(atomValues.get(atom.key) ?? null);
+      return () => {
+        unsubscribed += 1;
+        listeners.delete(atom.key);
+      };
+    },
+  };
+
+  const projects = [
+    {
+      id: "proj-mo",
+      environmentId: "hq0",
+      title: "Momento",
+      workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/Momento",
+      faviconPath: "favicon.png",
+    },
+  ];
+  const threadShells = [
+    { id: "inbox-1", environmentId: "hq0", title: "Inbox Orchestrator" },
+    { id: "mo-1", environmentId: "hq0", title: "Momento Orchestrator", projectId: "proj-mo" },
+  ];
+  const rows = [
+    {
+      kind: "message",
+      message: {
+        id: "m-1",
+        role: "user",
+        text: '[T3 Code: the agent in T3 thread "mo-1" sent this message, not the user.]\nStatus update.',
+        createdAt: "2026-12-23T20:00:00Z",
+      },
+    },
+  ];
+
+  const renderOnce = () => {
+    hookIdx = 0;
+    effects.length = 0;
+    return T3TranscriptRail({
+      React: fakeReact,
+      jsx,
+      rows,
+      threadTitle: "Inbox Orchestrator",
+      threadKey: "hq0:inbox-1",
+      projectsAtom: { value: projects },
+      threadShellsAtom: { value: threadShells },
+      useAtomValue: (a) => a.value,
+      faviconCache,
+      faviconAtomFamily,
+      atomRegistry,
+      scrollElement: null,
+    });
+  };
+
+  renderOnce();
+  for (const eff of effects) {
+    const cleanup = eff.fn();
+    if (typeof cleanup === "function") cleanups.push(cleanup);
+  }
+  assert.equal(hydrateCalls, 1);
+  assert.equal(listeners.size, 1);
+
+  // Late icon arrival triggers state bump and resolves icon URL on re-render.
+  const [atomKey, listener] = [...listeners.entries()][0];
+  atomValues.set(atomKey, "/api/assets/momento-late.png");
+  const beforeBump = rerenderCount;
+  listener("/api/assets/momento-late.png");
+  assert.ok(rerenderCount > beforeBump, "Expected faviconRevision bump on late icon arrival");
+
+  renderOnce();
+  const modelState = states.find((s) => s && typeof s === "object" && Array.isArray(s.current?.srcTurns));
+  assert.ok(modelState, "Expected modelRef with srcTurns");
+  assert.equal(modelState.current.srcTurns[0].source.iconUrl, "/api/assets/momento-late.png");
+
+  // Unmount runs cleanup and releases subscription.
+  for (const fn of cleanups) fn();
+  assert.equal(unsubscribed, 1);
+  assert.equal(listeners.size, 0);
 });

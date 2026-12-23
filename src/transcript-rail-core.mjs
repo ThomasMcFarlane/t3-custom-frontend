@@ -18,7 +18,7 @@ export const SRC_STATE_LABELS = Object.freeze({
 });
 
 export const SAFE_ICON_URL_PATTERN =
-  /^(?:https?:\/\/|blob:|\/(?!\/)|data:image\/(?:png|jpeg|jpg|gif|webp|avif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,)/i;
+  /^(?:https?:\/\/|blob:|\/(?![\/\\])|data:image\/(?:png|jpeg|jpg|gif|webp|avif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,)/i;
 
 const UNSAFE_ID_PATTERN = /[\u0000-\u001f\u007f]/;
 const MONOGRAM_PALETTE = Object.freeze([

@@ -132,6 +132,7 @@ export function buildProjectLookup(projects) {
     const repoCandidates = [
       project.repositoryIdentity?.nameWithOwner,
       project.repositoryIdentity?.slug,
+      project.owner && project.name ? `${project.owner}/${project.name}` : null,
       deriveRepoSlugFromWorkspace(project.workspaceRoot),
     ];
     for (const repoCandidate of repoCandidates) {
@@ -144,23 +145,43 @@ export function buildProjectLookup(projects) {
   }
 
   function findAll({ projectId = null, projectKey = null, sourceId = null, label = null } = {}) {
-    const matches = [];
-    const seen = new Set();
-    const push = (proj) => {
-      if (proj && !seen.has(proj)) {
-        seen.add(proj);
-        matches.push(proj);
+    const collect = (items) => {
+      const out = [];
+      const seen = new Set();
+      for (const proj of items) {
+        if (proj && !seen.has(proj)) {
+          seen.add(proj);
+          out.push(proj);
+        }
       }
+      return out;
     };
-    if (projectId && byId.has(String(projectId))) push(byId.get(String(projectId)));
-    for (const candidate of [projectKey, sourceId, label]) {
-      if (typeof candidate !== "string" || !candidate.trim()) continue;
-      const lower = candidate.trim().toLowerCase();
-      for (const p of byRepoAll.get(lower) ?? []) push(p);
-      for (const p of byKeyAll.get(lower) ?? []) push(p);
-      for (const p of byTitleAll.get(lower) ?? []) push(p);
+
+    const candidates = [projectKey, sourceId, label]
+      .filter((c) => typeof c === "string" && c.trim())
+      .map((c) => c.trim().toLowerCase());
+
+    // Return matches from the strongest tier only so two projects sharing a
+    // title (e.g. OrgA/website vs OrgB/website) never steal each other's logos.
+    if (projectId && byId.has(String(projectId))) {
+      const direct = byId.get(String(projectId));
+      const directSlugs = [
+        direct.repositoryIdentity?.nameWithOwner,
+        direct.repositoryIdentity?.slug,
+        direct.owner && direct.name ? `${direct.owner}/${direct.name}` : null,
+        deriveRepoSlugFromWorkspace(direct.workspaceRoot),
+      ].filter((s) => typeof s === "string" && s.trim()).map((s) => s.trim().toLowerCase());
+      const sameRepo = directSlugs.flatMap((slug) => byRepoAll.get(slug) ?? []);
+      return collect([direct, ...sameRepo]);
     }
-    return matches;
+
+    const repoMatches = collect(candidates.flatMap((lower) => byRepoAll.get(lower) ?? []));
+    if (repoMatches.length > 0) return repoMatches;
+
+    const keyMatches = collect(candidates.flatMap((lower) => byKeyAll.get(lower) ?? []));
+    if (keyMatches.length > 0) return keyMatches;
+
+    return collect(candidates.flatMap((lower) => byTitleAll.get(lower) ?? []));
   }
 
   return {
@@ -240,6 +261,7 @@ export function resolveProjectIconUrl({
   resolvedFavicons = null,
 }) {
   const query = {
+    projectId: source?.projectId ?? null,
     projectKey: source?.projectKey ?? null,
     sourceId: source?.sourceId ?? null,
     label: source?.label ?? null,
@@ -270,6 +292,9 @@ export function resolveProjectIconUrl({
       } catch {
         // Ignore favicon cache errors.
       }
+    }
+    if (typeof project.iconUrl === "string" && isSafeIconUrl(project.iconUrl)) {
+      return project.iconUrl;
     }
   }
 
