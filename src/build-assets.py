@@ -82,6 +82,7 @@ def main(argv=None):
           pinned:j.pinnedThreads,active:j.activeThreads,working:j.workingThreads,snoozed:j.snoozedThreads,settled:j.settledThreads,
         },trialAllThreads,trialProjects,a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests),trialSections,e.trialRouteThreadKey??l),
         trialRouteKey=e.trialRouteThreadKey??l,
+        trialActiveKey=resolveActiveHighlightKey(e.trialRouteThreadKey,l,{inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys,renderedThreadKeys:trialRenderedThreadKeys}),
         trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,trialRouteKey)||c.hasActiveDescendant)})).filter(g=>shownInView(g.key,trialRouteKey)||g.visibleChildren.length>0),
         trialExpandOrch=thread=>{const grp=trialOrchestratorGroupsByKey.get(RX(thread));return grp?[thread,...grp.visibleChildren.map(c=>c.thread)]:[thread];},
         trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,trialRouteKey)||Boolean(trialOrchestratorGroupsByKey.get(key)?.hasActiveDescendant))).flatMap(({thread})=>trialExpandOrch(thread));}),L;''',
@@ -92,7 +93,7 @@ def main(argv=None):
         '''{...j,workingShelfEnabled:m,pinnedThreads:M,activeThreads:N,workingThreads:P,snoozedThreads:F,settledThreads:I,
         orchestratorCount:trialOrchestratorGroups.length,orchestratorShelfExpanded:trialExpanded,
         toggleOrchestratorShelf:()=>trialSetExpanded(value=>!value),visibleOrchestrators:trialVisible,
-        trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,trialPlacedPendingKeys,trialRenderedThreadKeys,
+        trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,trialPlacedPendingKeys,trialRenderedThreadKeys,trialActiveKey,
         trialCustomGroupThreads,trialPendingRequests,trialAllThreads,trialSections,
         threads:s,searchableThreads:o===null?j.searchableThreads:[...j.pinnedThreads,...j.activeThreads,...j.workingThreads,...j.snoozedThreads,...j.settledThreads],''',
     )
@@ -103,7 +104,7 @@ def main(argv=None):
     replace_once(
         'snoozeNow:er,searchableThreads:tr',
         'snoozeNow:er,orchestratorCount:trialCount,orchestratorShelfExpanded:trialExpanded,toggleOrchestratorShelf:trialToggle,'
-        'visibleOrchestrators:trialVisible,trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,trialPlacedPendingKeys,trialRenderedThreadKeys,'
+        'visibleOrchestrators:trialVisible,trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,trialPlacedPendingKeys,trialRenderedThreadKeys,trialActiveKey,'
         'trialCustomGroupThreads,trialPendingRequests:trialPending,trialAllThreads,trialSections,searchableThreads:tr',
     )
     assert code.count('Gn.length+qn.length+Jn.length+Yn.length') == 2
@@ -124,7 +125,7 @@ def main(argv=None):
     # In xY, allow a dedicated row icon override (used by the top Inbox row, or null to omit
     # the project icon on nested child rows) while keeping the native status indicator.
     replace_once('t[187]=gn):gn=t[187];let _n=gn,vn;', 't[187]=gn):gn=t[187];let _n=e.trialRowIcon!==void 0?e.trialRowIcon:gn,vn;')
-    replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 'trialAllPendingKeys=trialPendingThreadKeys(trialPending),trialActiveKey=resolveActiveHighlightKey(Vt,nn,{inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys,renderedThreadKeys:trialRenderedThreadKeys}),trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0,trialHideSuffix=false)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
+    replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 'trialAllPendingKeys=trialPendingThreadKeys(trialPending),trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0,trialHideSuffix=false)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
     replace_once('isActive:nn===i,revealRef:nn===i?pn:void 0,isRouteThread:Vt===i,', 'isActive:trialActiveKey===i,revealRef:trialActiveKey===i?pn:void 0,isRouteThread:Vt===i,')
     replace_once('routeThreadKey:nn,', 'routeThreadKey:trialActiveKey,')
     # The thread context menu looks the thread up in the visible list (tr). Pending,
