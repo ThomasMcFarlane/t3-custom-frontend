@@ -142,6 +142,7 @@ function resolveTarget(rawTarget, { defaultChatKey = null, resolveThreadId = nul
               chatKey: `${parsedResolved.environmentId}:${parsedResolved.threadId}`,
               environmentId: parsedResolved.environmentId,
               threadId: parsedResolved.threadId,
+              rawThreadId: parsedResolved.threadId !== parsed.threadId ? parsed.threadId : null,
             };
           }
         } else if (
@@ -155,6 +156,7 @@ function resolveTarget(rawTarget, { defaultChatKey = null, resolveThreadId = nul
               chatKey: `${parsedResolved.environmentId}:${parsedResolved.threadId}`,
               environmentId: parsedResolved.environmentId,
               threadId: parsedResolved.threadId,
+              rawThreadId: parsedResolved.threadId !== parsed.threadId ? parsed.threadId : null,
             };
           }
         }
@@ -164,6 +166,7 @@ function resolveTarget(rawTarget, { defaultChatKey = null, resolveThreadId = nul
       chatKey: null,
       environmentId: null,
       threadId: parsed.threadId,
+      rawThreadId: null,
     };
   }
 
@@ -275,6 +278,7 @@ export function createWidgetAttentionStore({
           chatKey: entry.chatKey,
           environmentId: entry.environmentId,
           threadId: entry.threadId,
+          ...(entry.rawThreadId ? { rawThreadId: entry.rawThreadId } : {}),
           state: entry.state,
           count: entry.count,
           label: entry.label,
@@ -318,11 +322,15 @@ export function createWidgetAttentionStore({
       const updatedAt = Number.isFinite(Number(item.updatedAt)) && Number(item.updatedAt) > 0
         ? Math.round(Number(item.updatedAt))
         : now();
+      const persistedAlias = typeof item.rawThreadId === "string" && item.rawThreadId.trim()
+        ? item.rawThreadId.trim()
+        : null;
       const entry = Object.freeze({
         sourceId,
         chatKey: target.chatKey,
         environmentId: target.environmentId,
         threadId: target.threadId,
+        rawThreadId: target.rawThreadId ?? persistedAlias ?? null,
         state: "needs_input",
         count: normaliseAttentionCount(item.count, "needs_input"),
         label: normaliseAttentionLabel(item.label),
@@ -344,6 +352,7 @@ export function createWidgetAttentionStore({
       && a.chatKey === b.chatKey
       && a.environmentId === b.environmentId
       && a.threadId === b.threadId
+      && (a.rawThreadId ?? null) === (b.rawThreadId ?? null)
       && a.state === b.state
       && a.count === b.count
       && a.label === b.label;
@@ -353,17 +362,22 @@ export function createWidgetAttentionStore({
     let removed = false;
     const tKey = entryTargetKey(target);
     if (tKey && sourceMap.delete(tKey)) removed = true;
-    // Also clear any previously unresolved bare-threadId entry or resolved chatKey entry for the same threadId.
-    if (target.threadId) {
-      const bareKey = `thread:${target.threadId}`;
+    const aliasIds = new Set();
+    if (target.threadId) aliasIds.add(target.threadId);
+    if (target.rawThreadId) aliasIds.add(target.rawThreadId);
+    // Also clear any previously unresolved bare-threadId entry, alias entry, or resolved chatKey entry matching this target.
+    for (const id of aliasIds) {
+      const bareKey = `thread:${id}`;
       if (bareKey !== tKey && sourceMap.delete(bareKey)) removed = true;
-      if (!target.chatKey) {
-        for (const [k, existing] of sourceMap.entries()) {
-          if (existing.threadId === target.threadId) {
-            sourceMap.delete(k);
-            removed = true;
-          }
-        }
+    }
+    for (const [k, existing] of sourceMap.entries()) {
+      if (
+        (target.chatKey && existing.chatKey === target.chatKey) ||
+        (existing.rawThreadId && aliasIds.has(existing.rawThreadId)) ||
+        (!target.chatKey && target.threadId && existing.threadId === target.threadId)
+      ) {
+        sourceMap.delete(k);
+        removed = true;
       }
     }
     return removed;
@@ -387,21 +401,26 @@ export function createWidgetAttentionStore({
       entriesBySource.set(sourceId, sourceMap);
     }
 
-    // If we previously stored an unresolved bare threadId and now have a full chatKey, migrate it.
+    // If we previously stored an unresolved bare threadId (or alias slug) and now have a full chatKey, migrate it.
     if (item.chatKey && item.threadId) {
       sourceMap.delete(`thread:${item.threadId}`);
     }
+    if (item.chatKey && item.rawThreadId) {
+      sourceMap.delete(`thread:${item.rawThreadId}`);
+    }
 
     const prev = sourceMap.get(tKey);
+    const rawThreadId = item.rawThreadId ?? prev?.rawThreadId ?? null;
     const next = Object.freeze({
       sourceId,
       chatKey: item.chatKey,
       environmentId: item.environmentId,
       threadId: item.threadId,
+      rawThreadId,
       state: "needs_input",
       count: item.count,
       label: item.label,
-      updatedAt: prev && entriesEqual(prev, { ...item, sourceId }) ? prev.updatedAt : now(),
+      updatedAt: prev && entriesEqual(prev, { ...item, rawThreadId, sourceId }) ? prev.updatedAt : now(),
     });
 
     if (prev && entriesEqual(prev, next)) return false;
@@ -434,15 +453,17 @@ export function createWidgetAttentionStore({
         const tKey = entryTargetKey(item);
         if (!tKey) continue;
         const prev = prevMap.get(tKey);
+        const rawThreadId = item.rawThreadId ?? prev?.rawThreadId ?? null;
         const candidate = Object.freeze({
           sourceId,
           chatKey: item.chatKey,
           environmentId: item.environmentId,
           threadId: item.threadId,
+          rawThreadId,
           state: "needs_input",
           count: item.count,
           label: item.label,
-          updatedAt: prev && entriesEqual(prev, { ...item, sourceId }) ? prev.updatedAt : now(),
+          updatedAt: prev && entriesEqual(prev, { ...item, rawThreadId, sourceId }) ? prev.updatedAt : now(),
         });
         nextMap.set(tKey, candidate);
       }
@@ -769,6 +790,23 @@ export function createAttentionFeedRegistry({
   };
 }
 
+export function buildAttentionFeedIframeUrl(
+  rawUrl,
+  { origin = globalThis.window?.location?.origin ?? null } = {},
+) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return rawUrl;
+  if (typeof origin !== "string" || !origin.trim() || origin === "null") return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has("parentOrigin")) {
+      parsed.searchParams.set("parentOrigin", origin);
+    }
+    return parsed.href;
+  } catch {
+    return rawUrl;
+  }
+}
+
 export function buildAttentionFeedContextMessage({
   feedId,
   origin = globalThis.window?.location?.origin ?? null,
@@ -882,7 +920,7 @@ function AttentionFeedFrame({
 
   return jsx("iframe", {
     ref: iframeRef,
-    src: feed.url,
+    src: buildAttentionFeedIframeUrl(feed.url),
     title: `Background attention feed: ${feed.id}`,
     "aria-hidden": "true",
     tabIndex: -1,

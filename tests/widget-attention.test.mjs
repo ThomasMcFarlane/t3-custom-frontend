@@ -6,8 +6,10 @@ import {
   ATTENTION_STORAGE_KEY,
   WIDGET_PROTOCOL,
   buildAttentionFeedContextMessage,
+  buildAttentionFeedIframeUrl,
   createAttentionFeedRegistry,
   createWidgetAttentionStore,
+  getHostThreadIdResolver,
   handleAttentionFeedMessage,
   parseAllowedAttentionFeedUrl,
   parseWidgetAttentionMessage,
@@ -1002,4 +1004,216 @@ test("mo-vhnlfy: widget_attention ignores unmatched/synthetic thread IDs so no q
   assert.equal(pending.length, 1);
   assert.equal(pending[0].ref.threadId, "t-real");
   assert.equal(pending[0].title, "Real Thread");
+});
+
+test("mo-mml6n9: widget_attention resolves t3-<hex> launch prefixes, worktree/branch task slugs, and %3A thread IDs", () => {
+  const atoms = new Map();
+  const makeAtom = (initial) => {
+    const atom = typeof initial === "function" ? { compute: initial } : { value: initial };
+    atoms.set(atom, atom.value);
+    return atom;
+  };
+  const registry = {
+    set(atom, value) {
+      atom.value = value;
+      atoms.set(atom, value);
+    },
+  };
+  const get = (atom) => (typeof atom.compute === "function" ? atom.compute(get) : atom.value);
+
+  const incrediblesThread = {
+    id: "mcp:launch:2e74c0110e63c164f2420a0bb6df4cc05ef21827c23f757d5a6cd6b177bcaf5d",
+    environmentId: "env-hq1",
+    title: "IncrediblesClassified Orchestrator",
+    source: {},
+  };
+  const aftermathThread = {
+    id: "mcp:launch:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    environmentId: "env-hq0",
+    title: "Aftermath UI Direction",
+    worktreePath: "/home/Storage/Projects/repositories/.worktrees/PsychoZone/mo-z13yhq-ui-direction/aftermath",
+    source: { branch: "thomas/feat/mo-z13yhq-ui-direction" },
+  };
+  const archivedDuplicateAftermath = {
+    id: "mcp:launch:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    environmentId: "env-hq0",
+    title: "Old Aftermath",
+    worktreePath: "/home/Storage/Projects/repositories/.worktrees/PsychoZone/mo-z13yhq-ui-direction/aftermath",
+    source: { archivedAt: "2026-12-20T00:00:00Z" },
+  };
+  const fringeThread = {
+    id: "thread:delegated-task:command:mcp:6528a0dd:delegate-task:ff-audit",
+    environmentId: "env-hq0",
+    title: "FringeFinance Audit",
+    source: {},
+  };
+  const ambiguousA = {
+    id: "t-amb-a",
+    environmentId: "env-hq0",
+    title: "Ambiguous A",
+    worktreePath: "/home/Storage/Projects/repositories/.worktrees/Org/shared-slug/repo",
+    source: { branch: "main" },
+  };
+  const ambiguousB = {
+    id: "t-amb-b",
+    environmentId: "env-hq0",
+    title: "Ambiguous B",
+    worktreePath: "/home/Storage/Projects/repositories/.worktrees/Org/shared-slug/repo",
+    source: { branch: "main" },
+  };
+
+  const shellsAtom = makeAtom([
+    incrediblesThread,
+    aftermathThread,
+    archivedDuplicateAftermath,
+    fringeThread,
+    ambiguousA,
+    ambiguousB,
+  ]);
+  const connectedIdsAtom = makeAtom(["env-hq0", "env-hq1"]);
+  const knownIdsAtom = makeAtom(["env-hq0", "env-hq1"]);
+  const detailAtom = () => makeAtom(null);
+
+  // Message arrives BEFORE shellsAtom has been evaluated (bare unresolved entries).
+  const attentionStore = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  attentionStore.applyMessage("momento-dock", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      { threadId: "t3-2e74c0110e63", state: "needs_input", label: "Approve Mr Incredible GLBs?" },
+      { threadId: "mo-z13yhq-ui-direction", state: "needs_input", label: "Approve Fault line direction?" },
+      {
+        threadId: "thread:delegated-task:command%3Amcp%3A6528a0dd%3Adelegate-task%3Aff-audit",
+        state: "needs_input",
+        label: "FringeFinance audit question",
+      },
+      { threadId: "shared-slug", state: "needs_input", label: "Ambiguous slug must not guess" },
+      { threadId: "main", state: "needs_input", label: "Generic branch must not match" },
+    ],
+  });
+
+  const pendingAtom = createTrialPendingAtom(
+    makeAtom,
+    registry,
+    shellsAtom,
+    connectedIdsAtom,
+    detailAtom,
+    knownIdsAtom,
+    attentionStore,
+  );
+
+  const pending = get(pendingAtom);
+  const byId = new Map(pending.map((req) => [req.ref.threadId, req]));
+  assert.equal(pending.length, 3);
+  assert.equal(byId.get(incrediblesThread.id)?.ref.environmentId, "env-hq1");
+  assert.equal(byId.get(aftermathThread.id)?.ref.environmentId, "env-hq0");
+  assert.equal(byId.get(fringeThread.id)?.ref.environmentId, "env-hq0");
+
+  // Host resolver (used for composer send/draft) resolves unique t3-<hex> but refuses guessed worktree/branch slugs.
+  const resolver = getHostThreadIdResolver();
+  assert.equal(resolver("t3-2e74c0110e63"), `env-hq1:${incrediblesThread.id}`);
+  assert.equal(resolver("mo-z13yhq-ui-direction"), null);
+  assert.equal(resolver("shared-slug"), null);
+  assert.equal(resolver("main"), null);
+
+  // Patching state: "none" with the original short slug clears the previously bare entry cleanly.
+  attentionStore.applyMessage("momento-dock", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "patch",
+    items: [{ threadId: "t3-2e74c0110e63", state: "none" }],
+  });
+  const afterClear = get(pendingAtom);
+  assert.equal(afterClear.length, 2);
+  assert.equal(afterClear.some((req) => req.ref.threadId === incrediblesThread.id), false);
+
+  pendingAtom.dispose();
+});
+
+test("mo-mml6n9 R2: alias persists across reload so state=none clears even without resolver, and non-task paths/generic slugs are ignored", () => {
+  const storage = makeMemoryStorage();
+  const store1 = createWidgetAttentionStore({
+    storage,
+    resolveThreadId: (id) => (id === "t3-2e74c0110e63" ? "env-hq1:mcp:launch:2e74c0110e63ffff" : null),
+  });
+  store1.applyMessage("momento-dock", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "patch",
+    items: [{ threadId: "t3-2e74c0110e63", state: "needs_input", label: "Approve GLBs" }],
+  });
+  assert.equal(store1.getSnapshot().length, 1);
+  assert.equal(store1.getSnapshot()[0].rawThreadId, "t3-2e74c0110e63");
+
+  // Simulate reload where shells have not loaded yet (no resolver available).
+  const store2 = createWidgetAttentionStore({ storage, resolveThreadId: null });
+  assert.equal(store2.getSnapshot().length, 1);
+  store2.applyMessage("momento-dock", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "patch",
+    items: [{ threadId: "t3-2e74c0110e63", state: "none" }],
+  });
+  assert.equal(store2.getSnapshot().length, 0);
+
+  // Reject org-only paths, nested paths, generic path slugs, and generic branch tails.
+  const atoms = new Map();
+  const makeAtom = (initial) => {
+    const atom = typeof initial === "function" ? { compute: initial } : { value: initial };
+    atoms.set(atom, atom.value);
+    return atom;
+  };
+  const registry = { set(atom, value) { atom.value = value; atoms.set(atom, value); } };
+  const get = (atom) => (typeof atom.compute === "function" ? atom.compute(get) : atom.value);
+
+  const shellsAtom = makeAtom([
+    { id: "t-1", environmentId: "env-1", title: "OrgOnly", worktreePath: "/x/.worktrees/Org/task-9", source: {} },
+    { id: "t-2", environmentId: "env-1", title: "Nested", worktreePath: "/x/.worktrees/Org/real-task/repo/src", source: {} },
+    { id: "t-3", environmentId: "env-1", title: "GenericPath", worktreePath: "/x/.worktrees/Org/main/repo", source: { branch: "feat/test" } },
+  ]);
+  const attentionStore = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  attentionStore.applyMessage("momento-dock", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      { threadId: "org", state: "needs_input" },
+      { threadId: "real-task", state: "needs_input" },
+      { threadId: "main", state: "needs_input" },
+      { threadId: "test", state: "needs_input" },
+    ],
+  });
+  const pendingAtom = createTrialPendingAtom(
+    makeAtom,
+    registry,
+    shellsAtom,
+    makeAtom(["env-1"]),
+    () => makeAtom(null),
+    makeAtom(["env-1"]),
+    attentionStore,
+  );
+  assert.equal(get(pendingAtom).length, 0);
+  pendingAtom.dispose();
+});
+
+test("mo-mml6n9: buildAttentionFeedIframeUrl appends parentOrigin while preserving existing params", () => {
+  assert.equal(
+    buildAttentionFeedIframeUrl("https://momento.dynacom.dev/embed/attention-feed", {
+      origin: "http://100.69.199.83:5173",
+    }),
+    "https://momento.dynacom.dev/embed/attention-feed?parentOrigin=http%3A%2F%2F100.69.199.83%3A5173",
+  );
+  assert.equal(
+    buildAttentionFeedIframeUrl("https://momento.dynacom.dev/embed/attention-feed?scope=inbox", {
+      origin: "http://100.69.199.83:5173",
+    }),
+    "https://momento.dynacom.dev/embed/attention-feed?scope=inbox&parentOrigin=http%3A%2F%2F100.69.199.83%3A5173",
+  );
+  assert.equal(
+    buildAttentionFeedIframeUrl("https://momento.dynacom.dev/embed/attention-feed?parentOrigin=https%3A%2F%2Fcustom.example", {
+      origin: "http://100.69.199.83:5173",
+    }),
+    "https://momento.dynacom.dev/embed/attention-feed?parentOrigin=https%3A%2F%2Fcustom.example",
+  );
 });

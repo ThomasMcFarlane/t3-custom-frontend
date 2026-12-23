@@ -24,6 +24,90 @@ const millis = date => date?.epochMilliseconds ?? Date.parse(date);
 const keyFor = ({ environmentId, threadId }) => `${environmentId}:${threadId}`;
 const sortRequests = (a, b) => b.createdAt - a.createdAt || a.key.localeCompare(b.key);
 
+const GENERIC_SLUGS = new Set([
+  "main",
+  "master",
+  "dev",
+  "develop",
+  "development",
+  "staging",
+  "prod",
+  "production",
+  "release",
+  "head",
+  "test",
+  "tests",
+  "tmp",
+  "temp",
+  "default",
+  "src",
+  "app",
+  "web",
+  "api",
+  "docs",
+  "repo",
+  "worktree",
+]);
+const T3_SHORT_SLUG_RE = /^t3-([0-9a-f]{8,64})$/i;
+const MCP_LAUNCH_HEX_RE = /^mcp:launch:([0-9a-f]{8,})$/i;
+
+function extractWorktreeTaskSlugs(thread, meta) {
+  const slugs = new Set();
+  const paths = [
+    meta?.worktreePath,
+    meta?.cwd,
+    meta?.workspaceRoot,
+    thread?.worktreePath,
+    thread?.cwd,
+    thread?.source?.worktreePath,
+    thread?.source?.cwd,
+  ];
+  for (const rawPath of paths) {
+    if (typeof rawPath !== "string" || !rawPath.trim()) continue;
+    const normalized = rawPath.replace(/\\/g, "/");
+    const marker = "/.worktrees/";
+    const idx = normalized.indexOf(marker);
+    if (idx < 0) continue;
+    const rest = normalized.slice(idx + marker.length).split("/").filter(Boolean);
+    // Strict standard layout only: /.worktrees/<org>/<task>/<repo> (exactly 3 segments).
+    // Rejects 2-segment org-only paths and arbitrary nested subdir paths.
+    if (rest.length === 3 && rest[0] !== ".base" && rest[1] !== ".base") {
+      const candidate = rest[1].toLowerCase();
+      if (!GENERIC_SLUGS.has(candidate)) {
+        slugs.add(candidate);
+      }
+    }
+  }
+  const branches = [
+    thread?.branch,
+    thread?.gitBranch,
+    thread?.source?.branch,
+    thread?.source?.gitBranch,
+  ];
+  for (const rawBranch of branches) {
+    if (typeof rawBranch !== "string" || !rawBranch.trim()) continue;
+    const trimmed = rawBranch.trim();
+    const lowerFull = trimmed.toLowerCase();
+    if (!GENERIC_SLUGS.has(lowerFull)) {
+      slugs.add(lowerFull);
+    }
+    const lastSlash = trimmed.lastIndexOf("/");
+    if (lastSlash >= 0 && lastSlash < trimmed.length - 1) {
+      const tail = trimmed.slice(lastSlash + 1).trim().toLowerCase();
+      if (tail && !GENERIC_SLUGS.has(tail)) {
+        slugs.add(tail);
+      }
+    }
+  }
+  return slugs;
+}
+
+function extractLaunchHex(threadId) {
+  if (typeof threadId !== "string") return null;
+  const match = MCP_LAUNCH_HEX_RE.exec(threadId.trim());
+  return match ? match[1].toLowerCase() : null;
+}
+
 function extractThreadMetadata(thread, projection = null) {
   const src = thread?.source ?? null;
   const projThread = projection?.thread ?? null;
@@ -207,7 +291,10 @@ export function createTrialPendingAtom(
     activeAttentionUnsubscribes.set(attentionStore, dispose);
   }
   const latestShellKeyByThreadId = new Map();
-  setHostThreadIdResolver((threadId) => {
+  let nonArchivedLaunchShells = [];
+  const worktreeSlugMatches = new Map();
+
+  const resolveShellKey = (threadId, { allowWorktreeSlugs = false } = {}) => {
     if (typeof threadId !== "string" || !threadId.trim()) return null;
     const trimmed = threadId.trim();
     const direct = latestShellKeyByThreadId.get(trimmed);
@@ -216,14 +303,39 @@ export function createTrialPendingAtom(
       try {
         const decoded = decodeURIComponent(trimmed);
         if (decoded !== trimmed) {
-          return latestShellKeyByThreadId.get(decoded) ?? null;
+          const decodedHit = latestShellKeyByThreadId.get(decoded);
+          if (decodedHit) return decodedHit;
         }
       } catch {
         // Ignore malformed percent-encoding.
       }
     }
+    const shortMatch = T3_SHORT_SLUG_RE.exec(trimmed);
+    if (shortMatch) {
+      const prefix = shortMatch[1].toLowerCase();
+      let matchedKey = null;
+      let matchCount = 0;
+      for (const candidate of nonArchivedLaunchShells) {
+        if (candidate.hex.startsWith(prefix)) {
+          matchedKey = candidate.key;
+          matchCount += 1;
+          if (matchCount > 1) break;
+        }
+      }
+      if (matchCount === 1 && matchedKey) return matchedKey;
+    }
+    if (allowWorktreeSlugs) {
+      const slugKeys = worktreeSlugMatches.get(trimmed.toLowerCase());
+      if (slugKeys && slugKeys.size === 1) {
+        return slugKeys.values().next().value;
+      }
+    }
     return null;
-  });
+  };
+
+  // Host resolver (used by composer send/draft and open_thread) only accepts exact,
+  // percent-decoded, and unique t3-<hex> IDs—never guessed worktree/branch slugs.
+  setHostThreadIdResolver((threadId) => resolveShellKey(threadId, { allowWorktreeSlugs: false }));
   publishOpenCards = (token, cards) => {
     if (cards) openCards.set(token, cards);
     else openCards.delete(token);
@@ -252,19 +364,37 @@ export function createTrialPendingAtom(
     const archived = new Set();
     const shellByKey = new Map();
     latestShellKeyByThreadId.clear();
+    nonArchivedLaunchShells = [];
+    worktreeSlugMatches.clear();
     let metadataChanged = false;
     for (const thread of get(shellsAtom)) {
       const ref = { environmentId: thread.environmentId, threadId: thread.id };
       const key = keyFor(ref);
+      const isArchivedShell = (thread.source?.archivedAt ?? null) !== null;
       shellByKey.set(key, thread);
       if (thread.id && !latestShellKeyByThreadId.has(thread.id)) {
         latestShellKeyByThreadId.set(thread.id, key);
       }
-      if (publishThreadMetadata(key, extractThreadMetadata(thread))) {
+      const meta = extractThreadMetadata(thread);
+      if (publishThreadMetadata(key, meta)) {
         metadataChanged = true;
       }
+      if (!isArchivedShell) {
+        const launchHex = extractLaunchHex(thread.id);
+        if (launchHex) {
+          nonArchivedLaunchShells.push({ hex: launchHex, key });
+        }
+        for (const slug of extractWorktreeTaskSlugs(thread, meta)) {
+          let set = worktreeSlugMatches.get(slug);
+          if (!set) {
+            set = new Set();
+            worktreeSlugMatches.set(slug, set);
+          }
+          set.add(key);
+        }
+      }
       if (!connected.has(thread.environmentId)) continue;
-      if ((thread.source?.archivedAt ?? null) !== null) {
+      if (isArchivedShell) {
         archived.add(key);
         continue;
       }
@@ -299,9 +429,24 @@ export function createTrialPendingAtom(
       if (!entry || entry.state !== "needs_input") continue;
       let ref = null;
       if (entry.environmentId && entry.threadId) {
-        ref = { environmentId: entry.environmentId, threadId: entry.threadId };
+        const candidateRef = { environmentId: entry.environmentId, threadId: entry.threadId };
+        if (shellByKey.has(keyFor(candidateRef))) {
+          ref = candidateRef;
+        } else if (entry.threadId.includes("%")) {
+          try {
+            const decoded = decodeURIComponent(entry.threadId);
+            if (decoded !== entry.threadId && shellByKey.has(keyFor({ environmentId: entry.environmentId, threadId: decoded }))) {
+              ref = { environmentId: entry.environmentId, threadId: decoded };
+            }
+          } catch {
+            // Ignore malformed percent-encoding.
+          }
+        }
+        if (!ref) {
+          ref = candidateRef;
+        }
       } else if (entry.threadId) {
-        const resolvedKey = latestShellKeyByThreadId.get(entry.threadId);
+        const resolvedKey = resolveShellKey(entry.threadId, { allowWorktreeSlugs: true });
         if (resolvedKey) {
           const sep = resolvedKey.indexOf(":");
           if (sep > 0 && sep < resolvedKey.length - 1) {
