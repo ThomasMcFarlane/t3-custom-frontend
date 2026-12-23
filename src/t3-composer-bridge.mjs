@@ -1520,6 +1520,37 @@ function composerTargetOriginFor(origin) {
   return origin;
 }
 
+const handledComposerEvents = new WeakSet();
+
+export function claimComposerMessageEvent(event) {
+  if (!event || typeof event !== "object") return true;
+  if (handledComposerEvents.has(event)) return false;
+  handledComposerEvents.add(event);
+  return true;
+}
+
+export function buildComposerResultMessage({
+  protocol = WIDGET_PROTOCOL,
+  requestId = null,
+  result = null,
+} = {}) {
+  const safeResult = result && typeof result === "object" && !Array.isArray(result)
+    ? result
+    : { ok: false, error: "Delivery failed" };
+  const ok = safeResult.ok === true;
+  const payload = {
+    ...safeResult,
+    ...(protocol ? { protocol } : {}),
+    type: "t3:composer_result",
+    requestId: normaliseRequestId(requestId),
+    ok,
+  };
+  if (!ok && (typeof payload.error !== "string" || !payload.error.trim())) {
+    payload.error = "Delivery failed";
+  }
+  return payload;
+}
+
 function isEmbedWidgetFrame(source, documentImpl) {
   const frame = findIframeElement(source, documentImpl);
   if (!frame) return false;
@@ -1542,9 +1573,11 @@ export function createComposerMessageListener({
   function replyResult(source, origin, requestId, outcome, protocol = null) {
     if (typeof source.postMessage === "function" && !source.closed) {
       try {
-        const payload = protocol
-          ? { protocol, type: "t3:composer_result", requestId, ...outcome }
-          : { type: "t3:composer_result", requestId, ...outcome };
+        const payload = buildComposerResultMessage({
+          protocol,
+          requestId,
+          result: outcome,
+        });
         source.postMessage(payload, composerTargetOriginFor(origin));
       } catch {
         // Ignore postMessage failures when the frame has detached.
@@ -1580,6 +1613,7 @@ export function createComposerMessageListener({
     // Mounted t3.widget.v1 embed iframes handle protocol-tagged composer messages
     // inside EmbedWidgetFrame / RightPanelHost to avoid double-handling.
     if (data.protocol === WIDGET_PROTOCOL && isEmbedWidgetFrame(source, documentImpl)) return;
+    if (!claimComposerMessageEvent(event)) return;
 
     const requestId = normaliseRequestId(data.requestId);
     const replyProtocol = data.protocol === WIDGET_PROTOCOL ? WIDGET_PROTOCOL : null;
@@ -1599,10 +1633,9 @@ export function createComposerMessageListener({
         .then((resolved) => replyResult(source, event.origin, requestId, resolved, replyProtocol))
         .catch((err) => {
           replyResult(source, event.origin, requestId, {
-            protocol: WIDGET_PROTOCOL,
             ok: false,
             error: err?.message || "Delivery failed",
-          });
+          }, WIDGET_PROTOCOL);
         });
       return;
     }
