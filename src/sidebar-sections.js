@@ -3547,16 +3547,6 @@ export function orchestratorChildrenGroup(jsx, orchestratorKey, children) {
   }, `orch-branch:${orchestratorKey}`);
 }
 
-function pendingIndicatorDot(jsx, label = "Pending") {
-  return jsx("span", {
-    className: "t3-pending-indicator",
-    "data-t3-pending-indicator": "true",
-    role: "status",
-    "aria-label": label,
-    title: label,
-  }, "pending-indicator");
-}
-
 export function orchestratorChildRow(jsx, orchestratorKey, childKey, child, {
   isSubagent = false,
   compact = false,
@@ -3570,21 +3560,16 @@ export function orchestratorChildRow(jsx, orchestratorKey, childKey, child, {
 } = {}) {
   const count = Number(childCount) > 0 ? Number(childCount) : 0;
   const hasChildren = count > 0;
-  const pendingDot = isPending ? pendingIndicatorDot(jsx, "Pending") : null;
-  const mainNode = jsx("div", {
-    className: "t3-orchestrator-main",
-    title: originalTitle || undefined,
-    children: child,
-  }, "main");
   const content = hasChildren
     ? [
-        pendingDot,
         orchestratorToggleButton(jsx, childKey, expanded, count, true),
-        mainNode,
-      ].filter(Boolean)
-    : pendingDot
-      ? [pendingDot, mainNode]
-      : child;
+        jsx("div", {
+          className: "t3-orchestrator-main",
+          title: originalTitle || undefined,
+          children: child,
+        }, "main"),
+      ]
+    : child;
   const rowClasses = [
     "list-none",
     "t3-orchestrator-child",
@@ -3636,6 +3621,41 @@ export function subagentToggleRow(jsx, parentKey, expanded) {
   }, `subagent-toggle:${parentKey}`);
 }
 
+function isNodeDirectlyPending(node, pendingKeys = null) {
+  if (!node) return false;
+  return Boolean(
+    node.isPending ||
+    pendingKeys?.has?.(node.key) ||
+    node.thread?.hasPendingApprovals ||
+    node.thread?.hasPendingUserInput ||
+    Number(node.thread?.pendingRequestCount) > 0 ||
+    Boolean(node.thread?.hasPending)
+  );
+}
+
+/**
+ * Return true when `node` has at least one visible child (or visible descendant)
+ * that already renders a pending indicator, so `node` should suppress its
+ * inherited `pendingSubagentRequest` shield without ever hiding a pending alert
+ * whose sub-item is collapsed or behind "Show more".
+ */
+export function shouldSuppressSubagentPending(node, pendingKeys = null) {
+  if (!node || !Array.isArray(node.visibleChildren) || node.visibleChildren.length === 0) {
+    return false;
+  }
+  for (const child of node.visibleChildren) {
+    if (
+      isNodeDirectlyPending(child, pendingKeys) ||
+      Boolean(child.hasPendingDescendant) ||
+      Boolean(child.thread?.pendingSubagentRequest) ||
+      shouldSuppressSubagentPending(child, pendingKeys)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function renderOrchestratorTree(jsx, parentKey, node, renderThreadRow, {
   compact = false,
   pendingKeys = null,
@@ -3647,14 +3667,7 @@ export function renderOrchestratorTree(jsx, parentKey, node, renderThreadRow, {
   const items = [];
   for (const child of visible) {
     const childCount = Array.isArray(child.children) ? child.children.length : 0;
-    const isPending = Boolean(
-      child.isPending ||
-      pendingKeys?.has?.(child.key) ||
-      child.thread?.hasPendingApprovals ||
-      child.thread?.hasPendingUserInput ||
-      Number(child.thread?.pendingRequestCount) > 0 ||
-      Boolean(child.thread?.hasPending)
-    );
+    const isPending = isNodeDirectlyPending(child, pendingKeys);
     const hasPendingDescendant = Boolean(child.hasPendingDescendant);
     items.push(
       orchestratorChildRow(

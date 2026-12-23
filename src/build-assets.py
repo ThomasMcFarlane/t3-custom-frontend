@@ -121,13 +121,23 @@ def main(argv=None):
         't[9]!==y||t[10]!==a.thread?(b=y===null?a.thread:a.thread.runtime===null?y:Vv(y),t[9]=y,t[10]=a.thread,t[11]=b):b=t[11];let x=b,S;',
         't[9]!==y||t[10]!==a.thread?(b=y===null?a.thread:a.thread.runtime===null?y:Vv(y),t[9]=y,t[10]=a.thread,t[11]=b):b=t[11];'
         'let x=b;'
+        'if(a.trialSuppressSubagentPending&&x.pendingSubagentRequest)x={...x,pendingSubagentRequest:null};'
         'if(a.trialNeedsInput&&!x.hasPendingApprovals&&!x.hasPendingUserInput)x={...x,hasPendingUserInput:!0};'
         'if(a.trialHideOrchestratorSuffix&&isOrchestratorThread(x))x={...x,title:formatOrchestratorDisplayTitle(x.title)};let S;',
     )
     # In xY, allow a dedicated row icon override (used by the top Inbox row, or null to omit
-    # the project icon on nested child rows) while keeping the native status indicator.
+    # the project icon on nested child rows in both card and slim modes) while keeping the
+    # native right-side status indicator.
     replace_once('t[187]=gn):gn=t[187];let _n=gn,vn;', 't[187]=gn):gn=t[187];let _n=e.trialRowIcon!==void 0?e.trialRowIcon:gn,vn;')
-    replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 'trialAllPendingKeys=trialPendingThreadKeys(trialPending),trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0,trialHideSuffix=false)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
+    replace_once(
+        'f=o?null:(0,Q.jsx)(`span`,{className:K(`flex shrink-0 items-center transition-opacity`,(!e.isActive||T===`unsettle`)&&sY),children:e.project?(0,Q.jsx)(Zf,{project:e.project,fallbackProjects:He,className:`size-4`}):null})',
+        'f=o||e.trialRowIcon===null?null:(0,Q.jsx)(`span`,{className:K(`flex shrink-0 items-center transition-opacity`,(!e.isActive||T===`unsettle`)&&sY),children:e.trialRowIcon!==void 0?e.trialRowIcon:e.project?(0,Q.jsx)(Zf,{project:e.project,fallbackProjects:He,className:`size-4`}):null})',
+    )
+    replace_once(
+        '(o||Oe)&&Ee',
+        '(o||Oe||(e.trialRowIcon===null&&Ee&&(Ee.icon===`approval`||Ee.icon===`input`||Ee.icon===`action`)))&&Ee',
+    )
+    replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 'trialAllPendingKeys=trialPendingThreadKeys(trialPending),trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0,trialHideSuffix=false,trialSuppressSubagentPending=false)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
     replace_once('isActive:nn===i,revealRef:nn===i?pn:void 0,isRouteThread:Vt===i,', 'isActive:trialActiveKey===i,revealRef:trialActiveKey===i?pn:void 0,isRouteThread:Vt===i,')
     replace_once('routeThreadKey:nn,', 'routeThreadKey:trialActiveKey,')
     # The thread context menu looks the thread up in the visible list (tr). Pending,
@@ -144,6 +154,7 @@ def main(argv=None):
     replace_once('pinningSupported:d.has(t.environmentId),multiplePullRequestsSupported:d.has(t.environmentId),isPinned:t.pinnedAt!=null,',
                  'pinningSupported:!1,multiplePullRequestsSupported:d.has(t.environmentId),isPinned:!1,'
                  'trialRowIcon:inTrialShelf==="inbox"?inboxTrayIcon(Q.jsx):isNestedChildShelf(inTrialShelf)?null:void 0,trialHideOrchestratorSuffix:trialHideSuffix,'
+                 'trialSuppressSubagentPending:Boolean(trialSuppressSubagentPending),'
                  'trialNeedsInput:trialAllPendingKeys.has(i),')
     replace_once('onThreadClick:ea,onThreadActivate:Ii,onStartRename:Ji,',
                  'onThreadClick:(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))?(...x)=>(selectPendingThread(t),ea(...x)):ea,'
@@ -159,20 +170,21 @@ def main(argv=None):
     replace_once(
         'onFileDropThreads:Bi},i)},n=Ca||e?',
         'onFileDropThreads:Bi},inTrialShelf?inTrialShelf+":"+i:i)},'
-        't=(thread,n,r,inTrialShelf=false,trialLayout=void 0)=>{'
+        't=(thread,n,r,inTrialShelf=false,trialLayout=void 0,trialSuppressSubagentPending=false)=>{'
         'const effSec=typeof inTrialShelf==="string"'
         '?(inTrialShelf.startsWith("custom:")?inTrialShelf:inTrialShelf==="pending"||inTrialShelf.startsWith("pending-child:")?"pending":inTrialShelf==="orchestrators"||inTrialShelf.startsWith("orch-child:")?"orchestrators":inTrialShelf.startsWith("custom-child:")?customSectionId(inTrialShelf.split(":")[1]):normaliseSectionId(n))'
         ':normaliseSectionId(n);'
         'const hideSuffix=shouldHideOrchestratorSuffix(effSec,trialSections.hideOrchestratorSuffix);'
         'const rowCompact=!inTrialShelf&&isSectionCompact(n,trialSections.compactSections);'
         'const effectiveLayout=trialLayout??(rowCompact?orchestratorCardLayout:void 0);'
-        'let el=trialBaseRow(thread,n,r,inTrialShelf,effectiveLayout,hideSuffix);'
+        'const key=RX(thread),grp=trialOrchestratorGroupsByKey.get(key);'
+        'const suppressParentPending=Boolean(trialSuppressSubagentPending||(!inTrialShelf&&isOrchestratorThread(thread)&&shouldSuppressSubagentPending(grp,trialAllPendingKeys)));'
+        'let el=trialBaseRow(thread,n,r,inTrialShelf,effectiveLayout,hideSuffix,suppressParentPending);'
         'if(!isOrchestratorThread(thread))return el;'
         'if(hideSuffix)el=applyOrchestratorDisplayTitle(Z,el,thread,true);'
         'if(inTrialShelf)return el;'
-        'const key=RX(thread),grp=trialOrchestratorGroupsByKey.get(key),'
-        'parent=orchestratorParentRow(Q.jsx,key,el,{expanded:Boolean(grp?.expanded),childCount:grp?.children.length??0,originalTitle:thread.title,sectionId:effSec,compact:rowCompact,isActive:Boolean(grp?.isActive),hasActiveDescendant:Boolean(grp?.hasActiveDescendant)});'
-        'const tree=renderOrchestratorTree(Q.jsx,key,grp,(child,pKey)=>trialBaseRow(child.thread,child.section,undefined,"orch-child:"+pKey,rowCompact?nestedChildCardLayout:void 0,hideSuffix),{compact:rowCompact,pendingKeys:trialAllPendingKeys});'
+        'const parent=orchestratorParentRow(Q.jsx,key,el,{expanded:Boolean(grp?.expanded),childCount:grp?.children.length??0,originalTitle:thread.title,sectionId:effSec,compact:rowCompact,isActive:Boolean(grp?.isActive),hasActiveDescendant:Boolean(grp?.hasActiveDescendant)});'
+        'const tree=renderOrchestratorTree(Q.jsx,key,grp,(child,pKey)=>trialBaseRow(child.thread,child.section,undefined,"orch-child:"+pKey,rowCompact?nestedChildCardLayout:void 0,hideSuffix,shouldSuppressSubagentPending(child,trialAllPendingKeys)),{compact:rowCompact,pendingKeys:trialAllPendingKeys});'
         'if(!tree)return parent;'
         'return [parent,tree];'
         '},n=Ca||e?',
@@ -271,10 +283,11 @@ def main(argv=None):
           if(thread){
             const pendingThread=trialPendingThread(thread);
             if(isOrchestratorThread(pendingThread)||(orchGroup&&orchGroup.children.length>0)){
-              a.push(orchestratorParentRow(Q.jsx,key,t(pendingThread,"active",undefined,"pending",trialPendingLayout),{
+              const suppressParentPending=shouldSuppressSubagentPending(orchGroup,trialAllPendingKeys);
+              a.push(orchestratorParentRow(Q.jsx,key,t(pendingThread,"active",undefined,"pending",trialPendingLayout,suppressParentPending),{
                 expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:pendingThread.title,sectionId:"pending",compact:trialPendingCompact,isActive:Boolean(orchGroup?.isActive),hasActiveDescendant:Boolean(orchGroup?.hasActiveDescendant),
               }));
-              const pendingTree=renderOrchestratorTree(Q.jsx,key,orchGroup,(child,pKey)=>t(child.thread,child.section,undefined,"pending-child:"+pKey,trialPendingCompact?nestedChildCardLayout:void 0),{compact:trialPendingCompact,pendingKeys:trialAllPendingKeys});
+              const pendingTree=renderOrchestratorTree(Q.jsx,key,orchGroup,(child,pKey)=>t(child.thread,child.section,undefined,"pending-child:"+pKey,trialPendingCompact?nestedChildCardLayout:void 0,shouldSuppressSubagentPending(child,trialAllPendingKeys)),{compact:trialPendingCompact,pendingKeys:trialAllPendingKeys});
               if(pendingTree)a.push(pendingTree);
             }else{
               a.push(t(pendingThread,"active",undefined,"pending",trialPendingLayout));
@@ -295,10 +308,11 @@ def main(argv=None):
           for(const {key,thread,section} of visibleEntries){
             if(isOrchestratorThread(thread)){
               const orchGroup=trialOrchestratorGroupsByKey.get(key);
-              a.push(orchestratorParentRow(Q.jsx,key,t(thread,section,undefined,customSecId,customLayout),{
+              const suppressParentPending=shouldSuppressSubagentPending(orchGroup,trialAllPendingKeys);
+              a.push(orchestratorParentRow(Q.jsx,key,t(thread,section,undefined,customSecId,customLayout,suppressParentPending),{
                 expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:thread.title,customGroupId:customGroup.id,compact:customCompact,isActive:Boolean(orchGroup?.isActive),hasActiveDescendant:Boolean(orchGroup?.hasActiveDescendant),
               }));
-              const customTree=renderOrchestratorTree(Q.jsx,key,orchGroup,(child,pKey)=>t(child.thread,child.section,undefined,"custom-child:"+customGroup.id+":"+pKey,customCompact?nestedChildCardLayout:void 0),{compact:customCompact,pendingKeys:trialAllPendingKeys});
+              const customTree=renderOrchestratorTree(Q.jsx,key,orchGroup,(child,pKey)=>t(child.thread,child.section,undefined,"custom-child:"+customGroup.id+":"+pKey,customCompact?nestedChildCardLayout:void 0,shouldSuppressSubagentPending(child,trialAllPendingKeys)),{compact:customCompact,pendingKeys:trialAllPendingKeys});
               if(customTree)a.push(customTree);
             }else{
               a.push(customGroupThreadRow(Q.jsx,key,t(thread,section,undefined,customSecId,customLayout),customGroup.id,{compact:customCompact,originalTitle:thread.title}));
@@ -315,10 +329,11 @@ def main(argv=None):
             r({$_hash:"d20a07c5586c88aa",$_tree:"Orchestrators",context:"sidebar section"}),
             trialCount,trialExpanded,trialToggle));
           for(const group of trialVisible){
-            a.push(orchestratorParentRow(Q.jsx,group.key,t(group.thread,group.section,undefined,"orchestrators",trialOrchLayout),{
+            const suppressParentPending=shouldSuppressSubagentPending(group,trialAllPendingKeys);
+            a.push(orchestratorParentRow(Q.jsx,group.key,t(group.thread,group.section,undefined,"orchestrators",trialOrchLayout,suppressParentPending),{
               expanded:group.expanded,childCount:group.children.length,originalTitle:group.thread.title,compact:trialOrchCompact,isActive:Boolean(group.isActive),hasActiveDescendant:Boolean(group.hasActiveDescendant),
             }));
-            const orchTree=renderOrchestratorTree(Q.jsx,group.key,group,(child,pKey)=>t(child.thread,child.section,undefined,"orch-child:"+pKey,trialOrchCompact?nestedChildCardLayout:void 0),{compact:trialOrchCompact,pendingKeys:trialAllPendingKeys});
+            const orchTree=renderOrchestratorTree(Q.jsx,group.key,group,(child,pKey)=>t(child.thread,child.section,undefined,"orch-child:"+pKey,trialOrchCompact?nestedChildCardLayout:void 0,shouldSuppressSubagentPending(child,trialAllPendingKeys)),{compact:trialOrchCompact,pendingKeys:trialAllPendingKeys});
             if(orchTree)a.push(orchTree);
           }
         }

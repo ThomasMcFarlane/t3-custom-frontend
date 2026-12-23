@@ -89,6 +89,7 @@ import {
   reloadSidebarState,
   renameCustomGroup,
   renderOrchestratorTree,
+  shouldSuppressSubagentPending,
   reorderThreadInSection,
   resolveThreadSectionByOrder,
   revealStuckHeader,
@@ -4802,7 +4803,7 @@ test("mo-i2ozli: per-group sort modes persist and sort by status, alphabetical, 
   });
 });
 
-test("mo-mr5iav: pending subthread renders left-side pending indicator while non-pending subthread does not", () => {
+test("mo-4skbyp: pending subthread omits left yellow dot and project icon while preserving pending semantics for right-side shield", () => {
   const jsx = (type, props, key) => ({ type, props, key });
   const node = {
     visibleChildren: [
@@ -4860,25 +4861,83 @@ test("mo-mr5iav: pending subthread renders left-side pending indicator while non
   const items = tree.props.children.props.children;
   assert.equal(items.length, 5);
 
-  // First three subthreads are pending and must show the left-side indicator dot.
+  // Pending subthreads keep data-t3-pending semantics without rendering a left yellow dot.
   for (const idx of [0, 1, 2]) {
     const el = items[idx];
     assert.equal(el.props["data-t3-pending"], "true");
     assert.match(el.props.className, /\bt3-pending-row\b/);
-    const dragChildren = el.props.children.props.children;
-    assert.ok(Array.isArray(dragChildren), `expected array wrapper for pending row ${idx}`);
-    assert.equal(dragChildren[0].props.className, "t3-pending-indicator");
-    assert.equal(dragChildren[0].props["data-t3-pending-indicator"], "true");
-    assert.equal(dragChildren[0].props.role, "status");
-    assert.equal(dragChildren[0].props["aria-label"], "Pending");
-    assert.equal(dragChildren[1].props.className, "t3-orchestrator-main");
+    assert.equal(el.props.children.props.children, `row:${node.visibleChildren[idx].key}`);
   }
 
-  // Non-pending subthreads (working / idle) must NOT render the pending indicator.
+  // Non-pending subthreads (working / idle) are unaffected.
   for (const idx of [3, 4]) {
     const el = items[idx];
     assert.equal(el.props["data-t3-pending"], undefined);
     assert.doesNotMatch(el.props.className, /\bt3-pending-row\b/);
     assert.equal(el.props.children.props.children, `row:${node.visibleChildren[idx].key}`);
   }
+
+  // Verify shouldSuppressSubagentPending only suppresses when a pending descendant is visible:
+  // 1. Collapsed parent (no visibleChildren) keeps its shield.
+  assert.equal(
+    shouldSuppressSubagentPending(
+      { key: "hq0:orch", children: [{ key: "hq0:c1", isPending: true }], visibleChildren: [] },
+      new Set(["hq0:c1"]),
+    ),
+    false,
+  );
+  // 2. Expanded parent with only an idle visible child (pending child behind "Show more") keeps its shield.
+  assert.equal(
+    shouldSuppressSubagentPending(
+      {
+        key: "hq0:orch",
+        children: [
+          { key: "hq0:idle", isPending: false, hasPendingDescendant: false, thread: { title: "Idle" }, visibleChildren: [] },
+          { key: "hq0:hidden-pending", isPending: true, hasPendingDescendant: false, thread: { title: "Hidden pending" }, visibleChildren: [] },
+        ],
+        visibleChildren: [
+          { key: "hq0:idle", isPending: false, hasPendingDescendant: false, thread: { title: "Idle" }, visibleChildren: [] },
+        ],
+      },
+      new Set(["hq0:hidden-pending"]),
+    ),
+    false,
+  );
+  // 3. Expanded parent with a directly pending visible child suppresses its own shield.
+  assert.equal(
+    shouldSuppressSubagentPending(
+      {
+        key: "hq0:orch",
+        visibleChildren: [
+          { key: "hq0:c-approvals", isPending: false, thread: { hasPendingApprovals: true }, visibleChildren: [] },
+        ],
+      },
+      new Set(),
+    ),
+    true,
+  );
+  // 4. Depth-2 nested tree: orch -> A (visible, expanded) -> B (visible, pending).
+  //    Both orch and A suppress their inherited shield so only B displays the right-side shield.
+  const depth2B = { key: "hq0:b", isPending: true, hasPendingDescendant: false, thread: { hasPendingUserInput: true }, visibleChildren: [] };
+  const depth2A = { key: "hq0:a", isPending: false, hasPendingDescendant: true, thread: { pendingSubagentRequest: { id: "r1" } }, children: [depth2B], visibleChildren: [depth2B] };
+  const depth2Orch = { key: "hq0:orch", isPending: false, hasPendingDescendant: true, thread: { pendingSubagentRequest: { id: "r1" } }, children: [depth2A], visibleChildren: [depth2A] };
+  assert.equal(shouldSuppressSubagentPending(depth2B, new Set(["hq0:b"])), false);
+  assert.equal(shouldSuppressSubagentPending(depth2A, new Set(["hq0:b"])), true);
+  assert.equal(shouldSuppressSubagentPending(depth2Orch, new Set(["hq0:b"])), true);
+
+  // 5. Depth-2 with A collapsed: A keeps its shield, orch suppresses to avoid duplicate.
+  const collapsedA = { key: "hq0:a", isPending: false, hasPendingDescendant: true, thread: { pendingSubagentRequest: { id: "r1" } }, children: [depth2B], visibleChildren: [] };
+  const collapsedOrch = { key: "hq0:orch", isPending: false, hasPendingDescendant: true, thread: { pendingSubagentRequest: { id: "r1" } }, children: [collapsedA], visibleChildren: [collapsedA] };
+  assert.equal(shouldSuppressSubagentPending(collapsedA, new Set(["hq0:b"])), false);
+  assert.equal(shouldSuppressSubagentPending(collapsedOrch, new Set(["hq0:b"])), true);
+
+  // Verify build-assets.py wires shouldSuppressSubagentPending for both parents and nested children,
+  // omits sub-item project icon in slim mode, and displays right-side approval/input shield on sub-items.
+  const buildAssetsSrc = readFileSync(new URL("../src/build-assets.py", import.meta.url), "utf8");
+  assert.match(buildAssetsSrc, /trialSuppressSubagentPending&&x\.pendingSubagentRequest/);
+  assert.match(buildAssetsSrc, /shouldSuppressSubagentPending\(child,trialAllPendingKeys\)/);
+  assert.match(buildAssetsSrc, /f=o\|\|e\.trialRowIcon===null\?null:/);
+  assert.match(buildAssetsSrc, /e\.trialRowIcon===null&&Ee&&\(Ee\.icon===`approval`\|\|Ee\.icon===`input`\|\|Ee\.icon===`action`\)/);
+  const cssSrc = readFileSync(new URL("../src/chat-splits.css", import.meta.url), "utf8");
+  assert.doesNotMatch(cssSrc, /\.t3-pending-indicator/);
 });
