@@ -210,6 +210,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   display: inline-flex;
   flex: none;
   align-items: center;
+  gap: 2px;
   width: 0;
   overflow: hidden;
   opacity: 0;
@@ -220,7 +221,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 .t3-section-drag:has(:focus-visible) .t3-section-actions,
 .t3-section-drag[data-menu-open="true"] .t3-section-actions,
 .t3-section-actions[data-menu-open="true"] {
-  width: 22px;
+  width: 46px;
   opacity: 1;
   pointer-events: auto;
 }
@@ -251,6 +252,11 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   width: 14px;
   height: 14px;
 }
+.t3-section-sort-icon {
+  display: block;
+  width: 13px;
+  height: 13px;
+}
 .t3-section-menu-popover {
   position: fixed;
   z-index: 100;
@@ -266,6 +272,17 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   background: var(--popover, var(--background));
   color: var(--popover-foreground, var(--foreground));
   box-shadow: 0 10px 28px color-mix(in srgb, #000 28%, transparent);
+}
+.t3-section-menu-popover.t3-section-sort-popover {
+  width: 168px;
+  min-width: 168px;
+}
+.t3-section-menu-group-label {
+  padding: 4px 10px 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  user-select: none;
 }
 .t3-section-menu-item {
   display: flex;
@@ -691,7 +708,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
     pointer-events: auto;
   }
   .t3-section-actions {
-    width: 22px;
+    width: 46px;
     opacity: 0.7;
     pointer-events: auto;
   }
