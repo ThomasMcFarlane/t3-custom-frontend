@@ -3,6 +3,7 @@
 
 def patch_pending(patch, add_module):
     add_module("pending-requests.js", "trial-pending-requests.js")
+    add_module("group-icons.mjs", "group-icons.mjs")
     add_module("sidebar-sections.js", "trial-sidebar-sections.js")
     # The sidebar list renders Pending rows through its native row component.
     # vf is useAtomValue at module scope.
@@ -17,6 +18,9 @@ def patch_pending(patch, add_module):
          "o.contextMenu.show(appendCustomGroupContextMenu(_F({trialSplit:!0,"),
         ("confirmsDelete:T},i),t,n,{minWidth:176})",
          "confirmsDelete:T},i),c,{isInbox:isInboxThread(u)}),t,n,{minWidth:176})"),
+        ("if(x.value?.startsWith(`snooze:`)){",
+         "if(x.value?.startsWith(`trial:move-to-group:`)){notifySidebarUserAction();assignThreadToCustomGroup(c,x.value.slice(20));return;}"
+         "if(x.value?.startsWith(`snooze:`)){"),
         ("case`ungroup`:jr(CU([u]));return;",
          "case`trial:pin-in-group`:case`trial:unpin-in-group`:notifySidebarUserAction();toggleThreadPinInGroup(getSectionForThread(c),c);return;"
          "case`trial:unassign-custom-group`:notifySidebarUserAction();unassignThreadFromCustomGroup(c);return;case`ungroup`:jr(CU([u]));return;"),
@@ -30,7 +34,8 @@ def patch_pending(patch, add_module):
     'normaliseSectionId,applyPinnedAndManualThreadOrder,applySectionSortMode,inboxTopRow,isSectionCompact,'
     'orchestratorCardLayout,nestedChildCardLayout,isNestedChildShelf,orchestratorParentRow,'
     'orchestratorChildrenGroup,orchestratorChildRow,renderOrchestratorTree,shouldSuppressSubagentPending,'
-    'appendCustomGroupContextMenu,unassignThreadFromCustomGroup,toggleThreadPinInGroup,'
+    'appendCustomGroupContextMenu,assignThreadToCustomGroup,unassignThreadFromCustomGroup,'
+    'toggleThreadPinInGroup,autoSeedOrchestratorThreads,'
     'getSectionForThread,setNativeThreadDropHandler,setSidebarHoverFrozen,notifySidebarUserAction,'
     'freezeSidebarPendingGroups,buildPendingDisplayGroups,resolveActiveHighlightKey}'
     ' from "./trial-sidebar-sections.js";\n')

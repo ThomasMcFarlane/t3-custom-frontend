@@ -22,8 +22,13 @@ import {
   BUILTIN_SECTION_ICONS,
   CUSTOM_GROUP_ICONS,
   CustomGroupCreator,
+  GROUP_ICON_CATEGORIES,
+  ORCHESTRATORS_GROUP_ID,
+  ORCHESTRATORS_SECTION_ID,
   appendCustomGroupContextMenu,
+  autoSeedOrchestratorThreads,
   buildPendingDisplayGroups,
+  searchGroupIcons,
   getSectionForThread,
   notifySidebarUserAction,
   resolveActiveHighlightKey,
@@ -401,7 +406,7 @@ test("custom groups support CRUD, localStorage persistence, and thread drag-and-
 
     assert.equal(renameCustomGroup(created.id, "Incident Room"), true);
     assert.equal(toggleCustomGroupExpanded(created.id), true);
-    assert.equal(getSidebarState().customGroups.groups[0].expanded, false);
+    assert.equal(getSidebarState().customGroups.groups.find((g) => g.id === created.id).expanded, false);
     assert.equal(toggleCustomGroupExpanded(created.id), true);
 
     // Simulate dragging a thread onto the custom group header.
@@ -429,7 +434,7 @@ test("custom groups support CRUD, localStorage persistence, and thread drag-and-
 
     // Persisted in localStorage and survives reload.
     const saved = JSON.parse(store.get(customGroupsKey));
-    assert.equal(saved.groups[0].name, "Incident Room");
+    assert.equal(saved.groups.find((g) => g.id === created.id).name, "Incident Room");
     assert.equal(saved.assignments["e1:t-42"], created.id);
     reloadSidebarState();
     assert.equal(getSidebarState().customGroups.assignments["e1:t-42"], created.id);
@@ -449,17 +454,17 @@ test("custom groups support CRUD, localStorage persistence, and thread drag-and-
     assert.equal(Array.isArray(customRow.props.children.props.children), false);
     assert.equal(customRow.props.children.props.children.props.className, "t3-custom-thread-main");
 
-    // Right-click context menu prepends "Pin in group" (replacing native "Pin") and appends "Remove from <group name>".
+    // Right-click context menu prepends "Pin in group" (replacing native "Pin") and appends "Move to group" + "Remove from <group name>".
     const baseMenu = [{ id: "pin", label: "Pin" }, { id: "rename", label: "Rename" }];
     const withRemove = appendCustomGroupContextMenu(baseMenu, "e1:t-42", { sectionId: customSectionId(created.id) });
-    assert.deepEqual(withRemove.map((i) => i.id), ["trial:pin-in-group", "rename", "trial:unassign-custom-group"]);
+    assert.deepEqual(withRemove.map((i) => i.id), ["trial:pin-in-group", "rename", "trial:move-to-group", "trial:unassign-custom-group"]);
     assert.equal(withRemove[0].label, "Pin in group");
-    assert.deepEqual(withRemove[2], {
+    assert.deepEqual(withRemove[3], {
       id: "trial:unassign-custom-group",
       label: "Remove from Incident Room",
     });
     const unassignedMenu = appendCustomGroupContextMenu(baseMenu, "e1:unassigned", { sectionId: "everything" });
-    assert.deepEqual(unassignedMenu.map((i) => i.id), ["trial:pin-in-group", "rename"]);
+    assert.deepEqual(unassignedMenu.map((i) => i.id), ["trial:pin-in-group", "rename", "trial:move-to-group"]);
     assert.equal(getCustomGroupForThread("e1:t-42")?.name, "Incident Room");
 
     // Unassigning via context menu action removes override back to default.
@@ -469,7 +474,7 @@ test("custom groups support CRUD, localStorage persistence, and thread drag-and-
     // Deleting custom group removes group, remaining assignments, and pin state.
     toggleGroupPin(customSectionId(created.id));
     assert.equal(deleteCustomGroup(created.id), true);
-    assert.equal(getSidebarState().customGroups.groups.length, 0);
+    assert.equal(getSidebarState().customGroups.groups.some((g) => g.id === created.id), false);
     assert.deepEqual(getSidebarState().customGroups.assignments, {});
     assert.equal(isGroupPinned(customSectionId(created.id)), false);
   });
@@ -547,20 +552,19 @@ test("priority invariants keep pending > custom groups > pinned > orchestrator h
     result.customGroupThreads.get("g1").map((e) => e.thread.id),
     ["t-cust-orch", "t-pin-new", "t-cust-new", "t-cust-old"],
   );
-  // Orchestrator hierarchy includes both projOrch and folded pinnedOrch (Beta Orchestrator),
-  // nesting same-project & lineage children in date desc order.
+  // Orchestrator hierarchy indexes both projOrch and folded pinnedOrch (Beta Orchestrator)
+  // in orchestratorGroupsByKey, nesting same-project & lineage children in date desc order.
+  const projOrchGrp = result.orchestratorGroupsByKey.get("e1:t-orch-1");
+  const pinOrchGrp = result.orchestratorGroupsByKey.get("e1:t-pin-orch");
+  assert.ok(projOrchGrp && pinOrchGrp);
   assert.deepEqual(
-    result.orchestratorGroups.map((g) => g.thread.id),
-    ["t-orch-1", "t-pin-orch"],
-  );
-  assert.deepEqual(
-    result.orchestratorGroups[0].children.map((c) => c.thread.id),
+    projOrchGrp.children.map((c) => c.thread.id),
     ["t-child-new", "t-child-lin", "t-child-old"],
   );
-  // Remaining active holds ungrouped standalone threads (t-pin-old has projectId p1 -> nested under t-pin-orch).
+  // Remaining active holds ungrouped threads (orchestrators sorted first, then date desc).
   assert.deepEqual(
     result.active.map((t) => t.id),
-    ["t-free-new", "t-free-old"],
+    ["t-orch-1", "t-pin-orch", "t-free-new", "t-free-old"],
   );
 });
 
@@ -594,11 +598,13 @@ test("orchestrator hierarchy detects suffix, persists expand/collapse, and prese
       routeKey: "e1:c2",
     });
 
-    assert.equal(defaultPartitioned.orchestratorGroups[0].expanded, false);
-    assert.equal(defaultPartitioned.orchestratorGroups[0].children.length, 2);
+    const defaultOrch = defaultPartitioned.orchestratorGroupsByKey.get(orchKey);
+    assert.ok(defaultOrch);
+    assert.equal(defaultOrch.expanded, false);
+    assert.equal(defaultOrch.children.length, 2);
     // Active chat stays visible even when the orchestrator is collapsed by default.
     assert.deepEqual(
-      defaultPartitioned.orchestratorGroups[0].visibleChildren.map((c) => c.key),
+      defaultOrch.visibleChildren.map((c) => c.key),
       ["e1:c2"],
     );
 
@@ -808,8 +814,8 @@ test("partitionSidebarThreads nests active unsettled delegate_task subagents one
     routeKey: "eu3:thread:delegated-task:sub-cross",
   });
 
-  assert.equal(collapsed.orchestratorGroups.length, 1);
-  const group = collapsed.orchestratorGroups[0];
+  const group = collapsed.orchestratorGroupsByKey.get("hq0:orch-1");
+  assert.ok(group);
   assert.equal(group.expanded, false);
   // Active unsettled direct subagents + project child sorted by date desc;
   // archived, settled, pending, and disconnected subagents excluded; grandchild nests under sub-same.
@@ -840,13 +846,14 @@ test("partitionSidebarThreads nests active unsettled delegate_task subagents one
     subagentsExpanded: {},
     routeKey: null,
   });
-  assert.equal(expanded.orchestratorGroups[0].expanded, true);
+  const expandedGrp = expanded.orchestratorGroupsByKey.get("hq0:orch-1");
+  assert.equal(expandedGrp.expanded, true);
   assert.deepEqual(
-    expanded.orchestratorGroups[0].visibleChildren.map((c) => c.key),
+    expandedGrp.visibleChildren.map((c) => c.key),
     ["hq0:proj-child-1"],
   );
-  assert.equal(expanded.orchestratorGroups[0].hasSubagentToggle, true);
-  assert.equal(expanded.orchestratorGroups[0].hiddenSubagentCount, 2);
+  assert.equal(expandedGrp.hasSubagentToggle, true);
+  assert.equal(expandedGrp.hiddenSubagentCount, 2);
 
   // When "Show more" is toggled (subagentsExpanded), worker subthreads become visible too.
   const expandedWithWorkers = partitionSidebarThreads({
@@ -858,12 +865,13 @@ test("partitionSidebarThreads nests active unsettled delegate_task subagents one
     subagentsExpanded: { "hq0:orch-1": true },
     routeKey: null,
   });
+  const expandedWithWorkersGrp = expandedWithWorkers.orchestratorGroupsByKey.get("hq0:orch-1");
   assert.deepEqual(
-    expandedWithWorkers.orchestratorGroups[0].visibleChildren.map((c) => c.key),
+    expandedWithWorkersGrp.visibleChildren.map((c) => c.key),
     ["hq0:proj-child-1", "hq0:sub-same", "eu3:thread:delegated-task:sub-cross"],
   );
-  assert.equal(expandedWithWorkers.orchestratorGroups[0].subagentsExpanded, true);
-  assert.equal(expandedWithWorkers.orchestratorGroups[0].hasSubagentToggle, true);
+  assert.equal(expandedWithWorkersGrp.subagentsExpanded, true);
+  assert.equal(expandedWithWorkersGrp.hasSubagentToggle, true);
 
   // Subagent child row keeps data-t3-subagent attribute and tree indentation, with NO "sub" badge.
   const jsx = (type, props, key) => ({ type, props, key });
@@ -922,20 +930,21 @@ test("partitionSidebarThreads resolves multi-hop lineage with custom getKey", ()
     getKey: (thread) => `scoped::${thread.environmentId}::${thread.id}`,
   });
 
-  assert.equal(result.orchestratorGroups.length, 1);
-  assert.equal(result.orchestratorGroups[0].key, "scoped::e1::orch-1");
+  const multiHopOrch = result.orchestratorGroupsByKey.get("scoped::e1::orch-1");
+  assert.ok(multiHopOrch);
+  assert.equal(multiHopOrch.key, "scoped::e1::orch-1");
   // Multi-hop lineage now nests grandchild recursively under child-1!
   assert.deepEqual(
-    result.orchestratorGroups[0].children.map((c) => c.key),
+    multiHopOrch.children.map((c) => c.key),
     ["scoped::e1::child-1"],
   );
   assert.deepEqual(
-    result.orchestratorGroups[0].children[0].children.map((c) => c.key),
+    multiHopOrch.children[0].children.map((c) => c.key),
     ["scoped::e1::grandchild-1"],
   );
   assert.deepEqual(
     result.active.map((t) => t.id),
-    ["solo-1"],
+    ["orch-1", "solo-1"],
   );
 });
 
@@ -1104,9 +1113,10 @@ test("partitionSidebarThreads excludes naturally-settled threads and non-subagen
     routeKey: null,
   });
 
-  assert.equal(result.orchestratorGroups.length, 1);
+  const orchGrp = result.orchestratorGroupsByKey.get("hq0:orch-1");
+  assert.ok(orchGrp);
   assert.deepEqual(
-    result.orchestratorGroups[0].children.map((c) => ({ key: c.key, isSubagent: Boolean(c.isSubagent) })),
+    orchGrp.children.map((c) => ({ key: c.key, isSubagent: Boolean(c.isSubagent) })),
     [{ key: "hq0:sub-active", isSubagent: true }],
   );
   assert.equal(result.claimedKeys.has("hq0:sub-naturally-settled"), false);
@@ -1219,9 +1229,9 @@ test("orchestrators in Pinned, Custom Groups, and Pending nest children without 
     routeKey: null,
   });
 
-  // Default Pinned section is removed: pinnedOrch folds into Orchestrators and nests its children.
+  // Default Pinned section is removed: pinnedOrch folds into active and nests its children.
   assert.deepEqual(result.pinned, []);
-  assert.deepEqual(result.orchestratorGroups.map((g) => g.thread.id), ["o-pin"]);
+  assert.deepEqual(result.active.map((t) => t.id), ["o-pin"]);
 
   // All 3 orchestrators are indexed in orchestratorGroupsByKey with their children.
   const pinGrp = result.orchestratorGroupsByKey.get("e1:o-pin");
@@ -1238,9 +1248,6 @@ test("orchestrators in Pinned, Custom Groups, and Pending nest children without 
   const pendGrp = result.orchestratorGroupsByKey.get("e1:o-pend");
   assert.ok(pendGrp);
   assert.deepEqual(pendGrp.children.map((c) => c.thread.id), ["c-au-1"]);
-
-  // Nested children are claimed so they do not duplicate in active.
-  assert.deepEqual(result.active, []);
 });
 
 test("permanent top Inbox row is extracted, deduplicated across all sections, and pinned above headers", () => {
@@ -1394,10 +1401,10 @@ test("per-group compact mode defaults, localStorage persistence, and custom grou
     }
     assert.strictEqual(compactCardLayout, orchestratorCardLayout);
 
-    // Toggling orchestrators off persists false and survives reload.
+    // Toggling orchestrators off persists false under custom:orchestrators and survives reload.
     assert.equal(toggleSectionCompact("orchestrators"), false);
     assert.equal(isSectionCompact("orchestrators"), false);
-    assert.equal(JSON.parse(store.get(compactSectionsKey)).orchestrators, false);
+    assert.equal(JSON.parse(store.get(compactSectionsKey))["custom:orchestrators"], false);
 
     // Toggling built-in sections on persists and normalises "active" -> "everything".
     assert.equal(toggleSectionCompact("pending"), true);
@@ -1482,9 +1489,19 @@ test("CustomGroupCreator modal includes Compact mode checkbox and persists initi
     assert.match(textWrap.props.children[1].props.children, /Single-line rows/);
 
     // Select a custom icon ("rocket"), fill group name, and check Compact mode, then submit.
-    const rocketBtn = iconField.props.children[1].props.children.find(
-      (btn) => btn.props["data-t3-icon-option"] === "rocket",
-    );
+    const findNode = (node, pred) => {
+      if (!node || typeof node !== "object") return null;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = findNode(item, pred);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      if (pred(node)) return node;
+      return findNode(node.props?.children, pred);
+    };
+    const rocketBtn = findNode(iconField, (n) => n.props?.["data-t3-icon-option"] === "rocket");
     assert.ok(rocketBtn, "expected rocket icon choice in picker");
     rocketBtn.props.onClick();
     nameInput.props.onChange({ target: { value: "Release Train" } });
@@ -1644,12 +1661,12 @@ test("section three-dot menu popover renders Pin/Compact/Rename/Delete and Renam
     let menuActions = popover.props.children.map((el) => el.props["data-t3-menu-action"]).filter(Boolean);
     assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix"]);
 
-    // 2. Built-in section ("orchestrators") menu has Pin + Compact + Hide 'Orchestrator' suffix.
+    // 2. Standard "Orchestrators" group ("custom:orchestrators") has the full custom group menu.
     toggleSectionMenu("orchestrators", { top: 80, right: 220, bottom: 112, left: 198 });
     tree = render();
     popover = tree.props.children;
     menuActions = popover.props.children.map((el) => el.props["data-t3-menu-action"]).filter(Boolean);
-    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix"]);
+    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix", "change-icon", "rename", "delete"]);
     // Clicking Compact toggles orchestrators compact off and closes menu.
     const orchCompactItem = popover.props.children.find((el) => el.props["data-t3-menu-action"] === "compact");
     assert.equal(orchCompactItem.props["aria-checked"], true);
@@ -1684,12 +1701,12 @@ test("section three-dot menu popover renders Pin/Compact/Rename/Delete and Renam
     tree = render();
     tree.props.children.props.children.props.children.props.onSubmit({ preventDefault: () => {} });
     assert.equal(getSidebarState().renamingGroupId, null);
-    assert.equal(getSidebarState().customGroups.groups[0].name, "Bravo Ops");
+    assert.equal(getSidebarState().customGroups.groups.find((g) => g.id === grp.id).name, "Bravo Ops");
 
     // Verify persistence across reload.
-    assert.equal(JSON.parse(store.get(customGroupsKey)).groups[0].name, "Bravo Ops");
+    assert.equal(JSON.parse(store.get(customGroupsKey)).groups.find((g) => g.id === grp.id).name, "Bravo Ops");
     reloadSidebarState();
-    assert.equal(getSidebarState().customGroups.groups[0].name, "Bravo Ops");
+    assert.equal(getSidebarState().customGroups.groups.find((g) => g.id === grp.id).name, "Bravo Ops");
 
     // Cleanup helpers work cleanly.
     openRenameCustomGroup(grp.id);
@@ -1719,9 +1736,9 @@ test("expand/collapse works reliably on Pending, Pinned, and custom groups witho
     // Custom group expand/collapse toggles and persists.
     const grp = createCustomGroup("Focus");
     toggleSection(customSectionId(grp.id));
-    assert.equal(getSidebarState().customGroups.groups[0].expanded, false);
+    assert.equal(getSidebarState().customGroups.groups.find((g) => g.id === grp.id).expanded, false);
     toggleSection(customSectionId(grp.id));
-    assert.equal(getSidebarState().customGroups.groups[0].expanded, true);
+    assert.equal(getSidebarState().customGroups.groups.find((g) => g.id === grp.id).expanded, true);
 
     // Regression test: revealStuckHeader must NOT intercept clicks when scroller is at top (scrollTop === 0)
     // even when header has margin-top: 12px (which makes flowTop differ from previous.bottom + 1).
@@ -2436,7 +2453,7 @@ test("mo-mwk1xe req 3: per-group Hide 'Orchestrator' suffix toggle defaults, per
     assert.equal(setHideOrchestratorSuffix("working", true), true);
     assert.deepEqual(JSON.parse(store.get(hideOrchestratorSuffixKey)), {
       [customSecId]: true,
-      orchestrators: false,
+      "custom:orchestrators": false,
       working: true,
     });
 
@@ -2483,8 +2500,8 @@ test("mo-mwk1xe req 4 & 5: grey line-art group icons, custom icon picker, and In
       assert.equal(labeled.props.children[0].type, "svg");
     }
 
-    // Curated custom group icon picker has 16 icons and persists per group.
-    assert.equal(CUSTOM_GROUP_ICONS.length, 16);
+    // Massive searchable line-art icon pack (1,700+ Lucide + custom Minecraft icons) persists per group.
+    assert.ok(CUSTOM_GROUP_ICONS.length > 1700, `expected >1700 icons, got ${CUSTOM_GROUP_ICONS.length}`);
     const grp = createCustomGroup("Deploy", { icon: "flame" });
     const grpSecId = customSectionId(grp.id);
     assert.equal(getGroupIconId(grpSecId), "flame");
@@ -2625,6 +2642,9 @@ test("mo-mwk1xe req 8: strict partition priority keeps working orchestrators and
     const pendingOrch = mk("orch-pend", "Billing Orchestrator", { projectId: "p-bill", updatedAt: 8600 });
     const regularWorking = mk("reg-work", "Standalone worker", { projectId: "p-solo", updatedAt: 6000 });
 
+    // Auto-seed orchestrators into the standard "Orchestrators" group once.
+    autoSeedOrchestratorThreads([workingOrch, customWorkingOrch, pendingOrch]);
+
     const part = partitionSidebarThreads({
       working: [
         inboxWorking,
@@ -2642,9 +2662,9 @@ test("mo-mwk1xe req 8: strict partition priority keeps working orchestrators and
 
     // 1. Inbox stays permanent top, excluded from Working.
     assert.equal(part.inboxKey, "hq0:inbox-1");
-    // 2. Working orchestrator stays in Orchestrators (preserving section: "working" for native indicator), NEVER Working.
+    // 2. Working orchestrator stays in standard Orchestrators group (preserving section: "working" for native indicator), NEVER Working.
     assert.deepEqual(
-      part.orchestratorGroups.map((g) => ({ id: g.thread.id, section: g.section })),
+      part.customGroupThreads.get("orchestrators").map((e) => ({ id: e.thread.id, section: e.section })),
       [{ id: "orch-work", section: "working" }],
     );
     // 3. Working custom-group threads (regular + orchestrator) stay in Custom Group, NEVER Working.
@@ -2667,7 +2687,7 @@ test("mo-mwk1xe req 8: strict partition priority keeps working orchestrators and
       connectedEnvironmentIds: [],
       customGroups: getSidebarState().customGroups,
     });
-    assert.deepEqual(duringReconnect.orchestratorGroups.map((g) => g.thread.id), ["orch-work"]);
+    assert.deepEqual(duringReconnect.customGroupThreads.get("orchestrators").map((e) => e.thread.id), ["orch-work"]);
     assert.deepEqual(duringReconnect.working.map((t) => t.id), ["reg-work"]);
   });
 });
@@ -2830,9 +2850,9 @@ test("mo-mwk1xe req 11: cross-env delegatedFrom nesting, mcp:launch vs delegate_
     });
 
     // Cross-env Copyright Media Sourcing nests under Kinetta Orchestrator, NOT Everything else!
-    assert.deepEqual(part1.active, []);
-    assert.equal(part1.orchestratorGroups.length, 1);
-    const kGroup = part1.orchestratorGroups[0];
+    assert.deepEqual(part1.active.map((t) => t.id), ["orch-kinetta"]);
+    const kGroup = part1.orchestratorGroupsByKey.get("hq0:orch-kinetta");
+    assert.ok(kGroup);
     // Permanent child visible immediately; direct worker hidden behind Show more.
     assert.deepEqual(kGroup.visibleChildren.map((c) => c.key), ["hq:mcp:launch:copyright-media"]);
     assert.equal(kGroup.hasSubagentToggle, true);
@@ -2865,7 +2885,7 @@ test("mo-mwk1xe req 11: cross-env delegatedFrom nesting, mcp:launch vs delegate_
       subagentsExpanded: getSidebarState().subagentsExpanded,
       routeKey: null,
     });
-    const kGroup2 = part2.orchestratorGroups[0];
+    const kGroup2 = part2.orchestratorGroupsByKey.get("hq0:orch-kinetta");
     assert.deepEqual(
       kGroup2.visibleChildren.map((c) => c.key),
       ["hq:mcp:launch:copyright-media", "hq0:thread:delegated-task:w1"],
@@ -2931,7 +2951,7 @@ test("mo-mwk1xe req 13: active nested subthread gets full active highlight and a
       routeKey: "hq:thread:delegated-task:w-active",
     });
 
-    const grp = part.orchestratorGroups[0];
+    const grp = part.orchestratorGroupsByKey.get("hq0:orch-1");
     assert.equal(grp.isActive, false);
     assert.equal(grp.hasActiveDescendant, true);
 
@@ -3064,7 +3084,7 @@ test("PR #25 review fixes (mo-mwk1xe) - nested child rows return null section an
     orchestratorExpanded: { "e1:orch-1": true },
     getKey,
   });
-  assert.equal(getSectionForThread("e1:orch-1"), "orchestrators");
+  assert.equal(getSectionForThread("e1:orch-1"), "everything");
   assert.equal(getSectionForThread("e1:child-1"), null);
 
   const baseMenu = [{ id: "settle", label: "Settle" }];
@@ -3211,8 +3231,8 @@ test("mo-kxzlvr: cross-env mcp:launch child in allThreads (absent from active) n
     routeKey: null,
   });
 
-  assert.equal(result.orchestratorGroups.length, 1);
-  const group = result.orchestratorGroups[0];
+  const group = result.orchestratorGroupsByKey.get("hq0:orch-kinetta");
+  assert.ok(group);
   assert.deepEqual(
     group.children.map((c) => ({ key: c.key, isSubagent: c.isSubagent })),
     [
@@ -3314,7 +3334,7 @@ test("mo-kxzlvr: 3-level recursive expand/collapse chevrons toggle subtrees at e
     const jsx = (type, props, key) => ({ type, props, key });
 
     const partOpen = runPartition();
-    const rootOpen = partOpen.orchestratorGroups[0];
+    const rootOpen = partOpen.orchestratorGroupsByKey.get("hq0:orch-cf");
     assert.deepEqual(rootOpen.visibleChildren.map((c) => c.key), ["hq0:cf-level-1"]);
     assert.deepEqual(rootOpen.visibleChildren[0].visibleChildren.map((c) => c.key), ["hq0:cf-level-2"]);
     assert.deepEqual(rootOpen.visibleChildren[0].visibleChildren[0].visibleChildren.map((c) => c.key), ["hq0:cf-level-3"]);
@@ -3346,19 +3366,20 @@ test("mo-kxzlvr: 3-level recursive expand/collapse chevrons toggle subtrees at e
     assert.equal(getSidebarState().orchestratorExpanded["hq0:cf-level-2"], false);
 
     const partCollapsed = runPartition();
-    const l2Collapsed = partCollapsed.orchestratorGroups[0].visibleChildren[0].visibleChildren[0];
+    const collapsedRoot = partCollapsed.orchestratorGroupsByKey.get("hq0:orch-cf");
+    const l2Collapsed = collapsedRoot.visibleChildren[0].visibleChildren[0];
     assert.equal(l2Collapsed.expanded, false);
     assert.deepEqual(l2Collapsed.visibleChildren, []);
     assert.equal(l2Collapsed.hasSubagentToggle, false);
 
     // Active route inside collapsed level 2 still reveals level 3 cleanly.
     const partActiveRoute = runPartition("hq0:cf-level-3");
-    const l2WithActive = partActiveRoute.orchestratorGroups[0].visibleChildren[0].visibleChildren[0];
+    const l2WithActive = partActiveRoute.orchestratorGroupsByKey.get("hq0:orch-cf").visibleChildren[0].visibleChildren[0];
     assert.equal(l2WithActive.expanded, false);
     assert.deepEqual(l2WithActive.visibleChildren.map((c) => c.key), ["hq0:cf-level-3"]);
 
     // Click level 2 chevron again to re-expand level 3.
-    const treeCollapsed = renderOrchestratorTree(jsx, partCollapsed.orchestratorGroups[0].key, partCollapsed.orchestratorGroups[0], (child) => `row:${child.key}`, { compact: true });
+    const treeCollapsed = renderOrchestratorTree(jsx, collapsedRoot.key, collapsedRoot, (child) => `row:${child.key}`, { compact: true });
     const l2ChevronCollapsed = findNodes(
       findNodes(treeCollapsed, (n) => n.type === "li" && n.props?.["data-t3-orchestrator-key"] === "hq0:cf-level-2")[0],
       (n) => n.type === "button" && n.props?.className === "t3-orchestrator-toggle",
@@ -3368,7 +3389,7 @@ test("mo-kxzlvr: 3-level recursive expand/collapse chevrons toggle subtrees at e
     assert.equal(getSidebarState().orchestratorExpanded["hq0:cf-level-2"], true);
 
     const partReopened = runPartition();
-    const l2Reopened = partReopened.orchestratorGroups[0].visibleChildren[0].visibleChildren[0];
+    const l2Reopened = partReopened.orchestratorGroupsByKey.get("hq0:orch-cf").visibleChildren[0].visibleChildren[0];
     assert.equal(l2Reopened.expanded, true);
     assert.deepEqual(l2Reopened.visibleChildren.map((c) => c.key), ["hq0:cf-level-3"]);
     assert.equal(l2Reopened.hasSubagentToggle, true);
@@ -3563,8 +3584,13 @@ test("mo-dxs5wk: Orchestrators vs Pending, Working vs Orchestrators/custom group
   const snoozedAssigned = mk("t-snoozed", "Later task", { updatedAt: 5500 });
 
   const customGroups = {
-    groups: [{ id: "g-ops", name: "Ops", expanded: true }],
+    groups: [
+      { id: "orchestrators", name: "Orchestrators", expanded: true },
+      { id: "g-ops", name: "Ops", expanded: true },
+    ],
     assignments: {
+      "hq0:t-orch-pend": "orchestrators",
+      "hq0:t-orch-work": "orchestrators",
       "hq0:t-work-custom": "g-ops",
       "hq0:t-settled": "g-ops",
       "hq0:t-snoozed": "g-ops",
@@ -3582,11 +3608,11 @@ test("mo-dxs5wk: Orchestrators vs Pending, Working vs Orchestrators/custom group
     connectedEnvironmentIds: ["hq0"],
     pendingKeys: new Set(["hq0:t-inbox", "hq0:t-orch-pend", "hq0:t-settled", "hq0:t-snoozed"]),
     customGroups,
-    sectionOrder: ["orchestrators", "pending", "custom:g-ops", "working", "everything", "snoozed", "settled"],
+    sectionOrder: ["custom:orchestrators", "pending", "custom:g-ops", "working", "everything", "snoozed", "settled"],
   });
   assert.equal(orchAbovePending.inboxKey, "hq0:t-inbox");
   assert.deepEqual(
-    orchAbovePending.orchestratorGroups.map((g) => g.thread.id),
+    orchAbovePending.customGroupThreads.get("orchestrators").map((e) => e.thread.id),
     ["t-orch-pend", "t-orch-work"],
   );
   assert.equal(orchAbovePending.pendingKeys.has("hq0:t-orch-pend"), false);
@@ -3605,10 +3631,11 @@ test("mo-dxs5wk: Orchestrators vs Pending, Working vs Orchestrators/custom group
     allThreads: [orchPending, orchWorking],
     connectedEnvironmentIds: ["hq0"],
     pendingKeys: new Set(["hq0:t-orch-pend"]),
-    sectionOrder: ["pending", "orchestrators", "working", "everything", "snoozed", "settled"],
+    customGroups,
+    sectionOrder: ["pending", "custom:orchestrators", "working", "everything", "snoozed", "settled"],
   });
   assert.equal(pendingAboveOrch.pendingKeys.has("hq0:t-orch-pend"), true);
-  assert.deepEqual(pendingAboveOrch.orchestratorGroups.map((g) => g.thread.id), ["t-orch-work"]);
+  assert.deepEqual(pendingAboveOrch.customGroupThreads.get("orchestrators").map((e) => e.thread.id), ["t-orch-work"]);
 
   // 3. Working ABOVE Orchestrators and custom groups -> working threads surface into Working.
   const workingAboveAll = partitionSidebarThreads({
@@ -3617,13 +3644,13 @@ test("mo-dxs5wk: Orchestrators vs Pending, Working vs Orchestrators/custom group
     allThreads: [orchPending, orchWorking, workerInCustom],
     connectedEnvironmentIds: ["hq0"],
     customGroups,
-    sectionOrder: ["working", "orchestrators", "custom:g-ops", "pending", "everything", "snoozed", "settled"],
+    sectionOrder: ["working", "custom:orchestrators", "custom:g-ops", "pending", "everything", "snoozed", "settled"],
   });
   assert.deepEqual(
     workingAboveAll.working.map((t) => t.id),
     ["t-orch-work", "t-work-custom"],
   );
-  assert.deepEqual(workingAboveAll.orchestratorGroups.map((g) => g.thread.id), ["t-orch-pend"]);
+  assert.deepEqual(workingAboveAll.customGroupThreads.get("orchestrators").map((e) => e.thread.id), ["t-orch-pend"]);
   assert.deepEqual(workingAboveAll.customGroupThreads.get("g-ops"), []);
 
   // 4. Pinned (sticky) section precedence: custom:g-ops is lower in raw order,
@@ -3729,8 +3756,7 @@ test("CustomGroupCreator portals overlays to document.body, updates icon from ..
       const modalBackdrop = portalCalls[0].node;
       assert.equal(modalBackdrop.props["data-t3-icon-group-modal"], "true");
       const iconButtons = findNodes(modalBackdrop, (n) => typeof n.props?.["data-t3-icon-option"] === "string");
-      assert.equal(iconButtons.length, CUSTOM_GROUP_ICONS.length);
-      assert.equal(iconButtons.length, 16);
+      assert.ok(iconButtons.length >= 16, `expected >=16 initial icon buttons, got ${iconButtons.length}`);
 
       // 3. Click "rocket" icon -> updates group icon immediately, closes modal, persists across reload.
       const rocketBtn = iconButtons.find((b) => b.props["data-t3-icon-option"] === "rocket");
@@ -3771,7 +3797,7 @@ test("CustomGroupCreator portals overlays to document.body, updates icon from ..
       assert.equal(portalCalls[0].target, fakeBody);
       assert.equal(portalCalls[0].node.props["data-t3-create-group-modal"], "true");
       const creatorIcons = findNodes(portalCalls[0].node, (n) => typeof n.props?.["data-t3-icon-option"] === "string");
-      assert.equal(creatorIcons.length, 16);
+      assert.ok(creatorIcons.length >= 16);
       const sparklesBtn = creatorIcons.find((b) => b.props["data-t3-icon-option"] === "sparkles");
       sparklesBtn.props.onClick({ stopPropagation() {} });
       const nameInput = findNodes(portalCalls[0].node, (n) => n.type === "input" && n.props?.type === "text")[0];
@@ -3934,10 +3960,6 @@ test("mo-ycin82: cross-node active top-level project threads nest under their pr
     subagentsExpanded: { "hq:task-kin-hq-1": true },
   });
 
-  assert.deepEqual(
-    result.orchestratorGroups.map((g) => g.key),
-    ["hq0:orch-kin-hq0"],
-  );
   const kinGroup = result.orchestratorGroupsByKey.get("hq0:orch-kin-hq0");
   assert.ok(kinGroup);
   // Top-level Kinetta thread on hq is nested directly under Kinetta Orchestrator on hq0.
@@ -3950,10 +3972,10 @@ test("mo-ycin82: cross-node active top-level project threads nest under their pr
     kinGroup.children[0].children.map((c) => c.key),
     ["hq:thread:delegated-task:sub-1"],
   );
-  // Nested hq thread is removed from "Everything else", while unrelated hq thread remains.
+  // Nested hq thread is removed from "Everything else", while unassigned orchestrator + unrelated hq thread remain.
   assert.deepEqual(
     result.active.map((t) => `${t.environmentId}:${t.id}`),
-    ["hq:task-other-hq"],
+    ["hq0:orch-kin-hq0", "hq:task-other-hq"],
   );
 });
 
@@ -4017,9 +4039,9 @@ test("mo-ycin82: multiple orchestrators prefer same-environment orchestrator fir
     connectedEnvironmentIds: ["hq0", "hq", "eu2"],
   });
 
-  // Both orchestrators stay top-level in Orchestrators (never nested under each other).
+  // Both orchestrators stay top-level (never nested under each other).
   assert.deepEqual(
-    result.orchestratorGroups.map((g) => g.key),
+    result.active.map((t) => `${t.environmentId}:${t.id}`),
     ["hq0:orch-hq0", "hq:orch-hq"],
   );
   // hq task prefers same-environment hq orchestrator.
@@ -4032,7 +4054,6 @@ test("mo-ycin82: multiple orchestrators prefer same-environment orchestrator fir
     result.orchestratorGroupsByKey.get("hq0:orch-hq0").children.map((c) => c.key),
     ["hq0:task-hq0", "eu2:task-eu2"],
   );
-  assert.deepEqual(result.active, []);
 });
 
 test("mo-ycin82: preserves mo-dxs5wk section-order precedence and never nests Inbox, Settled, Snoozed, or higher-ranked threads", () => {
@@ -4062,8 +4083,14 @@ test("mo-ycin82: preserves mo-dxs5wk section-order precedence and never nests In
   const settledTask = mk("hq", "t-settled", "Settled Kinetta task", { settledOverride: "settled", updatedAt: 8300 });
 
   const customGroups = {
-    groups: [{ id: "vip", name: "VIP", expanded: true }],
-    assignments: { "hq:t-custom": "vip" },
+    groups: [
+      { id: "orchestrators", name: "Orchestrators", expanded: true },
+      { id: "vip", name: "VIP", expanded: true },
+    ],
+    assignments: {
+      "hq0:orch-kin": "orchestrators",
+      "hq:t-custom": "vip",
+    },
   };
 
   // Case A: Pending, custom:vip, and Working are ALL ranked ABOVE Orchestrators.
@@ -4453,10 +4480,14 @@ test("mo-2x5t33: pending child whose parent is NOT in Pending always surfaces cl
     allThreads: [parentOrch, pendingChild, activeChild],
     connectedEnvironmentIds: ["hq0"],
     pendingKeys: new Set(["hq0:orch-bts", "hq0:child-pending"]),
-    sectionOrder: ["orchestrators", "pending", "everything", "working", "snoozed", "settled"],
+    customGroups: {
+      groups: [{ id: "orchestrators", name: "Orchestrators", expanded: true }],
+      assignments: { "hq0:orch-bts": "orchestrators" },
+    },
+    sectionOrder: ["custom:orchestrators", "pending", "everything", "working", "snoozed", "settled"],
   });
 
-  assert.deepEqual(orchAbovePending.orchestratorGroups.map((g) => g.key), ["hq0:orch-bts"]);
+  assert.deepEqual(orchAbovePending.customGroupThreads.get("orchestrators").map((e) => e.key), ["hq0:orch-bts"]);
   assert.deepEqual([...orchAbovePending.pendingKeys], ["hq0:child-pending"]);
 });
 
@@ -4493,14 +4524,18 @@ test("mo-0z1ohm: pending subthread pulls parent orchestrator into Pending, maps 
     allThreads: [parentOrch, midWorker, pendingLeaf, otherOrch],
     connectedEnvironmentIds: ["hq0"],
     pendingKeys: new Set(["hq0:thread:delegated-task:bts-leaf"]),
-    sectionOrder: ["pending", "orchestrators", "everything", "working", "snoozed", "settled"],
+    customGroups: {
+      groups: [{ id: "orchestrators", name: "Orchestrators", expanded: true }],
+      assignments: { "hq0:orch-bts": "orchestrators", "hq0:orch-other": "orchestrators" },
+    },
+    sectionOrder: ["pending", "custom:orchestrators", "everything", "working", "snoozed", "settled"],
     orchestratorExpanded: {},
     routeKey: "hq0:thread:delegated-task:bts-leaf",
   });
 
   // parentOrch is pulled up into Pending and removed from Orchestrators; otherOrch stays in Orchestrators.
   assert.deepEqual([...part.pendingKeys], ["hq0:orch-bts"]);
-  assert.deepEqual(part.orchestratorGroups.map((g) => g.key), ["hq0:orch-other"]);
+  assert.deepEqual(part.customGroupThreads.get("orchestrators").map((e) => e.key), ["hq0:orch-other"]);
 
   const pendingOrchGrp = part.orchestratorGroupsByKey.get("hq0:orch-bts");
   assert.ok(pendingOrchGrp);
@@ -4572,10 +4607,14 @@ test("mo-0z1ohm review fixes: orchestrator parent safety, buildPendingDisplayGro
     allThreads: [parentOrch, childOrch],
     connectedEnvironmentIds: ["hq0"],
     pendingKeys: new Set(["hq0:orch-child"]),
-    sectionOrder: ["pending", "orchestrators", "everything", "working", "snoozed", "settled"],
+    customGroups: {
+      groups: [{ id: "orchestrators", name: "Orchestrators", expanded: true }],
+      assignments: { "hq0:orch-parent": "orchestrators", "hq0:orch-child": "orchestrators" },
+    },
+    sectionOrder: ["pending", "custom:orchestrators", "everything", "working", "snoozed", "settled"],
   });
   assert.deepEqual([...orchOfOrch.pendingKeys], ["hq0:orch-child"]);
-  assert.deepEqual(orchOfOrch.orchestratorGroups.map((g) => g.key), ["hq0:orch-parent"]);
+  assert.deepEqual(orchOfOrch.customGroupThreads.get("orchestrators").map((e) => e.key), ["hq0:orch-parent"]);
 
   // 2. buildPendingDisplayGroups preserves group.title, sorts by requests[].createdAt,
   //    and excludes pending rows placed in higher sections above Pending.
@@ -5006,4 +5045,93 @@ test("mo-4skbyp: pending subthread omits left yellow dot and project icon while 
   assert.match(buildAssetsSrc, /e\.trialRowIcon===null&&Ee&&\(Ee\.icon===`approval`\|\|Ee\.icon===`input`\|\|Ee\.icon===`action`\)/);
   const cssSrc = readFileSync(new URL("../src/chat-splits.css", import.meta.url), "utf8");
   assert.doesNotMatch(cssSrc, /\.t3-pending-indicator/);
+});
+
+test("mo-7cd6z7: Move to group submenu, Orchestrators standard group auto-seed once, and massive searchable line-art icon picker", () => {
+  withMemoryStorage(() => {
+    // 1. Orchestrators is seeded ONCE as a normal standard custom group (custom:orchestrators).
+    const initialGroups = getSidebarState().customGroups.groups;
+    assert.equal(initialGroups.some((g) => g.id === ORCHESTRATORS_GROUP_ID && g.name === "Orchestrators"), true);
+    assert.equal(ORCHESTRATORS_SECTION_ID, "custom:orchestrators");
+
+    const orch1 = { environmentId: "hq0", id: "o1", title: "Alpha Orchestrator", updatedAt: 5000, archivedAt: null, settledOverride: null };
+    const orch2 = { environmentId: "hq0", id: "o2", title: "Beta Orchestrator", updatedAt: 4000, archivedAt: null, settledOverride: null };
+    const regular = { environmentId: "hq0", id: "r1", title: "Regular Task", updatedAt: 3000, archivedAt: null, settledOverride: null };
+
+    // First run seeds existing orchestrators into Orchestrators once; ignores regular threads.
+    assert.equal(autoSeedOrchestratorThreads([orch1, regular]), true);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:o1"], ORCHESTRATORS_GROUP_ID);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:r1"], undefined);
+
+    // Moving an orchestrator out to another group or Everything else is respected permanently.
+    const games = createCustomGroup("Games", { icon: "minecraft-creeper" });
+    assert.equal(assignThreadToCustomGroup("hq0:o1", games.id), true);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:o1"], games.id);
+    // Re-running autoSeedOrchestratorThreads does NOT force o1 back, and DOES seed newly created o2 once.
+    assert.equal(autoSeedOrchestratorThreads([orch1, orch2, regular]), true);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:o1"], games.id);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:o2"], ORCHESTRATORS_GROUP_ID);
+
+    // Removing o2 from Orchestrators back to Everything else is also respected permanently across reload.
+    assert.equal(unassignThreadFromCustomGroup("hq0:o2"), true);
+    reloadSidebarState();
+    assert.equal(autoSeedOrchestratorThreads([orch1, orch2, regular]), false);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:o2"], undefined);
+
+    // Moving a regular thread INTO Orchestrators works just like any standard group.
+    assert.equal(assignThreadToCustomGroup("hq0:r1", ORCHESTRATORS_GROUP_ID), true);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:r1"], ORCHESTRATORS_GROUP_ID);
+
+    // 2. Right-click "Move to group" context menu submenu:
+    //    - Filters out upstream group/groups/ungroup and pin/unpin.
+    //    - Marks current group with ✓ and disabled: true.
+    //    - Includes "Everything else (remove from group)" when already in a group.
+    const baseItems = [
+      { id: "pin", label: "Pin" },
+      { id: "group", label: "Add to group…" },
+      { id: "groups", label: "Move to group" },
+      { id: "ungroup", label: "Remove from group" },
+      { id: "rename", label: "Rename" },
+    ];
+    const menuInGames = appendCustomGroupContextMenu(baseItems, "hq0:o1", { sectionId: customSectionId(games.id) });
+    assert.equal(menuInGames.some((i) => i.id === "group" || i.id === "groups" || i.id === "ungroup"), false);
+    const moveSub = menuInGames.find((i) => i.id === "trial:move-to-group");
+    assert.ok(moveSub && Array.isArray(moveSub.children));
+    assert.equal(moveSub.label, "Move to group");
+    const gamesChoice = moveSub.children.find((c) => c.id === `trial:move-to-group:${games.id}`);
+    assert.equal(gamesChoice.disabled, true);
+    assert.match(gamesChoice.label, /✓ Games/);
+    const orchChoice = moveSub.children.find((c) => c.id === `trial:move-to-group:${ORCHESTRATORS_GROUP_ID}`);
+    assert.equal(orchChoice.disabled, false);
+    assert.equal(orchChoice.label, "Orchestrators");
+    assert.ok(moveSub.children.some((c) => c.id === "trial:unassign-custom-group"));
+
+    // Inbox never gets "Move to group".
+    const inboxMenu = appendCustomGroupContextMenu(baseItems, "hq0:inbox", { isInbox: true });
+    assert.equal(inboxMenu.some((i) => i.id === "trial:move-to-group"), false);
+
+    // Deleting Orchestrators group stays deleted after reload (never re-seeded).
+    assert.equal(deleteCustomGroup(ORCHESTRATORS_GROUP_ID), true);
+    reloadSidebarState();
+    assert.equal(getSidebarState().customGroups.groups.some((g) => g.id === ORCHESTRATORS_GROUP_ID), false);
+    assert.equal(autoSeedOrchestratorThreads([orch1, orch2]), false);
+
+    // 3. Massive searchable line-art icon pack (1,700+ Lucide + custom Minecraft line-art icons).
+    assert.ok(CUSTOM_GROUP_ICONS.length > 1700);
+    assert.ok(GROUP_ICON_CATEGORIES.length >= 8);
+    const mcHits = searchGroupIcons("minecraft", "all", 20);
+    const mcIds = mcHits.map((i) => i.id);
+    for (const id of ["minecraft-creeper", "minecraft-pickaxe", "minecraft-block", "minecraft-sword", "minecraft-chest"]) {
+      assert.ok(mcIds.includes(id), `expected Minecraft icon ${id} in search results`);
+    }
+    assert.ok(searchGroupIcons("video", "all", 20).length > 0);
+    assert.ok(searchGroupIcons("server", "all", 20).length > 0);
+    assert.ok(searchGroupIcons("", "games", 40).length > 0);
+    assert.ok(searchGroupIcons("", "ai", 40).length > 0);
+    assert.equal(getGroupIconId(customSectionId(games.id)), "minecraft-creeper");
+
+    // Verify patch-pending.py passes (c, x.value.slice(20)) in correct argument order.
+    const patchPendingSrc = readFileSync(new URL("../src/patch-pending.py", import.meta.url), "utf8");
+    assert.match(patchPendingSrc, /assignThreadToCustomGroup\(c,x\.value\.slice\(20\)\)/);
+  });
 });

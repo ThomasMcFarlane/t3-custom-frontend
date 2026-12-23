@@ -1,5 +1,16 @@
 // Sidebar section order, pinned groups, per-group thread pinning, custom drag-and-drop groups,
 // grey line-art group icons, per-group orchestrator suffix hiding, orchestrator hierarchy, and collapse state.
+import {
+  ALL_GROUP_ICONS,
+  GROUP_ICON_CATEGORIES,
+  ICON_SHAPES,
+  getGroupIconShapes,
+  isValidGroupIconId,
+  searchGroupIcons,
+} from "./group-icons.mjs";
+
+export { GROUP_ICON_CATEGORIES, searchGroupIcons };
+
 export const orderKey = "t3code:sidebar:section-order:v1";
 export const expandedKey = "t3code:sidebar:section-expanded:v1";
 export const pinnedGroupsKey = "t3code:sidebar:pinned-groups:v1";
@@ -12,6 +23,11 @@ export const subagentsExpandedKey = "t3code:sidebar:subagents-expanded:v1";
 export const compactSectionsKey = "t3code:sidebar:compact-sections:v1";
 export const threadOrderKey = "t3code:sidebar:thread-order:v1";
 export const sectionSortModesKey = "t3code:sidebar:section-sort-modes:v1";
+export const orchestratorsSeededKey = "t3code:sidebar:orchestrators-seeded:v1";
+export const seenOrchestratorsKey = "t3code:sidebar:seen-orchestrators:v1";
+
+export const ORCHESTRATORS_GROUP_ID = "orchestrators";
+export const ORCHESTRATORS_SECTION_ID = "custom:orchestrators";
 
 export const SORT_MODES = Object.freeze(["status", "alphabetical", "custom"]);
 export const DEFAULT_SORT_MODE = "custom";
@@ -21,13 +37,15 @@ export const sectionDragType = "application/x-t3-sidebar-section";
 export const threadDragType = "application/x-t3-sidebar-thread";
 
 // Unified group model: no group is locked at the top; any group may be reordered or pinned.
+// Orchestrators is seeded once as a standard custom group (custom:orchestrators) so threads
+// can be moved freely into or out of it without being forced back on every render.
 export const LOCKED_TOP_SECTIONS = [];
-export const sectionIds = ["pending", "orchestrators", "everything", "working", "snoozed", "settled"];
+export const sectionIds = ["pending", "everything", "working", "snoozed", "settled"];
 export const ORCHESTRATOR_TITLE_RE = /\bOrchestrator$/i;
 
 const headerSections = new Map([
   ["trial-pending-header", "pending"],
-  ["orchestrator-shelf-header", "orchestrators"],
+  ["orchestrator-shelf-header", ORCHESTRATORS_SECTION_ID],
   ["everything-else-header", "everything"],
   ["working-shelf-header", "working"],
   ["snoozed-shelf-header", "snoozed"],
@@ -49,131 +67,8 @@ export const BUILTIN_SECTION_ICONS = Object.freeze({
   settled: "check-circle",
 });
 
-export const CUSTOM_GROUP_ICONS = Object.freeze([
-  { id: "folder", label: "Folder" },
-  { id: "star", label: "Star" },
-  { id: "bolt", label: "Bolt" },
-  { id: "flame", label: "Flame" },
-  { id: "rocket", label: "Rocket" },
-  { id: "layers", label: "Layers" },
-  { id: "tag", label: "Tag" },
-  { id: "bookmark", label: "Bookmark" },
-  { id: "code", label: "Code" },
-  { id: "terminal", label: "Terminal" },
-  { id: "bug", label: "Bug" },
-  { id: "wrench", label: "Wrench" },
-  { id: "globe", label: "Globe" },
-  { id: "shield", label: "Shield" },
-  { id: "sparkles", label: "Sparkles" },
-  { id: "target", label: "Target" },
-]);
-
-const CUSTOM_GROUP_ICON_IDS = new Set(CUSTOM_GROUP_ICONS.map((item) => item.id));
+export const CUSTOM_GROUP_ICONS = ALL_GROUP_ICONS;
 export const DEFAULT_CUSTOM_GROUP_ICON = "folder";
-
-const ICON_SHAPES = Object.freeze({
-  inbox: [
-    ["polyline", { points: "22 12 16 12 14 15 10 15 8 12 2 12" }],
-    ["path", { d: "M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" }],
-  ],
-  bell: [
-    ["path", { d: "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" }],
-    ["path", { d: "M10.3 21a1.94 1.94 0 0 0 3.4 0" }],
-  ],
-  activity: [
-    ["path", { d: "M22 12h-4l-3 9L9 3l-3 9H2" }],
-  ],
-  network: [
-    ["rect", { x: 16, y: 16, width: 6, height: 6, rx: 1 }],
-    ["rect", { x: 2, y: 16, width: 6, height: 6, rx: 1 }],
-    ["rect", { x: 9, y: 2, width: 6, height: 6, rx: 1 }],
-    ["path", { d: "M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" }],
-    ["path", { d: "M12 12V8" }],
-  ],
-  layers: [
-    ["path", { d: "m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" }],
-    ["path", { d: "m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" }],
-    ["path", { d: "m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" }],
-  ],
-  moon: [
-    ["path", { d: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" }],
-  ],
-  "check-circle": [
-    ["path", { d: "M22 11.08V12a10 10 0 1 1-5.93-9.14" }],
-    ["path", { d: "m9 11 3 3L22 4" }],
-  ],
-  folder: [
-    ["path", { d: "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" }],
-  ],
-  star: [
-    ["polygon", { points: "12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" }],
-  ],
-  bolt: [
-    ["polygon", { points: "13 2 3 14 12 14 11 22 21 10 12 10 13 2" }],
-  ],
-  flame: [
-    ["path", { d: "M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z" }],
-  ],
-  rocket: [
-    ["path", { d: "M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" }],
-    ["path", { d: "m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" }],
-    ["path", { d: "M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0" }],
-    ["path", { d: "M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5" }],
-  ],
-  tag: [
-    ["path", { d: "M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" }],
-    ["circle", { cx: 7.5, cy: 7.5, r: 1 }],
-  ],
-  bookmark: [
-    ["path", { d: "m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" }],
-  ],
-  code: [
-    ["polyline", { points: "16 18 22 12 16 6" }],
-    ["polyline", { points: "8 6 2 12 8 18" }],
-  ],
-  terminal: [
-    ["polyline", { points: "4 17 10 11 4 5" }],
-    ["line", { x1: 12, x2: 20, y1: 19, y2: 19 }],
-  ],
-  bug: [
-    ["path", { d: "m8 2 1.88 1.88" }],
-    ["path", { d: "M14.12 3.88 16 2" }],
-    ["path", { d: "M9 7.13v-1a3.003 3.003 0 1 1 6 0v1" }],
-    ["path", { d: "M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6" }],
-    ["path", { d: "M12 20v-9" }],
-    ["path", { d: "M6.53 9C4.6 8.8 3 7.1 3 5" }],
-    ["path", { d: "M6 13H2" }],
-    ["path", { d: "M3 21c0-2.1 1.7-3.9 3.8-4" }],
-    ["path", { d: "M20.97 5c0 2.1-1.6 3.8-3.5 4" }],
-    ["path", { d: "M22 13h-4" }],
-    ["path", { d: "M17.2 17c2.1.1 3.8 1.9 3.8 4" }],
-  ],
-  wrench: [
-    ["path", { d: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" }],
-  ],
-  globe: [
-    ["circle", { cx: 12, cy: 12, r: 10 }],
-    ["path", { d: "M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" }],
-    ["path", { d: "M2 12h20" }],
-  ],
-  shield: [
-    ["path", { d: "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" }],
-  ],
-  sparkles: [
-    ["path", { d: "M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" }],
-    ["path", { d: "M20 3v4" }],
-    ["path", { d: "M22 5h-4" }],
-  ],
-  target: [
-    ["circle", { cx: 12, cy: 12, r: 10 }],
-    ["circle", { cx: 12, cy: 12, r: 6 }],
-    ["circle", { cx: 12, cy: 12, r: 2 }],
-  ],
-  pin: [
-    ["path", { d: "M12 17v5" }],
-    ["path", { d: "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" }],
-  ],
-});
 
 export function renderLineArtIcon(jsx, iconId, {
   size = 14,
@@ -181,8 +76,8 @@ export function renderLineArtIcon(jsx, iconId, {
   dataAttr = null,
   title = undefined,
 } = {}) {
-  const resolvedId = ICON_SHAPES[iconId] ? iconId : DEFAULT_CUSTOM_GROUP_ICON;
-  const shapes = ICON_SHAPES[resolvedId];
+  const resolvedId = isValidGroupIconId(iconId) ? iconId : DEFAULT_CUSTOM_GROUP_ICON;
+  const shapes = getGroupIconShapes(resolvedId, DEFAULT_CUSTOM_GROUP_ICON);
   return jsx("svg", {
     className,
     viewBox: "0 0 24 24",
@@ -264,7 +159,7 @@ function writeJson(key, value) {
 }
 
 function normaliseCustomIconId(iconId) {
-  return typeof iconId === "string" && CUSTOM_GROUP_ICON_IDS.has(iconId)
+  return isValidGroupIconId(iconId)
     ? iconId
     : DEFAULT_CUSTOM_GROUP_ICON;
 }
@@ -273,13 +168,13 @@ function normaliseCustomGroupIcons(saved, customGroups = []) {
   const result = {};
   const validGroupIds = new Set(customGroups.map((g) => g.id));
   for (const g of customGroups) {
-    if (g.icon && CUSTOM_GROUP_ICON_IDS.has(g.icon)) {
+    if (g.icon && isValidGroupIconId(g.icon)) {
       result[g.id] = g.icon;
     }
   }
   if (saved && typeof saved === "object" && !Array.isArray(saved)) {
     for (const [groupId, iconId] of Object.entries(saved)) {
-      if (validGroupIds.has(groupId) && typeof iconId === "string" && CUSTOM_GROUP_ICON_IDS.has(iconId)) {
+      if (validGroupIds.has(groupId) && isValidGroupIconId(iconId)) {
         result[groupId] = iconId;
       }
     }
@@ -322,9 +217,10 @@ function allKnownSectionIds(customGroups) {
 // A section that a saved order does not know yet goes to its default place.
 export function normaliseOrder(saved, customGroups = []) {
   const known = allKnownSectionIds(customGroups);
-  const order = Array.isArray(saved)
-    ? saved.filter((id, index) => known.includes(id) && saved.indexOf(id) === index)
+  const mappedSaved = Array.isArray(saved)
+    ? saved.map((id) => (id === ORCHESTRATORS_GROUP_ID ? ORCHESTRATORS_SECTION_ID : id))
     : [];
+  const order = mappedSaved.filter((id, index) => known.includes(id) && mappedSaved.indexOf(id) === index);
   for (const [index, id] of known.entries()) {
     if (order.includes(id)) continue;
     if (isCustomSectionId(id)) {
@@ -343,9 +239,24 @@ function normalisePinnedGroups(saved, customGroups = []) {
   if (!Array.isArray(saved)) return [];
   const known = new Set(allKnownSectionIds(customGroups));
   const result = [];
-  for (const id of saved) {
+  for (const rawId of saved) {
+    const id = rawId === ORCHESTRATORS_GROUP_ID ? ORCHESTRATORS_SECTION_ID : rawId;
     if (typeof id !== "string" || !known.has(id)) continue;
     if (!result.includes(id)) result.push(id);
+  }
+  return result;
+}
+
+function normaliseSeenOrchestrators(saved) {
+  const result = {};
+  if (Array.isArray(saved)) {
+    for (const key of saved) {
+      if (typeof key === "string" && key) result[key] = true;
+    }
+  } else if (saved && typeof saved === "object") {
+    for (const [key, value] of Object.entries(saved)) {
+      if (typeof key === "string" && key && value === true) result[key] = true;
+    }
   }
   return result;
 }
@@ -365,6 +276,7 @@ export function normaliseSectionId(id) {
   if (typeof id !== "string" || !id) return null;
   if (id === "active") return "everything";
   if (id === "pinned") return "everything";
+  if (id === ORCHESTRATORS_GROUP_ID) return ORCHESTRATORS_SECTION_ID;
   return id;
 }
 
@@ -451,6 +363,17 @@ export function getEffectiveSectionOrder(order, pinnedGroups = [], customGroups 
 
 function loadInitialState() {
   const customGroups = normaliseCustomGroups(readJson(customGroupsKey));
+  const orchestratorsSeeded = readJson(orchestratorsSeededKey) === true;
+  if (!orchestratorsSeeded) {
+    if (!customGroups.groups.some((g) => g.id === ORCHESTRATORS_GROUP_ID)) {
+      customGroups.groups = [
+        { id: ORCHESTRATORS_GROUP_ID, name: "Orchestrators", expanded: true, icon: "network" },
+        ...customGroups.groups,
+      ];
+    }
+    writeJson(customGroupsKey, customGroups);
+    writeJson(orchestratorsSeededKey, true);
+  }
   const customGroupIcons = normaliseCustomGroupIcons(readJson(customGroupIconsKey), customGroups.groups);
   // Sync normalised icon ids back onto customGroups.groups entries for convenient reads.
   const groupsWithIcons = customGroups.groups.map((g) => ({
@@ -466,6 +389,7 @@ function loadInitialState() {
     pinnedThreads: normalisePinnedThreads(readJson(pinnedThreadsKey), mergedCustomGroups.groups),
     customGroups: mergedCustomGroups,
     customGroupIcons,
+    seenOrchestrators: normaliseSeenOrchestrators(readJson(seenOrchestratorsKey)),
     hideOrchestratorSuffix: normaliseHideOrchestratorSuffix(readJson(hideOrchestratorSuffixKey)),
     orchestratorExpanded: normaliseOrchestratorExpanded(readJson(orchestratorGroupsKey)),
     subagentsExpanded: normaliseOrchestratorExpanded(readJson(subagentsExpandedKey)),
@@ -574,6 +498,7 @@ function update(next, { userAction = true } = {}) {
   if (next.pinnedThreads) writeJson(pinnedThreadsKey, state.pinnedThreads);
   if (next.customGroups) writeJson(customGroupsKey, state.customGroups);
   if (next.customGroupIcons) writeJson(customGroupIconsKey, state.customGroupIcons);
+  if (next.seenOrchestrators) writeJson(seenOrchestratorsKey, state.seenOrchestrators);
   if (next.hideOrchestratorSuffix) writeJson(hideOrchestratorSuffixKey, state.hideOrchestratorSuffix);
   if (next.orchestratorExpanded) writeJson(orchestratorGroupsKey, state.orchestratorExpanded);
   if (next.subagentsExpanded) writeJson(subagentsExpandedKey, state.subagentsExpanded);
@@ -655,7 +580,7 @@ export function isSectionCompact(id, compactSections = state.compactSections) {
   if (compactSections && typeof compactSections[key] === "boolean") {
     return compactSections[key];
   }
-  return key === "orchestrators";
+  return key === ORCHESTRATORS_SECTION_ID;
 }
 
 export function setSectionCompact(id, compact) {
@@ -699,7 +624,7 @@ export function shouldHideOrchestratorSuffix(id, hideMap = state.hideOrchestrato
   if (hideMap && typeof hideMap[key] === "boolean") {
     return hideMap[key];
   }
-  return key === "orchestrators";
+  return key === ORCHESTRATORS_SECTION_ID;
 }
 
 export function setHideOrchestratorSuffix(id, hide) {
@@ -724,7 +649,7 @@ export function toggleHideOrchestratorSuffix(id) {
 export function getGroupIconId(sectionId, customGroups = state.customGroups.groups, customGroupIcons = state.customGroupIcons) {
   const customId = parseCustomGroupId(sectionId);
   if (customId) {
-    if (customGroupIcons && CUSTOM_GROUP_ICON_IDS.has(customGroupIcons[customId])) {
+    if (customGroupIcons && isValidGroupIconId(customGroupIcons[customId])) {
       return customGroupIcons[customId];
     }
     const found = Array.isArray(customGroups) ? customGroups.find((g) => g.id === customId) : null;
@@ -771,8 +696,9 @@ export function sectionHeaderLabel(jsx, sectionId, label) {
   }, `label-${sectionId}`);
 }
 
-export function toggleSectionMenu(id, rect = null, kind = "options") {
-  if (typeof id !== "string" || !id) return false;
+export function toggleSectionMenu(rawId, rect = null, kind = "options") {
+  const id = normaliseSectionId(rawId) ?? (typeof rawId === "string" ? rawId : "");
+  if (!id) return false;
   const normalizedKind = kind === "sort" ? "sort" : "options";
   if (state.openMenu?.id === id && (state.openMenu?.kind ?? "options") === normalizedKind) {
     update({ openMenu: null });
@@ -918,8 +844,8 @@ function pruneThreadFromSectionState(secId, threadKey, next) {
 
 export function appendCustomGroupContextMenu(items, threadKey, options = {}) {
   if (!Array.isArray(items)) return items;
-  // Remove upstream global Pin/Unpin items so per-group pinning is the sole pinning model.
-  const filtered = items.filter((item) => item?.id !== "pin" && item?.id !== "unpin");
+  // Remove upstream global Pin/Unpin and folder-group items so custom groups & per-group pinning are the sole model.
+  const filtered = items.filter((item) => item?.id !== "pin" && item?.id !== "unpin" && item?.id !== "group" && item?.id !== "groups" && item?.id !== "ungroup");
   const isInbox = Boolean(options?.isInbox) || (typeof threadKey === "string" && threadKey === lastInboxKey);
   const result = [];
   if (!isInbox && typeof threadKey === "string" && threadKey) {
@@ -934,6 +860,24 @@ export function appendCustomGroupContextMenu(items, threadKey, options = {}) {
   }
   result.push(...filtered);
   const group = getCustomGroupForThread(threadKey);
+  if (!isInbox && typeof threadKey === "string" && threadKey && state.customGroups.groups.length > 0) {
+    const moveChildren = state.customGroups.groups.map((g) => ({
+      id: `trial:move-to-group:${g.id}`,
+      label: group?.id === g.id ? `✓ ${g.name}` : g.name,
+      disabled: group?.id === g.id,
+    }));
+    if (group) {
+      moveChildren.push({
+        id: "trial:unassign-custom-group",
+        label: "Everything else (remove from group)",
+      });
+    }
+    result.push({
+      id: "trial:move-to-group",
+      label: "Move to group",
+      children: moveChildren,
+    });
+  }
   if (group) {
     result.push({
       id: "trial:unassign-custom-group",
@@ -941,6 +885,47 @@ export function appendCustomGroupContextMenu(items, threadKey, options = {}) {
     });
   }
   return result;
+}
+
+// Auto-seed orchestrator threads into the standard "Orchestrators" group ONCE when first seen.
+// Once recorded in seenOrchestrators, moving an orchestrator out of "Orchestrators" is respected
+// permanently and never forced back on subsequent renders.
+export function autoSeedOrchestratorThreads(
+  threads,
+  { getKey = (thread) => `${thread.environmentId}:${thread.id}`, isSnoozed = () => false } = {},
+) {
+  if (!Array.isArray(threads) || threads.length === 0) return false;
+  if (!state.customGroups.groups.some((g) => g.id === ORCHESTRATORS_GROUP_ID)) return false;
+  let seenChanged = false;
+  let assignChanged = false;
+  let nextSeen = state.seenOrchestrators;
+  let nextAssignments = state.customGroups.assignments;
+  for (const thread of threads) {
+    if (!thread || !isOrchestratorThread(thread)) continue;
+    if (isInboxThread(thread) || isArchivedThread(thread) || isSettledThread(thread) || isSnoozed(thread)) continue;
+    const key = getKey(thread);
+    if (typeof key !== "string" || !key) continue;
+    if (nextSeen[key]) continue;
+    if (!seenChanged) {
+      nextSeen = { ...state.seenOrchestrators };
+      seenChanged = true;
+    }
+    nextSeen[key] = true;
+    if (!nextAssignments[key]) {
+      if (!assignChanged) {
+        nextAssignments = { ...state.customGroups.assignments };
+        assignChanged = true;
+      }
+      nextAssignments[key] = ORCHESTRATORS_GROUP_ID;
+    }
+  }
+  if (!seenChanged && !assignChanged) return false;
+  const next = { seenOrchestrators: nextSeen };
+  if (assignChanged) {
+    next.customGroups = { ...state.customGroups, assignments: nextAssignments };
+  }
+  update(next, { userAction: false });
+  return true;
 }
 
 // Custom named groups CRUD and thread assignment overrides.
@@ -1822,7 +1807,6 @@ export function getQualifyingSidebarSections({
   if (typeof customGroupId === "string" && customGroupId) {
     sections.add(customSectionId(customGroupId));
   }
-  if (isOrchestrator) sections.add("orchestrators");
   if (isWorking) sections.add("working");
   if (isActive) sections.add("everything");
   return sections;
@@ -2591,6 +2575,9 @@ export function partitionSidebarThreads({
   }
   for (const entry of placedWorkingList) {
     registerOrchestrator({ ...entry, section: "working" }, false);
+  }
+  for (const entry of placedActivePool) {
+    registerOrchestrator({ ...entry, section: "everything" }, false);
   }
   // Pending orchestrators (only those actually placed in the Pending section).
   if (placedPendingKeys.size > 0) {
@@ -3912,28 +3899,99 @@ export function sectionMenuPopoverStyle(rect, viewport = null, kind = "options")
   return { top: `${Math.round(top)}px`, left: `${Math.round(left)}px` };
 }
 
-function renderIconPickerGrid(jsx, selectedIcon, onSelect) {
+function renderIconPickerGrid(jsx, selectedIcon, onSelect, {
+  query = "",
+  onQueryChange = null,
+  category = "popular",
+  onCategoryChange = null,
+  limit = 96,
+  onShowMore = null,
+} = {}) {
+  const results = searchGroupIcons(query, category, limit + 1);
+  const hasMore = results.length > limit;
+  const visibleIcons = hasMore ? results.slice(0, limit) : results;
+  const trimmedQuery = typeof query === "string" ? query.trim() : "";
+
   return jsx("div", {
-    className: "t3-icon-picker-grid",
-    role: "radiogroup",
-    "aria-label": "Group icon",
-    children: CUSTOM_GROUP_ICONS.map((item) => {
-      const selected = selectedIcon === item.id;
-      return jsx("button", {
-        type: "button",
-        className: selected ? "t3-icon-picker-btn t3-icon-picker-btn-selected" : "t3-icon-picker-btn",
-        "data-t3-icon-option": item.id,
-        "aria-pressed": selected,
-        "aria-label": item.label,
-        title: item.label,
-        onClick: (event) => {
-          event?.stopPropagation?.();
-          onSelect(item.id);
-        },
-        children: renderLineArtIcon(jsx, item.id, { size: 15, className: "t3-icon-picker-svg" }),
-      }, item.id);
-    }),
-  }, "icon-picker-grid");
+    className: "t3-icon-picker-wrap",
+    children: [
+      typeof onQueryChange === "function"
+        ? jsx("input", {
+            type: "search",
+            className: "t3-icon-picker-search",
+            "data-t3-icon-search": "true",
+            placeholder: `Search ${CUSTOM_GROUP_ICONS.length.toLocaleString()} icons (minecraft, game, server, video…)`,
+            value: query,
+            onChange: (event) => onQueryChange(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === "Enter") event.preventDefault();
+            },
+          }, "search")
+        : null,
+      typeof onCategoryChange === "function" && !trimmedQuery
+        ? jsx("div", {
+            className: "t3-icon-picker-categories",
+            role: "tablist",
+            "aria-label": "Icon categories",
+            children: GROUP_ICON_CATEGORIES.map((cat) => {
+              const active = category === cat.id;
+              return jsx("button", {
+                type: "button",
+                role: "tab",
+                "aria-selected": active,
+                "data-t3-icon-category": cat.id,
+                className: active
+                  ? "t3-icon-picker-cat-btn t3-icon-picker-cat-btn-active"
+                  : "t3-icon-picker-cat-btn",
+                onClick: (event) => {
+                  event?.stopPropagation?.();
+                  onCategoryChange(cat.id);
+                },
+                children: cat.label,
+              }, cat.id);
+            }),
+          }, "categories")
+        : null,
+      visibleIcons.length > 0
+        ? jsx("div", {
+            className: "t3-icon-picker-grid",
+            role: "radiogroup",
+            "aria-label": "Group icon",
+            children: visibleIcons.map((item) => {
+              const selected = selectedIcon === item.id;
+              return jsx("button", {
+                type: "button",
+                className: selected ? "t3-icon-picker-btn t3-icon-picker-btn-selected" : "t3-icon-picker-btn",
+                "data-t3-icon-option": item.id,
+                "aria-pressed": selected,
+                "aria-label": item.label,
+                title: item.label,
+                onClick: (event) => {
+                  event?.stopPropagation?.();
+                  onSelect(item.id);
+                },
+                children: renderLineArtIcon(jsx, item.id, { size: 15, className: "t3-icon-picker-svg" }),
+              }, item.id);
+            }),
+          }, "icon-picker-grid")
+        : jsx("div", {
+            className: "t3-icon-picker-empty",
+            children: `No icons match "${trimmedQuery}"`,
+          }, "empty"),
+      hasMore && typeof onShowMore === "function"
+        ? jsx("button", {
+            type: "button",
+            className: "t3-icon-picker-more",
+            "data-t3-icon-more": "true",
+            onClick: (event) => {
+              event?.stopPropagation?.();
+              onShowMore();
+            },
+            children: "Show more icons…",
+          }, "show-more")
+        : null,
+    ],
+  }, "icon-picker-wrap");
 }
 
 export function CustomGroupCreator({ React, jsx, createPortal = null }) {
@@ -3944,6 +4002,9 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
   const [draft, setDraft] = React.useState("");
   const [compact, setCompact] = React.useState(false);
   const [selectedIcon, setSelectedIcon] = React.useState(DEFAULT_CUSTOM_GROUP_ICON);
+  const [iconQuery, setIconQuery] = React.useState("");
+  const [iconCategory, setIconCategory] = React.useState("popular");
+  const [iconLimit, setIconLimit] = React.useState(96);
   const [renameDraft, setRenameDraft] = React.useState("");
   const anchorRef = React.useRef(null);
   const renameInputRef = React.useRef(null);
@@ -4076,7 +4137,32 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
     setDraft("");
     setCompact(false);
     setSelectedIcon(DEFAULT_CUSTOM_GROUP_ICON);
+    setIconQuery("");
+    setIconCategory("popular");
+    setIconLimit(96);
     setCreating(false);
+  };
+
+  const closeIconPicker = () => {
+    setIconQuery("");
+    setIconCategory("popular");
+    setIconLimit(96);
+    closeIconPickerForCustomGroup();
+  };
+
+  const iconPickerProps = {
+    query: iconQuery,
+    onQueryChange: (value) => {
+      setIconQuery(value);
+      setIconLimit(96);
+    },
+    category: iconCategory,
+    onCategoryChange: (cat) => {
+      setIconCategory(cat);
+      setIconLimit(96);
+    },
+    limit: iconLimit,
+    onShowMore: () => setIconLimit((prev) => prev + 120),
   };
 
   const submit = () => {
@@ -4134,7 +4220,7 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
                 className: "t3-icon-picker-section",
                 children: [
                   jsx("div", { className: "t3-icon-picker-label", children: "Icon" }, "label"),
-                  renderIconPickerGrid(jsx, selectedIcon, setSelectedIcon),
+                  renderIconPickerGrid(jsx, selectedIcon, setSelectedIcon, iconPickerProps),
                 ],
               }, "icon-picker"),
               jsx("label", {
@@ -4250,10 +4336,10 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
         "data-t3-icon-group-modal": "true",
         onClick: (event) => {
           event.stopPropagation?.();
-          if (event.target === event.currentTarget) closeIconPickerForCustomGroup();
+          if (event.target === event.currentTarget) closeIconPicker();
         },
         children: jsx("div", {
-          className: "t3-custom-group-modal",
+          className: "t3-custom-group-modal t3-custom-group-modal-wide",
           role: "dialog",
           "aria-modal": true,
           "aria-label": `Change icon for ${iconPickerGroup.name}`,
@@ -4267,8 +4353,9 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
                 getGroupIconId(customSectionId(iconPickerGroup.id), sidebarState.customGroups.groups, sidebarState.customGroupIcons),
                 (iconId) => {
                   setCustomGroupIcon(iconPickerGroup.id, iconId);
-                  closeIconPickerForCustomGroup();
+                  closeIconPicker();
                 },
+                iconPickerProps,
               ),
               jsx("div", {
                 className: "t3-custom-group-modal-actions",
@@ -4276,7 +4363,7 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
                   jsx("button", {
                     type: "button",
                     className: "t3-custom-group-modal-btn",
-                    onClick: closeIconPickerForCustomGroup,
+                    onClick: closeIconPicker,
                     children: "Close",
                   }, "close"),
                 ],

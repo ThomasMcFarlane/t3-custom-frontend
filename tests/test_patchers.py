@@ -63,6 +63,7 @@ class PatcherTests(unittest.TestCase):
             modules,
             [
                 ("pending-requests.js", "trial-pending-requests.js"),
+                ("group-icons.mjs", "group-icons.mjs"),
                 ("sidebar-sections.js", "trial-sidebar-sections.js"),
             ],
         )
