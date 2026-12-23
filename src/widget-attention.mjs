@@ -142,6 +142,7 @@ function resolveTarget(rawTarget, { defaultChatKey = null, resolveThreadId = nul
               chatKey: `${parsedResolved.environmentId}:${parsedResolved.threadId}`,
               environmentId: parsedResolved.environmentId,
               threadId: parsedResolved.threadId,
+              rawThreadId: parsedResolved.threadId !== parsed.threadId ? parsed.threadId : null,
             };
           }
         } else if (
@@ -155,6 +156,7 @@ function resolveTarget(rawTarget, { defaultChatKey = null, resolveThreadId = nul
               chatKey: `${parsedResolved.environmentId}:${parsedResolved.threadId}`,
               environmentId: parsedResolved.environmentId,
               threadId: parsedResolved.threadId,
+              rawThreadId: parsedResolved.threadId !== parsed.threadId ? parsed.threadId : null,
             };
           }
         }
@@ -164,6 +166,7 @@ function resolveTarget(rawTarget, { defaultChatKey = null, resolveThreadId = nul
       chatKey: null,
       environmentId: null,
       threadId: parsed.threadId,
+      rawThreadId: null,
     };
   }
 
@@ -366,6 +369,10 @@ export function createWidgetAttentionStore({
         }
       }
     }
+    if (target.rawThreadId) {
+      const rawBareKey = `thread:${target.rawThreadId}`;
+      if (rawBareKey !== tKey && sourceMap.delete(rawBareKey)) removed = true;
+    }
     return removed;
   }
 
@@ -387,9 +394,12 @@ export function createWidgetAttentionStore({
       entriesBySource.set(sourceId, sourceMap);
     }
 
-    // If we previously stored an unresolved bare threadId and now have a full chatKey, migrate it.
+    // If we previously stored an unresolved bare threadId (or alias slug) and now have a full chatKey, migrate it.
     if (item.chatKey && item.threadId) {
       sourceMap.delete(`thread:${item.threadId}`);
+    }
+    if (item.chatKey && item.rawThreadId) {
+      sourceMap.delete(`thread:${item.rawThreadId}`);
     }
 
     const prev = sourceMap.get(tKey);
@@ -769,6 +779,23 @@ export function createAttentionFeedRegistry({
   };
 }
 
+export function buildAttentionFeedIframeUrl(
+  rawUrl,
+  { origin = globalThis.window?.location?.origin ?? null } = {},
+) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return rawUrl;
+  if (typeof origin !== "string" || !origin.trim() || origin === "null") return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has("parentOrigin")) {
+      parsed.searchParams.set("parentOrigin", origin);
+    }
+    return parsed.href;
+  } catch {
+    return rawUrl;
+  }
+}
+
 export function buildAttentionFeedContextMessage({
   feedId,
   origin = globalThis.window?.location?.origin ?? null,
@@ -882,7 +909,7 @@ function AttentionFeedFrame({
 
   return jsx("iframe", {
     ref: iframeRef,
-    src: feed.url,
+    src: buildAttentionFeedIframeUrl(feed.url),
     title: `Background attention feed: ${feed.id}`,
     "aria-hidden": "true",
     tabIndex: -1,
