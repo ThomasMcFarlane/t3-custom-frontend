@@ -5,7 +5,7 @@ import { extname, join } from "node:path";
 import { pipeline } from "node:stream";
 import {
   challengeHeader, heartbeatMs, isBackendPath, keyHeader, keyType, maxAssetBytes,
-  proof, proofHeader, watchPath,
+  parseFrontendHosts, proof, proofHeader, watchPath,
 } from "./protocol.mjs";
 import {
   RUNTIME_CONFIG_PATH,
@@ -20,6 +20,7 @@ const {
   T3_INFINITY_CONFIG_FILE, T3_INFINITY_DEFAULT_WIDGETS, T3_INFINITY_RIGHT_PANELS,
 } = process.env;
 const configFilePath = T3_INFINITY_CONFIG_FILE || "/etc/t3-infinity/config.json";
+const allowedHosts = new Set(parseFrontendHosts(FRONTEND_HOST));
 const assetDir = ASSET_DIR ?? "/assets";
 const manifest = readFileSync(join(assetDir, "assets.json"));
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
@@ -171,7 +172,8 @@ function sendAsset(request, response, challenge, target, path) {
 const frontend = createServer({ headersTimeout: 5_000, requestTimeout: 10_000 }, (request, response) => {
   const challenge = request.headers[challengeHeader];
   const target = request.url;
-  if (draining || request.method !== "GET" || request.headers.host !== FRONTEND_HOST ||
+  const host = typeof request.headers.host === "string" ? request.headers.host.trim().toLowerCase() : "";
+  if (draining || request.method !== "GET" || !allowedHosts.has(host) ||
       typeof challenge !== "string" || !/^[a-f0-9]{32}$/.test(challenge) ||
       !target?.startsWith("/") || target.startsWith("//")) {
     count(404);

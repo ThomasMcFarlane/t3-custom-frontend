@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, verify } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -11,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import {
   challengeHeader,
   keyType,
+  parseFrontendHosts,
   proof,
   proofHeader,
 } from "../src/protocol.mjs";
@@ -98,6 +100,7 @@ async function withServer(extraEnv, run) {
 
     await run({
       baseUrl: `http://127.0.0.1:${frontendPort}`,
+      frontendPort,
       publicKey,
       workDir,
       getStderr: () => stderr,
@@ -264,6 +267,95 @@ test("GET /t3-infinity-config.json falls back safely and logs warning on malform
       assert.equal(payload.defaultWidgets.length, 1);
       assert.equal(payload.defaultWidgets[0].widgetId, "fallback");
       assert.match(getStderr(), /failed to load config file/i);
+    },
+  );
+});
+
+function httpGetWithHost(port, path, host, challenge) {
+  return new Promise((resolveReq, rejectReq) => {
+    const req = httpRequest(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path,
+        method: "GET",
+        headers: {
+          Host: host,
+          [challengeHeader]: challenge,
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          resolveReq({
+            status: res.statusCode,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    req.once("error", rejectReq);
+    req.end();
+  });
+}
+
+test("parseFrontendHosts trims, lowercases, deduplicates, and ignores empty entries", () => {
+  assert.deepEqual(parseFrontendHosts(undefined), []);
+  assert.deepEqual(parseFrontendHosts("  ,  "), []);
+  assert.deepEqual(
+    parseFrontendHosts("100.69.199.83:5173, T3-Infinity.Dynacom.Dev , 100.69.199.83:5173, "),
+    ["100.69.199.83:5173", "t3-infinity.dynacom.dev"],
+  );
+});
+
+test("FRONTEND_HOST supports comma-separated hosts and health.mjs succeeds against multi-host server", async () => {
+  const multiHost = "100.69.199.83:5173, t3-infinity.dynacom.dev";
+  await withServer(
+    () => ({ FRONTEND_HOST: multiHost }),
+    async ({ frontendPort, publicKey }) => {
+      for (const host of ["100.69.199.83:5173", "t3-infinity.dynacom.dev", "T3-Infinity.Dynacom.Dev"]) {
+        const challenge = "11223344556677889900aabbccddeeff";
+        const docRes = await httpGetWithHost(frontendPort, "/", host, challenge);
+        assert.equal(docRes.status, 200, `Expected 200 for / with Host: ${host}`);
+
+        const cfgRes = await httpGetWithHost(frontendPort, "/t3-infinity-config.json", host, challenge);
+        assert.equal(cfgRes.status, 200, `Expected 200 for /t3-infinity-config.json with Host: ${host}`);
+        const instance = cfgRes.headers[challengeHeader];
+        const sig = Buffer.from(cfgRes.headers[proofHeader], "base64url");
+        const digest = createHash("sha256").update(cfgRes.body, "utf8").digest("hex");
+        assert.equal(
+          verify(null, proof(challenge, instance, "/t3-infinity-config.json", 200, "application/json; charset=utf-8", digest), publicKey, sig),
+          true,
+        );
+      }
+
+      const rejected = await httpGetWithHost(
+        frontendPort,
+        "/",
+        "unlisted.example.com",
+        "11223344556677889900aabbccddeeff",
+      );
+      assert.equal(rejected.status, 404);
+
+      await new Promise((resolveHealth, rejectHealth) => {
+        const healthProc = spawn(process.execPath, [join(rootDir, "src/health.mjs")], {
+          env: {
+            ...process.env,
+            POD_IP: "127.0.0.1",
+            FRONTEND_PORT: String(frontendPort),
+            FRONTEND_HOST: multiHost,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let healthErr = "";
+        healthProc.stderr.on("data", (c) => { healthErr += c.toString(); });
+        healthProc.once("exit", (code) => {
+          if (code === 0) resolveHealth();
+          else rejectHealth(new Error(`health.mjs failed (${code}): ${healthErr}`));
+        });
+      });
     },
   );
 });
