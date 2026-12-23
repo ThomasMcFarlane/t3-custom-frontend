@@ -189,21 +189,108 @@ test("handleRightPanelMessage verifies origin/source and handles ready, state, o
   assert.equal(stateOk, true);
   assert.equal(seenState.title, "Tasks (3)");
 
-  // Composer submit delegates to composerDeliver
+  // Composer submit delegates to deliverComposerMessage signature and posts t3:composer_result ack
   const submitted = [];
   const submitOk = await handleRightPanelMessage(
     {
       origin: "https://widgets.example.com",
       source: iframe.contentWindow,
-      data: { protocol: WIDGET_PROTOCOL, type: "t3:composer_submit", text: "Hello", mode: "append" },
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:composer_submit",
+        requestId: "answer-moq-1",
+        text: "Hello",
+        mode: "append",
+        threadId: "thr-target",
+      },
     },
     {
       iframe,
       expectedOrigin: "https://widgets.example.com",
       widgetId: "tasks",
-      composerDeliver: async (payload) => submitted.push(payload),
+      chatKey: "hq0:thr-1",
+      composerDeliver: async (payload) => {
+        submitted.push(payload);
+        return { ok: true, action: payload.action };
+      },
     },
   );
   assert.equal(submitOk, true);
-  assert.deepEqual(submitted, [{ text: "Hello", mode: "append", submit: true, widgetId: "tasks" }]);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].action, "send");
+  assert.equal(submitted[0].owningChatKey, "hq0:thr-1");
+  assert.equal(submitted[0].data.text, "Hello");
+  assert.equal(submitted[0].data.threadId, "thr-target");
+  assert.deepEqual(posted.at(-1), {
+    origin: "https://widgets.example.com",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:composer_result",
+      requestId: "answer-moq-1",
+      ok: true,
+      action: "send",
+    },
+  });
+
+  // t3:send_message and t3:draft_message also route and ack with protocol: t3.widget.v1
+  const draftOk = await handleRightPanelMessage(
+    {
+      origin: "https://widgets.example.com",
+      source: iframe.contentWindow,
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:draft_message",
+        requestId: "draft-1",
+        text: "Draft reply",
+      },
+    },
+    {
+      iframe,
+      expectedOrigin: "https://widgets.example.com",
+      widgetId: "tasks",
+      chatKey: "hq0:thr-1",
+      composerDeliver: async (payload) => ({ ok: true, action: payload.action }),
+    },
+  );
+  assert.equal(draftOk, true);
+  assert.deepEqual(posted.at(-1).data, {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:composer_result",
+    requestId: "draft-1",
+    ok: true,
+    action: "draft",
+  });
+
+  // t3:open_thread invokes handler with exact target and posts t3:open_thread_result
+  const opened = [];
+  const openOk = await handleRightPanelMessage(
+    {
+      origin: "https://widgets.example.com",
+      source: iframe.contentWindow,
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:open_thread",
+        requestId: "open-1",
+        environmentId: "hq0",
+        threadId: "thr-target",
+      },
+    },
+    {
+      iframe,
+      expectedOrigin: "https://widgets.example.com",
+      widgetId: "tasks",
+      openThreadHandler: (target) => {
+        opened.push(target);
+        return { ok: true };
+      },
+    },
+  );
+  assert.equal(openOk, true);
+  assert.deepEqual(opened, [{ environmentId: "hq0", threadId: "thr-target" }]);
+  assert.deepEqual(posted.at(-1).data, {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:open_thread_result",
+    requestId: "open-1",
+    ok: true,
+  });
 });

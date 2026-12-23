@@ -553,6 +553,13 @@ const SUBMIT_BUTTON_SELECTORS = Object.freeze([
   'button[title*="send" i]:not([disabled])',
 ]);
 
+const DISABLED_SUBMIT_BUTTON_SELECTORS = Object.freeze([
+  'button[type="submit"][disabled]',
+  'button[data-testid*="send" i][disabled]',
+  'button[aria-label*="send" i][disabled]',
+  'button[title*="send" i][disabled]',
+]);
+
 const MAX_REMEMBERED_SEND_IDS = 200;
 
 export function validateComposerPayload(payload) {
@@ -744,6 +751,38 @@ export function applyComposerText(composer, text, mode = "replace", windowImpl =
       ? composer.innerText
       : "";
   const nextValue = combineText(existing, text, mode);
+
+  // Lexical and other contenteditable editors reconcile DOM mutations against
+  // their own EditorState and ignore raw textContent assignments. Use native
+  // execCommand("insertText") when available so beforeinput/input listeners
+  // update EditorState and React prompt state cleanly.
+  const doc = composer.ownerDocument ?? windowImpl?.document ?? globalThis.document ?? null;
+  if (doc && typeof doc.execCommand === "function") {
+    try {
+      const sel = windowImpl?.getSelection?.() ?? doc.getSelection?.() ?? null;
+      if (sel && typeof doc.createRange === "function") {
+        const range = doc.createRange();
+        range.selectNodeContents(composer);
+        if (mode === "append") {
+          range.collapse(false);
+        }
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      const payload =
+        mode === "append" && existing
+          ? /\s$/.test(existing)
+            ? text
+            : `\n${text}`
+          : text;
+      if (doc.execCommand("insertText", false, payload)) {
+        return nextValue;
+      }
+    } catch {
+      // Fall through to direct textContent + InputEvent fallback.
+    }
+  }
+
   composer.textContent = nextValue;
   composer.dispatchEvent?.(makeEvent(InputEventCtor, EventCtor, "input", {
     bubbles: true,
@@ -754,7 +793,7 @@ export function applyComposerText(composer, text, mode = "replace", windowImpl =
   return nextValue;
 }
 
-function findSubmitButton(composer, pane) {
+function collectSubmitScopes(composer, pane) {
   const scopes = [];
   const form = composer?.closest?.("form") ?? null;
   if (form) scopes.push(form);
@@ -762,8 +801,11 @@ function findSubmitButton(composer, pane) {
   if (composer?.parentElement && !scopes.includes(composer.parentElement)) {
     scopes.push(composer.parentElement);
   }
+  return scopes;
+}
 
-  for (const scope of scopes) {
+function findSubmitButton(composer, pane) {
+  for (const scope of collectSubmitScopes(composer, pane)) {
     for (const selector of SUBMIT_BUTTON_SELECTORS) {
       if (typeof scope.querySelectorAll === "function") {
         const matches = scope.querySelectorAll(selector);
@@ -779,13 +821,24 @@ function findSubmitButton(composer, pane) {
   return null;
 }
 
-export function triggerComposerSubmit(composer, pane, windowImpl = globalThis.window ?? null) {
-  const button = findSubmitButton(composer, pane);
-  if (button && typeof button.click === "function") {
-    button.click();
-    return "button";
+function findDisabledSubmitButton(composer, pane) {
+  for (const scope of collectSubmitScopes(composer, pane)) {
+    for (const selector of DISABLED_SUBMIT_BUTTON_SELECTORS) {
+      if (typeof scope.querySelectorAll === "function") {
+        const matches = scope.querySelectorAll(selector);
+        for (const button of matches) {
+          if (!isHiddenOrInert(button) && button.disabled) return button;
+        }
+      } else if (typeof scope.querySelector === "function") {
+        const button = scope.querySelector(selector);
+        if (button && !isHiddenOrInert(button) && button.disabled) return button;
+      }
+    }
   }
+  return null;
+}
 
+function dispatchEnterSubmit(composer, windowImpl = globalThis.window ?? null) {
   const EventCtor = windowImpl?.Event ?? globalThis.Event;
   const KeyboardEventCtor = windowImpl?.KeyboardEvent ?? globalThis.KeyboardEvent;
   composer.dispatchEvent?.(makeEvent(KeyboardEventCtor, EventCtor, "keydown", {
@@ -801,6 +854,37 @@ export function triggerComposerSubmit(composer, pane, windowImpl = globalThis.wi
     cancelable: true,
   }));
   return "enter";
+}
+
+export function triggerComposerSubmit(composer, pane, windowImpl = globalThis.window ?? null) {
+  const button = findSubmitButton(composer, pane);
+  if (button && typeof button.click === "function") {
+    button.click();
+    return "button";
+  }
+
+  return dispatchEnterSubmit(composer, windowImpl);
+}
+
+function waitForEnabledSubmitAndClick(composer, pane, windowImpl, timeoutMs = 300) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const tick = () => {
+      const enabled = findSubmitButton(composer, pane);
+      if (enabled && typeof enabled.click === "function") {
+        enabled.click();
+        resolve({ ok: true, action: "send" });
+        return;
+      }
+      if (Date.now() - start >= timeoutMs) {
+        dispatchEnterSubmit(composer, windowImpl);
+        resolve({ ok: true, action: "send" });
+        return;
+      }
+      setTimeout(tick, 16);
+    };
+    setTimeout(tick, 16);
+  });
 }
 
 export function createComposerBridge({
@@ -852,7 +936,15 @@ export function createComposerBridge({
     }
 
     applyComposerText(located.composer, valid.value.text, valid.value.mode, windowImpl);
-    triggerComposerSubmit(located.composer, located.pane, windowImpl);
+    const immediateButton = findSubmitButton(located.composer, located.pane);
+    if (immediateButton && typeof immediateButton.click === "function") {
+      immediateButton.click();
+      return { ok: true, action: "send" };
+    }
+    if (findDisabledSubmitButton(located.composer, located.pane)) {
+      return waitForEnabledSubmitAndClick(located.composer, located.pane, windowImpl);
+    }
+    dispatchEnterSubmit(located.composer, windowImpl);
     return { ok: true, action: "send" };
   }
 
@@ -956,7 +1048,10 @@ export function deliverComposerMessage({
   pollIntervalMs = 50,
 } = {}) {
   const bridge = composerBridge ?? createComposerBridge({ documentImpl, windowImpl });
-  const isSend = action === "send" || data?.type === "t3:send_message";
+  const isSend =
+    action === "send" ||
+    data?.type === "t3:send_message" ||
+    data?.type === "t3:composer_submit";
   const requestId = normaliseRequestId(data?.requestId);
   const valid = validateComposerPayload({ text: data?.text, mode: data?.mode, requestId });
   if (!valid.ok) {
@@ -1141,13 +1236,13 @@ export function createComposerMessageListener({
   const bridge = composerBridge ?? createComposerBridge({ documentImpl, windowImpl });
   let started = false;
 
-  function replyResult(source, origin, requestId, outcome) {
+  function replyResult(source, origin, requestId, outcome, protocol = null) {
     if (typeof source.postMessage === "function" && !source.closed) {
       try {
-        source.postMessage(
-          { type: "t3:composer_result", requestId, ...outcome },
-          composerTargetOriginFor(origin),
-        );
+        const payload = protocol
+          ? { protocol, type: "t3:composer_result", requestId, ...outcome }
+          : { type: "t3:composer_result", requestId, ...outcome };
+        source.postMessage(payload, composerTargetOriginFor(origin));
       } catch {
         // Ignore postMessage failures when the frame has detached.
       }
@@ -1170,18 +1265,23 @@ export function createComposerMessageListener({
       return;
     }
 
-    if (data.type !== "t3:draft_message" && data.type !== "t3:send_message") return;
+    if (
+      data.type !== "t3:draft_message" &&
+      data.type !== "t3:send_message" &&
+      data.type !== "t3:composer_submit"
+    ) return;
 
     const source = event.source;
     if (!source || source === windowImpl) return;
     if (!isTrustedFrame(source, event)) return;
     // Mounted t3.widget.v1 embed iframes handle protocol-tagged composer messages
-    // inside EmbedWidgetFrame to avoid double-handling.
+    // inside EmbedWidgetFrame / RightPanelHost to avoid double-handling.
     if (data.protocol === WIDGET_PROTOCOL && isEmbedWidgetFrame(source, documentImpl)) return;
 
     const requestId = normaliseRequestId(data.requestId);
+    const replyProtocol = data.protocol === WIDGET_PROTOCOL ? WIDGET_PROTOCOL : null;
     const outcome = deliverComposerMessage({
-      action: data.type === "t3:send_message" ? "send" : "draft",
+      action: data.type === "t3:draft_message" ? "draft" : "send",
       source,
       data,
       composerBridge: bridge,
@@ -1193,7 +1293,7 @@ export function createComposerMessageListener({
 
     if (outcome && typeof outcome.then === "function") {
       outcome
-        .then((resolved) => replyResult(source, event.origin, requestId, resolved))
+        .then((resolved) => replyResult(source, event.origin, requestId, resolved, replyProtocol))
         .catch((err) => {
           replyResult(source, event.origin, requestId, {
             protocol: WIDGET_PROTOCOL,
@@ -1204,7 +1304,7 @@ export function createComposerMessageListener({
       return;
     }
 
-    replyResult(source, event.origin, requestId, outcome);
+    replyResult(source, event.origin, requestId, outcome, replyProtocol);
   }
 
   function start() {

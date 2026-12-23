@@ -9,9 +9,12 @@ import {
   expandWidgetUrlTemplate,
   extractRightPanelsFromPayload,
   getHostOpenThreadHandler,
+  getSharedComposerBridge,
   mergeRightPanelLists,
+  normaliseRequestId,
   validateRightPanelEntry,
 } from "./t3-composer-bridge.mjs";
+import { getHostThreadIdResolver } from "./widget-attention.mjs";
 import {
   deriveProjectKey,
   parseAllowedWidgetUrl,
@@ -113,15 +116,29 @@ export function buildRightPanelContextMessage({
   return payload;
 }
 
+function postToPanel(targetWindow, origin, payload) {
+  if (!targetWindow || typeof targetWindow.postMessage !== "function" || !origin) return;
+  try {
+    targetWindow.postMessage(payload, origin);
+  } catch {
+    // Ignore cross-origin post errors during teardown.
+  }
+}
+
 export async function handleRightPanelMessage(event, {
   iframe = null,
   expectedOrigin = null,
   widgetId = null,
+  chatKey = null,
   getContext = null,
   onReady = null,
   onState = null,
-  openThreadHandler = null,
+  openThreadHandler = undefined,
+  resolveThreadId = null,
+  composerBridge = null,
   composerDeliver = deliverComposerMessage,
+  documentImpl = globalThis.document ?? null,
+  windowImpl = globalThis.window ?? null,
 } = {}) {
   if (!event || !event.data || typeof event.data !== "object") return false;
   if (event.data.protocol !== WIDGET_PROTOCOL) return false;
@@ -129,15 +146,13 @@ export async function handleRightPanelMessage(event, {
   if (expectedOrigin && event.origin !== expectedOrigin) return false;
 
   const { type } = event.data;
+  const sourceWindow = iframe?.contentWindow ?? event.source;
+  const targetOrigin = expectedOrigin ?? event.origin;
 
   if (type === "t3:widget_ready") {
     if (typeof onReady === "function") onReady(event.data);
-    if (iframe?.contentWindow && expectedOrigin && typeof getContext === "function") {
-      try {
-        iframe.contentWindow.postMessage(getContext(), expectedOrigin);
-      } catch {
-        // Ignore cross-origin post errors during teardown.
-      }
+    if (typeof getContext === "function") {
+      postToPanel(sourceWindow, targetOrigin, getContext());
     }
     return true;
   }
@@ -148,29 +163,45 @@ export async function handleRightPanelMessage(event, {
   }
 
   if (type === "t3:open_thread") {
-    const handler = openThreadHandler ?? getHostOpenThreadHandler();
-    await executeOpenThreadRequest(event.data, {
-      handler,
-      sourceWindow: iframe?.contentWindow ?? event.source,
-      origin: expectedOrigin ?? event.origin,
-      widgetId,
-    });
+    const response = openThreadHandler === undefined
+      ? executeOpenThreadRequest(event.data)
+      : executeOpenThreadRequest(event.data, openThreadHandler);
+    postToPanel(sourceWindow, targetOrigin, response);
     return true;
   }
 
-  if (type === "t3:composer_submit") {
-    const text = typeof event.data.text === "string" ? event.data.text : "";
-    if (!text) return true;
+  if (
+    type === "t3:composer_submit" ||
+    type === "t3:send_message" ||
+    type === "t3:draft_message"
+  ) {
+    const requestId = normaliseRequestId(event.data.requestId);
+    const action = type === "t3:draft_message" ? "draft" : "send";
+    let result;
     try {
-      await composerDeliver({
-        text,
-        mode: event.data.mode === "append" ? "append" : "replace",
-        submit: true,
-        widgetId,
+      result = await composerDeliver({
+        action,
+        source: sourceWindow,
+        data: event.data,
+        owningChatKey: chatKey,
+        composerBridge: composerBridge ?? getSharedComposerBridge(),
+        documentImpl,
+        windowImpl,
+        openThread: openThreadHandler === undefined ? getHostOpenThreadHandler() : openThreadHandler,
+        resolveThreadId: resolveThreadId ?? getHostThreadIdResolver(),
       });
-    } catch {
-      // Delivery errors are logged by the host bridge.
+    } catch (err) {
+      result = { ok: false, error: err?.message || "Delivery failed" };
     }
+    if (!result || typeof result !== "object") {
+      result = { ok: false, error: "Delivery failed" };
+    }
+    postToPanel(sourceWindow, targetOrigin, {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:composer_result",
+      requestId,
+      ...result,
+    });
     return true;
   }
 
@@ -306,18 +337,20 @@ export function RightPanelHost({
   React.useEffect(() => {
     if (!open || !activePanel || !resolvedPanel) return;
     const onMessage = (event) => {
-      handleRightPanelMessage(event, {
+      void handleRightPanelMessage(event, {
         iframe: iframeRef.current,
         expectedOrigin: activeOriginRef.current,
         widgetId: activePanel.id,
+        chatKey,
         getContext: () => currentContext,
+        resolveThreadId: getHostThreadIdResolver(),
       });
     };
     globalThis.window?.addEventListener("message", onMessage);
     return () => {
       globalThis.window?.removeEventListener("message", onMessage);
     };
-  }, [open, activePanel?.id, resolvedPanel?.origin, currentContext]);
+  }, [open, activePanel?.id, resolvedPanel?.origin, chatKey, currentContext]);
 
   if (visiblePanels.length === 0) return null;
 
@@ -387,6 +420,7 @@ export function RightPanelHost({
             className: "t3-right-panel-frame",
             src: resolvedPanel.url,
             title: activePanel.title,
+            "data-t3-composer-embed-origin": resolvedPanel.origin,
             sandbox: "allow-scripts allow-same-origin allow-forms allow-popups",
           })
         : null,

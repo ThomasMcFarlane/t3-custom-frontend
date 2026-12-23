@@ -1423,3 +1423,154 @@ test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px
   assert.equal(afterRename.props.children[0].props.style.height, "44px");
   assert.equal(afterRename.props.children[0].props.src, initialSrc);
 });
+
+test("mo-ohew5g: handleEmbedWidgetMessage delivers t3:composer_submit and acks with t3.widget.v1 protocol", async () => {
+  const posted = [];
+  const iframeWindow = {
+    closed: false,
+    postMessage(message, targetOrigin) {
+      posted.push({ message, targetOrigin });
+    },
+  };
+  const widgetOrigin = "https://widgets.example.com";
+  const delivered = [];
+  const composerBridge = {
+    hasSeenSendId: () => false,
+    send(args) {
+      delivered.push(args);
+      return { ok: true, action: "send" };
+    },
+    draft() {
+      return { ok: true, action: "draft" };
+    },
+  };
+
+  const handled = handleEmbedWidgetMessage(
+    {
+      source: iframeWindow,
+      origin: widgetOrigin,
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:composer_submit",
+        requestId: "answer-moq-fmaftj2g",
+        text: "Answer for moq-fmaftj2g: Option A",
+        threadId: "3c0d9050-c729-42ca-909e-53dafd80dc7a",
+      },
+    },
+    {
+      iframeWindow,
+      widgetOrigin,
+      chatKey: "hq0:3c0d9050-c729-42ca-909e-53dafd80dc7a",
+      composerBridge,
+      resolveThreadId: (id) => `hq0:${id}`,
+    },
+  );
+
+  assert.equal(handled, true);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].text, "Answer for moq-fmaftj2g: Option A");
+  assert.equal(delivered[0].requestId, "answer-moq-fmaftj2g");
+  assert.deepEqual(posted.at(-1), {
+    targetOrigin: widgetOrigin,
+    message: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:composer_result",
+      requestId: "answer-moq-fmaftj2g",
+      ok: true,
+      action: "send",
+    },
+  });
+});
+
+test("mo-ohew5g: applyComposerText uses execCommand('insertText') for Lexical editors and send() waits for disabled submit button to enable", async () => {
+  const { createComposerBridge, applyComposerText } = await import("../src/t3-composer-bridge.mjs");
+
+  const execCalls = [];
+  const ranges = [];
+  const fakeSel = {
+    removeAllRanges() {},
+    addRange(r) { ranges.push(r); },
+  };
+  const submitButton = {
+    disabled: true,
+    clicked: 0,
+    click() {
+      if (!this.disabled) this.clicked += 1;
+    },
+    getAttribute() { return null; },
+    closest() { return null; },
+  };
+  const editor = {
+    tagName: "DIV",
+    textContent: "",
+    focused: false,
+    focus() { this.focused = true; },
+    getAttribute(name) {
+      if (name === "data-lexical-editor") return "true";
+      if (name === "contenteditable") return "true";
+      return null;
+    },
+    closest() { return null; },
+    dispatchEvent() {},
+  };
+  const pane = {
+    dataset: { t3SplitChat: "hq0:t-lexical" },
+    getAttribute(name) { return name === "data-t3-split-chat" ? "hq0:t-lexical" : null; },
+    closest() { return null; },
+    querySelectorAll(sel) {
+      if (sel.includes("data-lexical-editor") || sel.includes("contenteditable")) return [editor];
+      if (sel.includes("button")) return [submitButton];
+      return [];
+    },
+  };
+  const doc = {
+    createRange() {
+      return {
+        selectNodeContents() {},
+        collapse() {},
+      };
+    },
+    getSelection() { return fakeSel; },
+    execCommand(cmd, showUi, value) {
+      execCalls.push({ cmd, showUi, value });
+      if (cmd === "insertText") {
+        editor.textContent = value;
+        // Simulate React enabling the submit button on the next frame after Lexical updates state.
+        setTimeout(() => { submitButton.disabled = false; }, 20);
+        return true;
+      }
+      return false;
+    },
+    querySelectorAll(sel) {
+      if (sel === "[data-t3-split-chat]") return [pane];
+      return [];
+    },
+    querySelector() { return null; },
+  };
+  editor.ownerDocument = doc;
+
+  const win = {
+    getSelection() { return fakeSel; },
+    document: doc,
+  };
+
+  // Direct applyComposerText uses execCommand("insertText").
+  applyComposerText(editor, "Hello Lexical", "replace", win);
+  assert.equal(execCalls.length, 1);
+  assert.equal(execCalls[0].cmd, "insertText");
+  assert.equal(execCalls[0].value, "Hello Lexical");
+  assert.equal(ranges.length, 1);
+
+  // Reset and verify createComposerBridge().send waits for submitButton.disabled -> false and clicks it.
+  submitButton.disabled = true;
+  submitButton.clicked = 0;
+  const bridge = createComposerBridge({ documentImpl: doc, windowImpl: win });
+  const outcome = await bridge.send({
+    targetChatKey: "hq0:t-lexical",
+    text: "Answer for moq-vd8blipi: Option B",
+    requestId: "answer-moq-vd8blipi",
+  });
+  assert.deepEqual(outcome, { ok: true, action: "send" });
+  assert.equal(submitButton.clicked, 1);
+  assert.equal(editor.textContent, "Answer for moq-vd8blipi: Option B");
+});

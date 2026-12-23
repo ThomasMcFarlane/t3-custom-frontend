@@ -1029,10 +1029,14 @@ export function handleEmbedWidgetMessage(event, {
     return true;
   }
 
-  if (data.type === "t3:send_message" || data.type === "t3:draft_message") {
+  if (
+    data.type === "t3:send_message" ||
+    data.type === "t3:draft_message" ||
+    data.type === "t3:composer_submit"
+  ) {
     const requestId = normaliseRequestId(data.requestId);
     const outcome = deliverComposerMessage({
-      action: data.type === "t3:send_message" ? "send" : "draft",
+      action: data.type === "t3:draft_message" ? "draft" : "send",
       source: iframeWindow,
       data,
       owningChatKey: chatKey,
