@@ -24,7 +24,7 @@ const millis = date => date?.epochMilliseconds ?? Date.parse(date);
 const keyFor = ({ environmentId, threadId }) => `${environmentId}:${threadId}`;
 const sortRequests = (a, b) => b.createdAt - a.createdAt || a.key.localeCompare(b.key);
 
-const GENERIC_BRANCH_SLUGS = new Set([
+const GENERIC_SLUGS = new Set([
   "main",
   "master",
   "dev",
@@ -35,6 +35,18 @@ const GENERIC_BRANCH_SLUGS = new Set([
   "production",
   "release",
   "head",
+  "test",
+  "tests",
+  "tmp",
+  "temp",
+  "default",
+  "src",
+  "app",
+  "web",
+  "api",
+  "docs",
+  "repo",
+  "worktree",
 ]);
 const T3_SHORT_SLUG_RE = /^t3-([0-9a-f]{8,64})$/i;
 const MCP_LAUNCH_HEX_RE = /^mcp:launch:([0-9a-f]{8,})$/i;
@@ -57,12 +69,13 @@ function extractWorktreeTaskSlugs(thread, meta) {
     const idx = normalized.indexOf(marker);
     if (idx < 0) continue;
     const rest = normalized.slice(idx + marker.length).split("/").filter(Boolean);
-    // Standard layout: /.worktrees/<org>/<task>/<repo> -> rest[1] is <task>
-    // Flat layout:     /.worktrees/<task>/<repo>       -> rest[0] is <task>
-    if (rest.length >= 3 && rest[0] !== ".base" && rest[1] !== ".base") {
-      slugs.add(rest[1].toLowerCase());
-    } else if (rest.length === 2 && rest[0] !== ".base") {
-      slugs.add(rest[0].toLowerCase());
+    // Strict standard layout only: /.worktrees/<org>/<task>/<repo> (exactly 3 segments).
+    // Rejects 2-segment org-only paths and arbitrary nested subdir paths.
+    if (rest.length === 3 && rest[0] !== ".base" && rest[1] !== ".base") {
+      const candidate = rest[1].toLowerCase();
+      if (!GENERIC_SLUGS.has(candidate)) {
+        slugs.add(candidate);
+      }
     }
   }
   const branches = [
@@ -75,13 +88,13 @@ function extractWorktreeTaskSlugs(thread, meta) {
     if (typeof rawBranch !== "string" || !rawBranch.trim()) continue;
     const trimmed = rawBranch.trim();
     const lowerFull = trimmed.toLowerCase();
-    if (!GENERIC_BRANCH_SLUGS.has(lowerFull)) {
+    if (!GENERIC_SLUGS.has(lowerFull)) {
       slugs.add(lowerFull);
     }
     const lastSlash = trimmed.lastIndexOf("/");
     if (lastSlash >= 0 && lastSlash < trimmed.length - 1) {
       const tail = trimmed.slice(lastSlash + 1).trim().toLowerCase();
-      if (tail && !GENERIC_BRANCH_SLUGS.has(tail)) {
+      if (tail && !GENERIC_SLUGS.has(tail)) {
         slugs.add(tail);
       }
     }
@@ -281,7 +294,7 @@ export function createTrialPendingAtom(
   let nonArchivedLaunchShells = [];
   const worktreeSlugMatches = new Map();
 
-  const resolveShellKey = (threadId) => {
+  const resolveShellKey = (threadId, { allowWorktreeSlugs = false } = {}) => {
     if (typeof threadId !== "string" || !threadId.trim()) return null;
     const trimmed = threadId.trim();
     const direct = latestShellKeyByThreadId.get(trimmed);
@@ -311,14 +324,18 @@ export function createTrialPendingAtom(
       }
       if (matchCount === 1 && matchedKey) return matchedKey;
     }
-    const slugKeys = worktreeSlugMatches.get(trimmed.toLowerCase());
-    if (slugKeys && slugKeys.size === 1) {
-      return slugKeys.values().next().value;
+    if (allowWorktreeSlugs) {
+      const slugKeys = worktreeSlugMatches.get(trimmed.toLowerCase());
+      if (slugKeys && slugKeys.size === 1) {
+        return slugKeys.values().next().value;
+      }
     }
     return null;
   };
 
-  setHostThreadIdResolver(resolveShellKey);
+  // Host resolver (used by composer send/draft and open_thread) only accepts exact,
+  // percent-decoded, and unique t3-<hex> IDs—never guessed worktree/branch slugs.
+  setHostThreadIdResolver((threadId) => resolveShellKey(threadId, { allowWorktreeSlugs: false }));
   publishOpenCards = (token, cards) => {
     if (cards) openCards.set(token, cards);
     else openCards.delete(token);
@@ -429,7 +446,7 @@ export function createTrialPendingAtom(
           ref = candidateRef;
         }
       } else if (entry.threadId) {
-        const resolvedKey = resolveShellKey(entry.threadId);
+        const resolvedKey = resolveShellKey(entry.threadId, { allowWorktreeSlugs: true });
         if (resolvedKey) {
           const sep = resolvedKey.indexOf(":");
           if (sep > 0 && sep < resolvedKey.length - 1) {

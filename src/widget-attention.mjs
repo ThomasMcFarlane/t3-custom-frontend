@@ -278,6 +278,7 @@ export function createWidgetAttentionStore({
           chatKey: entry.chatKey,
           environmentId: entry.environmentId,
           threadId: entry.threadId,
+          ...(entry.rawThreadId ? { rawThreadId: entry.rawThreadId } : {}),
           state: entry.state,
           count: entry.count,
           label: entry.label,
@@ -321,11 +322,15 @@ export function createWidgetAttentionStore({
       const updatedAt = Number.isFinite(Number(item.updatedAt)) && Number(item.updatedAt) > 0
         ? Math.round(Number(item.updatedAt))
         : now();
+      const persistedAlias = typeof item.rawThreadId === "string" && item.rawThreadId.trim()
+        ? item.rawThreadId.trim()
+        : null;
       const entry = Object.freeze({
         sourceId,
         chatKey: target.chatKey,
         environmentId: target.environmentId,
         threadId: target.threadId,
+        rawThreadId: target.rawThreadId ?? persistedAlias ?? null,
         state: "needs_input",
         count: normaliseAttentionCount(item.count, "needs_input"),
         label: normaliseAttentionLabel(item.label),
@@ -347,6 +352,7 @@ export function createWidgetAttentionStore({
       && a.chatKey === b.chatKey
       && a.environmentId === b.environmentId
       && a.threadId === b.threadId
+      && (a.rawThreadId ?? null) === (b.rawThreadId ?? null)
       && a.state === b.state
       && a.count === b.count
       && a.label === b.label;
@@ -356,22 +362,23 @@ export function createWidgetAttentionStore({
     let removed = false;
     const tKey = entryTargetKey(target);
     if (tKey && sourceMap.delete(tKey)) removed = true;
-    // Also clear any previously unresolved bare-threadId entry or resolved chatKey entry for the same threadId.
-    if (target.threadId) {
-      const bareKey = `thread:${target.threadId}`;
+    const aliasIds = new Set();
+    if (target.threadId) aliasIds.add(target.threadId);
+    if (target.rawThreadId) aliasIds.add(target.rawThreadId);
+    // Also clear any previously unresolved bare-threadId entry, alias entry, or resolved chatKey entry matching this target.
+    for (const id of aliasIds) {
+      const bareKey = `thread:${id}`;
       if (bareKey !== tKey && sourceMap.delete(bareKey)) removed = true;
-      if (!target.chatKey) {
-        for (const [k, existing] of sourceMap.entries()) {
-          if (existing.threadId === target.threadId) {
-            sourceMap.delete(k);
-            removed = true;
-          }
-        }
-      }
     }
-    if (target.rawThreadId) {
-      const rawBareKey = `thread:${target.rawThreadId}`;
-      if (rawBareKey !== tKey && sourceMap.delete(rawBareKey)) removed = true;
+    for (const [k, existing] of sourceMap.entries()) {
+      if (
+        (target.chatKey && existing.chatKey === target.chatKey) ||
+        (existing.rawThreadId && aliasIds.has(existing.rawThreadId)) ||
+        (!target.chatKey && target.threadId && existing.threadId === target.threadId)
+      ) {
+        sourceMap.delete(k);
+        removed = true;
+      }
     }
     return removed;
   }
@@ -403,15 +410,17 @@ export function createWidgetAttentionStore({
     }
 
     const prev = sourceMap.get(tKey);
+    const rawThreadId = item.rawThreadId ?? prev?.rawThreadId ?? null;
     const next = Object.freeze({
       sourceId,
       chatKey: item.chatKey,
       environmentId: item.environmentId,
       threadId: item.threadId,
+      rawThreadId,
       state: "needs_input",
       count: item.count,
       label: item.label,
-      updatedAt: prev && entriesEqual(prev, { ...item, sourceId }) ? prev.updatedAt : now(),
+      updatedAt: prev && entriesEqual(prev, { ...item, rawThreadId, sourceId }) ? prev.updatedAt : now(),
     });
 
     if (prev && entriesEqual(prev, next)) return false;
@@ -444,15 +453,17 @@ export function createWidgetAttentionStore({
         const tKey = entryTargetKey(item);
         if (!tKey) continue;
         const prev = prevMap.get(tKey);
+        const rawThreadId = item.rawThreadId ?? prev?.rawThreadId ?? null;
         const candidate = Object.freeze({
           sourceId,
           chatKey: item.chatKey,
           environmentId: item.environmentId,
           threadId: item.threadId,
+          rawThreadId,
           state: "needs_input",
           count: item.count,
           label: item.label,
-          updatedAt: prev && entriesEqual(prev, { ...item, sourceId }) ? prev.updatedAt : now(),
+          updatedAt: prev && entriesEqual(prev, { ...item, rawThreadId, sourceId }) ? prev.updatedAt : now(),
         });
         nextMap.set(tKey, candidate);
       }
