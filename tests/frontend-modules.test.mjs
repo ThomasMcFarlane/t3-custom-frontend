@@ -1584,20 +1584,20 @@ test("section three-dot menu popover renders Pin/Compact/Rename/Delete and Renam
     const grp = createCustomGroup("Alpha Ops");
     const customSec = customSectionId(grp.id);
 
-    // 1. Unified model: built-in section ("pending") has Pin + Compact + Hide 'Orchestrator' suffix (no Rename/Delete).
+    // 1. Unified model: built-in section ("pending") has Pin + Compact + Hide 'Orchestrator' suffix + Sort options (no Rename/Delete).
     toggleSectionMenu("pending", { top: 20, right: 220, bottom: 52, left: 198 });
     let tree = render();
     let popover = tree.props.children;
     assert.equal(popover.props["data-t3-section-menu-popover"], "pending");
     let menuActions = popover.props.children.map((el) => el.props["data-t3-menu-action"]).filter(Boolean);
-    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix"]);
+    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix", "sort-status", "sort-alphabetical", "sort-custom"]);
 
-    // 2. Built-in section ("orchestrators") menu has Pin + Compact + Hide 'Orchestrator' suffix.
+    // 2. Built-in section ("orchestrators") menu has Pin + Compact + Hide 'Orchestrator' suffix + Sort options.
     toggleSectionMenu("orchestrators", { top: 80, right: 220, bottom: 112, left: 198 });
     tree = render();
     popover = tree.props.children;
     menuActions = popover.props.children.map((el) => el.props["data-t3-menu-action"]).filter(Boolean);
-    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix"]);
+    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix", "sort-status", "sort-alphabetical", "sort-custom"]);
     // Clicking Compact toggles orchestrators compact off and closes menu.
     const orchCompactItem = popover.props.children.find((el) => el.props["data-t3-menu-action"] === "compact");
     assert.equal(orchCompactItem.props["aria-checked"], true);
@@ -1605,12 +1605,12 @@ test("section three-dot menu popover renders Pin/Compact/Rename/Delete and Renam
     assert.equal(isSectionCompact("orchestrators"), false);
     assert.equal(getSidebarState().openMenu, null);
 
-    // 3. Custom group menu has Pin + Compact + Hide 'Orchestrator' suffix + Change icon + Rename + Delete.
+    // 3. Custom group menu has Pin + Compact + Hide 'Orchestrator' suffix + Sort options + Change icon + Rename + Delete.
     toggleSectionMenu(customSec, { top: 120, right: 220, bottom: 152, left: 198 });
     tree = render();
     popover = tree.props.children;
     menuActions = popover.props.children.map((el) => el.props["data-t3-menu-action"]).filter(Boolean);
-    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix", "change-icon", "rename", "delete"]);
+    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix", "sort-status", "sort-alphabetical", "sort-custom", "change-icon", "rename", "delete"]);
     const deleteItem = popover.props.children.find((el) => el.props["data-t3-menu-action"] === "delete");
     assert.match(deleteItem.props.className, /\bt3-section-menu-item-danger\b/);
 
@@ -4623,4 +4623,181 @@ test("mo-0z1ohm review fixes: orchestrator parent safety, buildPendingDisplayGro
     setSidebarHoverFrozen(false);
     notifySidebarUserAction();
   }
+});
+
+test("mo-i2ozli: per-group sort modes persist and sort by status, alphabetical, and custom order", async () => {
+  const mod = await import("../src/sidebar-sections.js");
+  const {
+    sectionSortModesKey,
+    DEFAULT_SORT_MODE,
+    normaliseSectionSortModes,
+    getSectionSortMode,
+    setSectionSortMode,
+    getThreadStatusBucket,
+    applySectionSortMode,
+    reorderThreadInSection,
+    getSidebarState,
+    createCustomGroup,
+    customSectionId,
+    toggleSectionMenu,
+    CustomGroupCreator,
+    partitionSidebarThreads,
+  } = mod;
+
+  assert.equal(DEFAULT_SORT_MODE, "custom");
+
+  withMemoryStorage((storage) => {
+    const grp = createCustomGroup("Sort Lab");
+    const customSec = customSectionId(grp.id);
+
+    // Persistence of per-group sortMode across all groups
+    assert.equal(getSectionSortMode("everything"), "custom");
+    assert.equal(setSectionSortMode("everything", "alphabetical"), true);
+    assert.equal(setSectionSortMode("working", "status"), true);
+    assert.equal(setSectionSortMode(customSec, "status"), true);
+    assert.equal(setSectionSortMode("everything", "invalid-mode"), false);
+
+    const saved = JSON.parse(globalThis.localStorage.getItem(sectionSortModesKey));
+    assert.deepEqual(saved, {
+      everything: "alphabetical",
+      working: "status",
+      [customSec]: "status",
+    });
+
+    const normalised = normaliseSectionSortModes(
+      { everything: "alphabetical", bad: "status", working: "nope", [customSec]: "status" },
+      [{ id: grp.id, name: "Sort Lab" }],
+    );
+    assert.deepEqual(normalised, { everything: "alphabetical", [customSec]: "status" });
+
+    // Alphabetical sorting (case-insensitive + deterministic tie-break by key)
+    const alphaItems = [
+      { key: "env:b", title: "beta" },
+      { key: "env:a2", title: "Alpha" },
+      { key: "env:a1", title: "alpha" },
+      { key: "env:z", title: "Zeta" },
+    ];
+    const alphaSorted = applySectionSortMode(alphaItems, "everything", {
+      sectionSortModes: { everything: "alphabetical" },
+      pinnedThreads: {},
+      threadOrder: {},
+      getKey: (item) => item.key,
+      getThread: (item) => item,
+    });
+    assert.deepEqual(alphaSorted.map((i) => i.key), ["env:a1", "env:a2", "env:b", "env:z"]);
+
+    // Status sorting priority: input required (0) > failed (1) > working (2) > done (3)
+    // Secondary sort: newest status change first.
+    const statusMap = new Map();
+    const tDoneOld = { key: "env:done-old", title: "Done old", status: "idle", updatedAt: "2026-01-01T10:00:00Z" };
+    const tDoneNew = { key: "env:done-new", title: "Done new", status: "idle", updatedAt: "2026-01-01T12:00:00Z" };
+    const tWorkOld = { key: "env:work-old", title: "Work old", latestRun: { status: "running", updatedAt: "2026-01-01T10:00:00Z" } };
+    const tWorkNew = { key: "env:work-new", title: "Work new", activeRunId: "r-1", statusChangedAt: "2026-01-01T13:00:00Z" };
+    const tFail = { key: "env:fail", title: "Fail", latestRun: { status: "failed", updatedAt: "2026-01-01T09:00:00Z" } };
+    const tInput = { key: "env:input", title: "Input", hasPendingUserInput: true, updatedAt: "2026-01-01T08:00:00Z" };
+    const pendingSet = new Set(["env:input"]);
+
+    assert.equal(getThreadStatusBucket(tInput, tInput.key, pendingSet), 0);
+    assert.equal(getThreadStatusBucket(tFail, tFail.key, pendingSet), 1);
+    assert.equal(getThreadStatusBucket(tWorkNew, tWorkNew.key, pendingSet), 2);
+    assert.equal(getThreadStatusBucket(tDoneNew, tDoneNew.key, pendingSet), 3);
+
+    const statusSorted = applySectionSortMode(
+      [tDoneOld, tWorkOld, tFail, tDoneNew, tInput, tWorkNew],
+      "working",
+      {
+        sectionSortModes: { working: "status" },
+        pinnedThreads: {},
+        threadOrder: {},
+        pendingKeys: pendingSet,
+        getKey: (item) => item.key,
+        getThread: (item) => item,
+        statusChangedMap: statusMap,
+      },
+    );
+    assert.deepEqual(
+      statusSorted.map((i) => i.key),
+      ["env:input", "env:fail", "env:work-new", "env:work-old", "env:done-new", "env:done-old"],
+    );
+
+    // Custom sort mode with drag-and-drop reorder persistence
+    assert.equal(setSectionSortMode("everything", "custom"), true);
+    assert.equal(
+      reorderThreadInSection("everything", "env:z", "env:a1", false, ["env:a1", "env:b", "env:z"]),
+      true,
+    );
+    const customSorted = applySectionSortMode(
+      [{ key: "env:a1", title: "Alpha" }, { key: "env:b", title: "Beta" }, { key: "env:z", title: "Zeta" }],
+      "everything",
+      {
+        sectionSortModes: getSidebarState().sectionSortModes,
+        pinnedThreads: {},
+        threadOrder: getSidebarState().threadOrder,
+        getKey: (item) => item.key,
+        getThread: (item) => item,
+      },
+    );
+    assert.deepEqual(customSorted.map((i) => i.key), ["env:z", "env:a1", "env:b"]);
+
+    // partitionSidebarThreads applies sectionSortModes to "everything"
+    const partitioned = partitionSidebarThreads({
+      active: [
+        { environmentId: "env", id: "t-z", title: "Zebra" },
+        { environmentId: "env", id: "t-a", title: "Apple" },
+      ],
+      allThreads: [
+        { environmentId: "env", id: "t-z", title: "Zebra" },
+        { environmentId: "env", id: "t-a", title: "Apple" },
+      ],
+      sectionSortModes: { everything: "alphabetical" },
+    });
+    assert.deepEqual(partitioned.active.map((t) => t.id), ["t-a", "t-z"]);
+
+    // Three-dot menu renders Sort by options and clicking switches mode
+    let stateIdx = 0;
+    const states = [];
+    const fakeReact = {
+      useState(init) {
+        const idx = stateIdx++;
+        if (!(idx in states)) states[idx] = typeof init === "function" ? init() : init;
+        return [states[idx], (val) => { states[idx] = typeof val === "function" ? val(states[idx]) : val; }];
+      },
+      useEffect() {},
+      useRef(init) { return { current: init }; },
+      useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+    };
+    const jsx = (type, props, key) => ({ type, props, key });
+    toggleSectionMenu("everything", { top: 40, right: 220, bottom: 72, left: 198 });
+    stateIdx = 0;
+    const tree = CustomGroupCreator({ React: fakeReact, jsx });
+    const popover = tree.props.children;
+    const sortAlphaBtn = popover.props.children.find((el) => el.props["data-t3-menu-action"] === "sort-alphabetical");
+    const sortCustomBtn = popover.props.children.find((el) => el.props["data-t3-menu-action"] === "sort-custom");
+    assert.equal(sortCustomBtn.props["aria-checked"], true);
+    assert.equal(sortAlphaBtn.props["aria-checked"], false);
+    sortAlphaBtn.props.onClick({ stopPropagation: () => {} });
+    assert.equal(getSectionSortMode("everything"), "alphabetical");
+    assert.equal(getSidebarState().openMenu, null);
+
+    // Dragging a thread while in alphabetical or status mode switches the group to custom and keeps the dragged order
+    assert.equal(reorderThreadInSection("everything", "env:b", "env:a1", false, ["env:a1", "env:b", "env:z"]), true);
+    assert.equal(getSectionSortMode("everything"), "custom");
+    const afterDragFromAlpha = applySectionSortMode(
+      [{ key: "env:a1", title: "Alpha" }, { key: "env:b", title: "Beta" }, { key: "env:z", title: "Zeta" }],
+      "everything",
+      {
+        sectionSortModes: getSidebarState().sectionSortModes,
+        pinnedThreads: {},
+        threadOrder: getSidebarState().threadOrder,
+        getKey: (item) => item.key,
+        getThread: (item) => item,
+      },
+    );
+    assert.deepEqual(afterDragFromAlpha.map((i) => i.key), ["env:b", "env:a1", "env:z"]);
+
+    setSectionSortMode("everything", "status");
+    assert.equal(getSectionSortMode("everything"), "status");
+    assert.equal(reorderThreadInSection("everything", "env:z", "env:b", false, ["env:b", "env:a1", "env:z"]), true);
+    assert.equal(getSectionSortMode("everything"), "custom");
+  });
 });

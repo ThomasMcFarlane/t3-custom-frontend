@@ -69,6 +69,8 @@ def main(argv=None):
         subagentsExpanded: trialSections.subagentsExpanded,
         pinnedThreads: trialSections.pinnedThreads,
         threadOrder: trialSections.threadOrder,
+        sectionSortModes: trialSections.sectionSortModes,
+        hideOrchestratorSuffix: trialSections.hideOrchestratorSuffix,
         routeKey,
         getKey: RX,
       });
@@ -109,8 +111,8 @@ def main(argv=None):
     )
     assert code.count('Gn.length+qn.length+Jn.length+Yn.length') == 2
     code = code.replace('Gn.length+qn.length+Jn.length+Yn.length', '(trialInboxThread?1:0)+trialCount+trialCustomGroupThreads.size+Gn.length+qn.length+Jn.length+Yn.length')
-    replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",trialSections.hoverFlushNonce??0,[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...trialVisibleChildKeys(g.visibleChildren)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.order),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),...yo.slice(1)].join(`\\0`)')
-    replace_once('let Do=Eo.join(`:`)', 'let Do=[trialExpanded,trialSections.hoverFlushNonce??0,JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),...Eo].join(`:`)')
+    replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",trialSections.hoverFlushNonce??0,[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...trialVisibleChildKeys(g.visibleChildren)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.order),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),JSON.stringify(trialSections.sectionSortModes),...yo.slice(1)].join(`\\0`)')
+    replace_once('let Do=Eo.join(`:`)', 'let Do=[trialExpanded,trialSections.hoverFlushNonce??0,JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),JSON.stringify(trialSections.sectionSortModes),...Eo].join(`:`)')
     replace_once('s=r||!o?hY:gY,c;', 's=r==="all"?trialOrchestratorSortDisabled:r||!o?hY:gY,c;')
     # In xse, apply per-group "Hide 'Orchestrator' suffix" and widget_attention needs_input
     # pending indicator AFTER dg() resolves the live store thread so rows staying in a
@@ -247,7 +249,15 @@ def main(argv=None):
           {inboxKey:trialInboxKey,getKey:ref=>lc(Nd(ref.environmentId,ref.threadId)),makeRef:t=>Nd(t.environmentId,t.id)},
         );
         const trialPendingGroups=freezeSidebarPendingGroups(
-          applyPinnedAndManualThreadOrder(trialPendingDisplayGroups,"pending",trialSections.pinnedThreads,trialSections.threadOrder,g=>lc(Nd(g.ref.environmentId,g.ref.threadId))),
+          applySectionSortMode(trialPendingDisplayGroups,"pending",{
+            sectionSortModes:trialSections.sectionSortModes,
+            pinnedThreads:trialSections.pinnedThreads,
+            threadOrder:trialSections.threadOrder,
+            pendingKeys:trialPlacedPendingKeys,
+            hideOrchestratorSuffix:shouldHideOrchestratorSuffix("pending",trialSections.hideOrchestratorSuffix),
+            getKey:g=>lc(Nd(g.ref.environmentId,g.ref.threadId)),
+            getThread:g=>trialThreadByKey.get(lc(Nd(g.ref.environmentId,g.ref.threadId))),
+          }),
           g=>lc(Nd(g.ref.environmentId,g.ref.threadId)),
         );
         a.push(trialHeader("pending","trial-pending-header",
