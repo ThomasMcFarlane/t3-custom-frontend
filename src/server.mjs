@@ -16,9 +16,13 @@ import {
 } from "./t3-composer-bridge.mjs";
 
 const {
-  ASSET_DIR, FRONTEND_HOST, FRONTEND_PORT, METRICS_PORT, SIGNING_KEY_FILE,
+  ASSET_DIR, DRAIN_GRACE_MS, FRONTEND_HOST, FRONTEND_PORT, METRICS_PORT, SIGNING_KEY_FILE,
   T3_INFINITY_CONFIG_FILE, T3_INFINITY_DEFAULT_WIDGETS, T3_INFINITY_RIGHT_PANELS,
 } = process.env;
+const parsedDrainGraceMs = Number(DRAIN_GRACE_MS);
+const drainGraceMs = Number.isFinite(parsedDrainGraceMs) && parsedDrainGraceMs >= 0
+  ? Math.min(Math.round(parsedDrainGraceMs), 60_000)
+  : 15_000;
 const configFilePath = T3_INFINITY_CONFIG_FILE || "/etc/t3-infinity/config.json";
 const assetDir = ASSET_DIR ?? "/assets";
 const manifest = readFileSync(join(assetDir, "assets.json"));
@@ -131,13 +135,15 @@ function sendRuntimeConfig(response, challenge, target) {
   const type = "application/json; charset=utf-8";
   const body = Buffer.from(JSON.stringify(loadRuntimeConfig()), "utf8");
   const digest = sha256(body);
-  response.writeHead(200, {
+  const headers = {
     [challengeHeader]: instance,
     [proofHeader]: signature(challenge, instance, target, 200, type, digest),
     "Cache-Control": "no-store",
     "Content-Type": type,
     "Content-Length": body.byteLength,
-  });
+  };
+  if (draining) headers.Connection = "close";
+  response.writeHead(200, headers);
   count(200);
   response.end(body);
 }
@@ -157,6 +163,7 @@ function sendAsset(request, response, challenge, target, path) {
     "Content-Length": status === 200 ? asset.size : 0,
   };
   if (type) headers["Content-Type"] = type;
+  if (draining) headers.Connection = "close";
   response.writeHead(status, headers);
   count(status);
   if (status !== 200) {
@@ -171,7 +178,7 @@ function sendAsset(request, response, challenge, target, path) {
 const frontend = createServer({ headersTimeout: 5_000, requestTimeout: 10_000 }, (request, response) => {
   const challenge = request.headers[challengeHeader];
   const target = request.url;
-  if (draining || request.method !== "GET" || request.headers.host !== FRONTEND_HOST ||
+  if (request.method !== "GET" || request.headers.host !== FRONTEND_HOST ||
       typeof challenge !== "string" || !/^[a-f0-9]{32}$/.test(challenge) ||
       !target?.startsWith("/") || target.startsWith("//")) {
     count(404);
@@ -206,6 +213,23 @@ frontend.maxConnections = 256;
 frontend.setTimeout(60_000);
 
 const metrics = createServer((request, response) => {
+  if (request.method === "GET" && request.url === "/healthz") {
+    response.writeHead(200, {
+      "Cache-Control": "no-store",
+      "Content-Type": "text/plain; charset=utf-8",
+    });
+    response.end("ok\n");
+    return;
+  }
+  if (request.method === "GET" && request.url === "/readyz") {
+    const status = draining ? 503 : 200;
+    response.writeHead(status, {
+      "Cache-Control": "no-store",
+      "Content-Type": "text/plain; charset=utf-8",
+    });
+    response.end(draining ? "draining\n" : "ok\n");
+    return;
+  }
   if (request.method !== "GET" || request.url !== "/metrics") {
     response.writeHead(404).end();
     return;
@@ -224,9 +248,23 @@ frontend.listen(Number(FRONTEND_PORT ?? 5173), "0.0.0.0", () => {
   console.log(`T3 Desktop frontend fingerprint: ${fingerprint}`);
 });
 
-process.once("SIGTERM", () => {
+function beginGracefulShutdown() {
+  if (draining) return;
   draining = true;
-  frontend.close();
-  metrics.close();
-  for (const response of watches) response.end();
-});
+  const finishShutdown = () => {
+    frontend.close();
+    metrics.close();
+    for (const response of watches) response.end();
+    frontend.closeIdleConnections?.();
+    metrics.closeIdleConnections?.();
+  };
+  if (drainGraceMs <= 0) {
+    finishShutdown();
+    return;
+  }
+  const timer = setTimeout(finishShutdown, drainGraceMs);
+  timer.unref();
+}
+
+process.once("SIGTERM", beginGracefulShutdown);
+process.once("SIGINT", beginGracefulShutdown);

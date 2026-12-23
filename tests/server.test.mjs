@@ -56,6 +56,7 @@ async function withServer(extraEnv, run) {
     const env = {
       ...process.env,
       ASSET_DIR: workDir,
+      DRAIN_GRACE_MS: "0",
       FRONTEND_HOST: frontendHost,
       FRONTEND_PORT: String(frontendPort),
       METRICS_PORT: String(metricsPort),
@@ -98,6 +99,11 @@ async function withServer(extraEnv, run) {
 
     await run({
       baseUrl: `http://127.0.0.1:${frontendPort}`,
+      metricsUrl: `http://127.0.0.1:${metricsPort}`,
+      frontendHost,
+      frontendPort,
+      metricsPort,
+      serverProc,
       publicKey,
       workDir,
       getStderr: () => stderr,
@@ -264,6 +270,76 @@ test("GET /t3-infinity-config.json falls back safely and logs warning on malform
       assert.equal(payload.defaultWidgets.length, 1);
       assert.equal(payload.defaultWidgets[0].widgetId, "fallback");
       assert.match(getStderr(), /failed to load config file/i);
+    },
+  );
+});
+
+function runHealthProbe(args, env) {
+  return new Promise((resolveProbe) => {
+    const proc = spawn(process.execPath, [join(rootDir, "src/health.mjs"), ...args], {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    proc.stderr.on("data", (chunk) => {
+      stderr += chunk.toString();
+    });
+    proc.once("exit", (code) => resolveProbe({ code, stderr }));
+  });
+}
+
+test("mo-cbcx5p: SIGTERM flips /readyz and --readiness to 503 while keeping /healthz, --liveness, and HTTP traffic alive during drain grace", async () => {
+  await withServer(
+    () => ({ DRAIN_GRACE_MS: "600" }),
+    async ({ baseUrl, metricsUrl, frontendHost, frontendPort, metricsPort, serverProc }) => {
+      const probeEnv = {
+        ...process.env,
+        POD_IP: "127.0.0.1",
+        FRONTEND_HOST: frontendHost,
+        FRONTEND_PORT: String(frontendPort),
+        METRICS_PORT: String(metricsPort),
+      };
+
+      // Before SIGTERM: both readiness and liveness are healthy.
+      assert.equal((await fetch(`${metricsUrl}/readyz`)).status, 200);
+      assert.equal((await fetch(`${metricsUrl}/healthz`)).status, 200);
+      assert.equal((await runHealthProbe(["--readiness"], probeEnv)).code, 0);
+      assert.equal((await runHealthProbe(["--liveness"], probeEnv)).code, 0);
+
+      // Start an SSE watch before SIGTERM so we verify it stays open during drain and closes cleanly after.
+      const watchController = new AbortController();
+      const watchRes = await fetch(`${baseUrl}/@t3code/desktop-frontend`, {
+        headers: { [challengeHeader]: "11223344556677889900aabbccddeeff" },
+        signal: watchController.signal,
+      });
+      assert.equal(watchRes.status, 200);
+      const watchReader = watchRes.body.getReader();
+      const firstChunk = await watchReader.read();
+      assert.equal(firstChunk.done, false);
+
+      const exitPromise = new Promise((resolveExit) => serverProc.once("exit", resolveExit));
+      serverProc.kill("SIGTERM");
+
+      // Immediately after SIGTERM: /readyz and --readiness fail, while /healthz, --liveness, and normal requests keep serving 200.
+      assert.equal((await fetch(`${metricsUrl}/readyz`)).status, 503);
+      assert.equal((await fetch(`${metricsUrl}/healthz`)).status, 200);
+      const readyDuringDrain = await runHealthProbe(["--readiness"], probeEnv);
+      assert.notEqual(readyDuringDrain.code, 0);
+      const liveDuringDrain = await runHealthProbe(["--liveness"], probeEnv);
+      assert.equal(liveDuringDrain.code, 0);
+
+      const docDuringDrain = await fetch(`${baseUrl}/`, {
+        headers: { [challengeHeader]: "aabbccddeeff00112233445566778899" },
+      });
+      assert.equal(docDuringDrain.status, 200);
+      assert.equal(docDuringDrain.headers.get("connection"), "close");
+      assert.match(await docDuringDrain.text(), /<body>ok<\/body>/);
+
+      // Drain window completes: SSE watch ends cleanly and process exits 0.
+      const endChunk = await watchReader.read();
+      assert.equal(endChunk.done, true);
+      const exitCode = await exitPromise;
+      assert.equal(exitCode, 0);
     },
   );
 });

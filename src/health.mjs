@@ -3,6 +3,8 @@ import { request } from "node:http";
 import { challengeHeader, keyHeader, keyType, proof, proofHeader, watchPath } from "./protocol.mjs";
 
 const origin = new URL(`http://${process.env.POD_IP ?? "127.0.0.1"}:${process.env.FRONTEND_PORT ?? 5173}`);
+const metricsOrigin = new URL(`http://${process.env.POD_IP ?? "127.0.0.1"}:${process.env.METRICS_PORT ?? 9464}`);
+const livenessOnly = process.argv.includes("--liveness");
 
 function get(path, challenge) {
   return new Promise((resolve, reject) => {
@@ -13,6 +15,26 @@ function get(path, challenge) {
     req.once("error", reject);
     req.end();
   });
+}
+
+function getProbe(path) {
+  return new Promise((resolve, reject) => {
+    const req = request(new URL(path, metricsOrigin), {
+      signal: AbortSignal.timeout(3_000),
+    }, (res) => {
+      res.resume();
+      res.once("end", () => resolve(res.statusCode));
+    });
+    req.once("error", reject);
+    req.end();
+  });
+}
+
+if (!livenessOnly) {
+  const readyStatus = await getProbe("/readyz");
+  if (readyStatus !== 200) {
+    throw new Error(`Readiness probe failed with status ${readyStatus}`);
+  }
 }
 
 const challenge = randomBytes(16).toString("hex");
