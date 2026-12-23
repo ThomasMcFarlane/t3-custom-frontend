@@ -955,3 +955,51 @@ test("handleEmbedWidgetMessage and createComposerMessageListener catch async del
     },
   });
 });
+
+test("mo-vhnlfy: widget_attention ignores unmatched/synthetic thread IDs so no question fallback rows appear in left sidebar", () => {
+  const atoms = new Map();
+  const makeAtom = (initial) => {
+    const atom = typeof initial === "function" ? { compute: initial } : { value: initial };
+    atoms.set(atom, atom.value);
+    return atom;
+  };
+  const registry = {
+    set(atom, value) {
+      atom.value = value;
+      atoms.set(atom, value);
+    },
+  };
+  const get = (atom) => (typeof atom.compute === "function" ? atom.compute(get) : atom.value);
+
+  const realThread = { id: "t-real", environmentId: "env-1", title: "Real Thread", source: {} };
+  const shellsAtom = makeAtom([realThread]);
+  const connectedIdsAtom = makeAtom(["env-1"]);
+  const knownIdsAtom = makeAtom(["env-1"]);
+  const detailAtom = () => makeAtom(null);
+
+  const attentionStore = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  attentionStore.applyMessage("momento-feed", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    items: [
+      { chatKey: "env-1:t-real", state: "needs_input", label: "Real thread question" },
+      { chatKey: "env-1:unknown-momento-question-99", state: "needs_input", label: "Orphan Momento question" },
+      { environmentId: "env-2", threadId: "other-project-thread", state: "needs_input", label: "Unloaded question" },
+    ],
+  });
+
+  const pendingAtom = createTrialPendingAtom(
+    makeAtom,
+    registry,
+    shellsAtom,
+    connectedIdsAtom,
+    detailAtom,
+    knownIdsAtom,
+    attentionStore,
+  );
+
+  const pending = get(pendingAtom);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].ref.threadId, "t-real");
+  assert.equal(pending[0].title, "Real Thread");
+});

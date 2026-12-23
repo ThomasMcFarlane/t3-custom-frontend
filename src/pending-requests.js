@@ -303,7 +303,8 @@ export function createTrialPendingAtom(
       const key = keyFor(ref);
       if (archived.has(key)) continue;
       const shell = shellByKey.get(key);
-      const title = shell?.title ?? metadataMap.get(key)?.title ?? entry.label ?? ref.threadId;
+      if (!shell) continue;
+      const title = shell.title ?? metadataMap.get(key)?.title ?? ref.threadId;
       const scoped = scopedRequest({
         id: `widget-attention:${entry.sourceId}`,
         kind: "widget_attention",
