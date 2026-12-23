@@ -193,12 +193,20 @@ export function buildEmbedUrl(baseUrl, {
   projectKey = "",
   projectName = "",
   threadTitle = "",
+  scope = null,
   theme = "dark",
 } = {}) {
   const parsed = new URL(baseUrl);
   const project = projectKey || projectName || "";
-  parsed.searchParams.set("chat_key", chatKey ?? "");
+  const resolvedScope = deriveWidgetScope({ scope, threadTitle });
+  if (!parsed.searchParams.has("scope")) {
+    parsed.searchParams.set("scope", resolvedScope);
+  }
+  if (!parsed.searchParams.has("thread")) {
+    parsed.searchParams.set("thread", threadId ?? "");
+  }
   parsed.searchParams.set("thread_id", threadId ?? "");
+  parsed.searchParams.set("chat_key", chatKey ?? "");
   parsed.searchParams.set("workspace", workspacePath ?? "");
   parsed.searchParams.set("project", project);
   parsed.searchParams.set("title", threadTitle ?? "");
@@ -247,10 +255,12 @@ export function buildWidgetContextMessage({
   projectKey = null,
   projectName = null,
   threadTitle = null,
+  scope = null,
   theme = "dark",
   expanded = false,
   cssVars = null,
 } = {}) {
+  const resolvedScope = deriveWidgetScope({ scope, threadTitle });
   const payload = {
     protocol: WIDGET_PROTOCOL,
     type: "t3:widget_context",
@@ -261,6 +271,7 @@ export function buildWidgetContextMessage({
     projectKey: projectKey ?? null,
     projectName: projectName ?? null,
     threadTitle: threadTitle ?? null,
+    scope: resolvedScope,
     theme: theme === "light" ? "light" : "dark",
     expanded: Boolean(expanded),
   };
@@ -1084,22 +1095,41 @@ function EmbedWidgetFrame({
   }));
   const [frameSrc, setFrameSrc] = useState(() => ({
     baseUrl: widget.url,
+    identityKey: `${context.chatKey ?? ""}|${context.threadId ?? ""}|${context.scope ?? ""}|${context.projectKey ?? ""}`,
     src: buildEmbedUrl(widget.url, context),
   }));
 
   useEffect(() => {
+    const identityKey = `${context.chatKey ?? ""}|${context.threadId ?? ""}|${context.scope ?? ""}|${context.projectKey ?? ""}`;
     setFrameSrc((prev) => {
-      if (prev.baseUrl === widget.url) return prev;
-      return { baseUrl: widget.url, src: buildEmbedUrl(widget.url, context) };
+      if (prev.baseUrl === widget.url && prev.identityKey === identityKey) return prev;
+      return { baseUrl: widget.url, identityKey, src: buildEmbedUrl(widget.url, context) };
     });
-  }, [widget.url]);
+  }, [
+    widget.url,
+    context.chatKey,
+    context.threadId,
+    context.scope,
+    context.projectKey,
+  ]);
 
   const hostCssVars = readHostThemeCssVars();
-  const contextPayload = buildWidgetContextMessage({
-    ...context,
-    expanded: state.expanded,
-    cssVars: hostCssVars,
-  });
+  let explicitUrlScope = null;
+  try {
+    const parsedWidgetUrl = new URL(widget.url);
+    const rawScope = parsedWidgetUrl.searchParams.get("scope");
+    if (rawScope && rawScope.trim()) explicitUrlScope = rawScope.trim();
+  } catch {
+    // Ignore malformed widget.url; validated upstream.
+  }
+  const contextPayload = {
+    ...buildWidgetContextMessage({
+      ...context,
+      expanded: state.expanded,
+      cssVars: hostCssVars,
+    }),
+    ...(explicitUrlScope ? { scope: explicitUrlScope } : {}),
+  };
   const latestPayloadRef = useRef(contextPayload);
   latestPayloadRef.current = contextPayload;
 
@@ -1124,6 +1154,7 @@ function EmbedWidgetFrame({
     context.projectKey,
     context.projectName,
     context.threadTitle,
+    context.scope,
     context.theme,
     state.expanded,
   ]);
@@ -1173,7 +1204,7 @@ function EmbedWidgetFrame({
         "data-t3-composer-embed-origin": widget.origin,
         onLoad: postContext,
         style: {
-          height: `${Math.max(MIN_WIDGET_HEIGHT, state.height)}px`,
+          height: state.visible ? `${Math.max(MIN_WIDGET_HEIGHT, state.height)}px` : "0px",
           colorScheme,
           backgroundColor: "transparent",
         },
@@ -1278,6 +1309,7 @@ export function ComposerWidgetSlot({
   }, []);
 
   const resolvedProjectKey = deriveProjectKey(projectKey, workspacePath);
+  const scope = deriveWidgetScope({ threadTitle });
   const context = {
     chatKey,
     threadId,
@@ -1286,6 +1318,7 @@ export function ComposerWidgetSlot({
     projectKey: resolvedProjectKey,
     projectName,
     threadTitle,
+    scope,
     theme,
   };
 
@@ -1314,7 +1347,7 @@ export function ComposerWidgetSlot({
             onVisibilityChange: handleVisibilityChange,
             onUnpin: widget.isDefault ? null : () => pinnedStore.unpin(chatKey, widget.widgetId),
             openThread,
-          }, `embed:${widget.widgetId}`)
+          }, `embed:${chatKey}:${widget.widgetId}`)
         : jsx(PinnedWidgetCard, {
             jsx,
             widget,

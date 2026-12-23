@@ -125,6 +125,8 @@ test("buildEmbedUrl appends encoded chat context query params without losing exi
   });
   const parsed = new URL(url);
   assert.equal(parsed.searchParams.get("v"), "1");
+  assert.equal(parsed.searchParams.get("scope"), "thread");
+  assert.equal(parsed.searchParams.get("thread"), "thread-42");
   assert.equal(parsed.searchParams.get("chat_key"), "env-1:thread-42");
   assert.equal(parsed.searchParams.get("thread_id"), "thread-42");
   assert.equal(parsed.searchParams.get("workspace"), "/work/Org/Repo");
@@ -133,7 +135,7 @@ test("buildEmbedUrl appends encoded chat context query params without losing exi
   assert.equal(parsed.searchParams.get("theme"), "light");
 });
 
-test("buildWidgetContextMessage emits full t3.widget.v1 payload including expanded", () => {
+test("buildWidgetContextMessage emits full t3.widget.v1 payload including scope and expanded", () => {
   assert.deepEqual(
     buildWidgetContextMessage({
       chatKey: "env-1:t-1",
@@ -156,9 +158,18 @@ test("buildWidgetContextMessage emits full t3.widget.v1 payload including expand
       projectKey: "Org/Repo",
       projectName: "Repo",
       threadTitle: "My Thread",
+      scope: "thread",
       theme: "dark",
       expanded: true,
     },
+  );
+  assert.equal(
+    buildWidgetContextMessage({ threadTitle: "Inbox Orchestrator" }).scope,
+    "inbox",
+  );
+  assert.equal(
+    buildWidgetContextMessage({ threadTitle: "Momento Orchestrator" }).scope,
+    "project",
   );
 });
 
@@ -1225,4 +1236,190 @@ test("ComposerWidgetSlot hides default widgets until t3:widget_state reports vis
     runtimeConfigStore,
   });
   assert.equal(defaultOnlySlot.props["data-has-visible"], "false");
+  assert.equal(defaultOnlySlot.props.children[0].key, "embed:hq0:t-1:global-dock");
+});
+
+test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px hidden height, and thread-switch remount key", () => {
+  // 1. Strict Inbox scope matching (no false positives on "Inbox search bug" or "Inbox Redesign Orchestrator")
+  assert.equal(deriveWidgetScope({ threadTitle: "Inbox" }), "inbox");
+  assert.equal(deriveWidgetScope({ threadTitle: "Inbox Orchestrator" }), "inbox");
+  assert.equal(deriveWidgetScope({ threadTitle: "Inbox search bug" }), "thread");
+  assert.equal(deriveWidgetScope({ threadTitle: "Inbox Redesign Orchestrator" }), "project");
+
+  // 2. {thread} template token expansion + URL encoding
+  const expanded = expandWidgetUrlTemplate(
+    "https://widgets.example.com/embed/pinned-feed?scope={scope}&t={thread}",
+    {
+      chatKey: "hq0:mcp:launch:abc/1",
+      threadId: "mcp:launch:abc/1",
+      projectKey: "Org/Repo",
+      scope: "thread",
+      theme: "dark",
+    },
+  );
+  const templated = buildEmbedUrl(expanded, {
+    chatKey: "hq0:mcp:launch:abc/1",
+    threadId: "mcp:launch:abc/1",
+    projectKey: "Org/Repo",
+    scope: "thread",
+    theme: "dark",
+  });
+  const parsedTemplated = new URL(templated);
+  assert.equal(parsedTemplated.searchParams.get("scope"), "thread");
+  assert.equal(parsedTemplated.searchParams.get("t"), "mcp:launch:abc/1");
+  assert.equal(parsedTemplated.searchParams.get("thread"), "mcp:launch:abc/1");
+  assert.equal(parsedTemplated.searchParams.get("thread_id"), "mcp:launch:abc/1");
+
+  // Explicit scope/thread query params in a pinned URL are preserved (e.g. ?scope=all)
+  const explicitScopeUrl = new URL(buildEmbedUrl(
+    "https://widgets.example.com/embed/pinned-feed?scope=all&thread=custom-ref",
+    {
+      chatKey: "hq0:t-1",
+      threadId: "t-1",
+      scope: "thread",
+      theme: "dark",
+    },
+  ));
+  assert.equal(explicitScopeUrl.searchParams.get("scope"), "all");
+  assert.equal(explicitScopeUrl.searchParams.get("thread"), "custom-ref");
+  assert.equal(explicitScopeUrl.searchParams.get("thread_id"), "t-1");
+
+  // 3. buildEmbedUrl with inbox and project scopes
+  const inboxUrl = new URL(buildEmbedUrl("https://widgets.example.com/embed/pinned-feed", {
+    chatKey: "hq0:inbox-1",
+    threadId: "inbox-1",
+    scope: "inbox",
+    theme: "dark",
+  }));
+  assert.equal(inboxUrl.searchParams.get("scope"), "inbox");
+  assert.equal(inboxUrl.searchParams.get("thread"), "inbox-1");
+
+  const projectUrl = new URL(buildEmbedUrl("https://widgets.example.com/embed/pinned-feed", {
+    chatKey: "hq0:orch-1",
+    threadId: "orch-1",
+    projectKey: "Org/Repo",
+    scope: "project",
+    theme: "dark",
+  }));
+  assert.equal(projectUrl.searchParams.get("scope"), "project");
+  assert.equal(projectUrl.searchParams.get("project"), "Org/Repo");
+  assert.equal(projectUrl.searchParams.get("thread"), "orch-1");
+
+  // 4. ComposerWidgetSlot keys EmbedWidgetFrame by chatKey + widgetId so thread switches remount cleanly
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
+  const makeSlotReact = () => {
+    const states = [];
+    let idx = 0;
+    return {
+      reset() { idx = 0; },
+      useState(init) {
+        const i = idx++;
+        if (i >= states.length) states.push(typeof init === "function" ? init() : init);
+        return [states[i], (n) => { states[i] = typeof n === "function" ? n(states[i]) : n; }];
+      },
+      useRef(init) {
+        const i = idx++;
+        if (i >= states.length) states.push({ current: init });
+        return states[i];
+      },
+      useCallback(fn) { return fn; },
+      useMemo(fn) { return fn(); },
+      useEffect() {},
+      useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+    };
+  };
+  const runtimeConfigStore = {
+    subscribe: () => () => {},
+    getSnapshot: () => [{
+      widgetId: "momento-pill",
+      kind: "url",
+      title: "Momento",
+      url: "https://widgets.example.com/embed/pinned-feed",
+      origin: "https://widgets.example.com",
+      isDefault: true,
+    }],
+  };
+  const emptyPinnedStore = {
+    subscribe: () => () => {},
+    getForChat: () => [],
+    unpin() {},
+    toggleCollapsed() {},
+  };
+  const themeStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+
+  const slotReact = makeSlotReact();
+  const slotA = ComposerWidgetSlot({
+    React: slotReact,
+    jsx,
+    chatKey: "hq0:thread-A",
+    threadId: "thread-A",
+    environmentId: "hq0",
+    projectKey: "Org/Repo",
+    threadTitle: "Thread A",
+    themeStore,
+    pinnedStore: emptyPinnedStore,
+    runtimeConfigStore,
+  });
+  slotReact.reset();
+  const slotB = ComposerWidgetSlot({
+    React: slotReact,
+    jsx,
+    chatKey: "hq0:thread-B",
+    threadId: "thread-B",
+    environmentId: "hq0",
+    projectKey: "Org/Repo",
+    threadTitle: "Thread B",
+    themeStore,
+    pinnedStore: emptyPinnedStore,
+    runtimeConfigStore,
+  });
+  assert.equal(slotA.props.children[0].key, "embed:hq0:thread-A:momento-pill");
+  assert.equal(slotB.props.children[0].key, "embed:hq0:thread-B:momento-pill");
+
+  // 5. EmbedWidgetFrame: hidden default renders 0px height; title-only change keeps src & visibility
+  const frameStates = [];
+  const frameEffects = [];
+  let frameIdx = 0;
+  const frameReact = {
+    useState(init) {
+      const i = frameIdx++;
+      if (i >= frameStates.length) frameStates.push(typeof init === "function" ? init() : init);
+      return [frameStates[i], (n) => { frameStates[i] = typeof n === "function" ? n(frameStates[i]) : n; }];
+    },
+    useRef(init) {
+      const i = frameIdx++;
+      if (i >= frameStates.length) frameStates.push({ current: init });
+      return frameStates[i];
+    },
+    useCallback(fn) { return fn; },
+    useEffect(fn, deps) { frameEffects.push({ fn, deps }); },
+  };
+
+  const childA = slotA.props.children[0];
+  const renderFrame = (ctxOverride = {}) => {
+    frameIdx = 0;
+    frameEffects.length = 0;
+    return childA.type({
+      ...childA.props,
+      context: { ...childA.props.context, ...ctxOverride },
+      React: frameReact,
+      jsx,
+    });
+  };
+
+  // Hidden initially -> 0px height
+  const hiddenTree = renderFrame();
+  assert.equal(hiddenTree.props["data-visible"], "false");
+  assert.equal(hiddenTree.props.children[0].props.style.height, "0px");
+  const initialSrc = hiddenTree.props.children[0].props.src;
+
+  // Become visible with 44px height, then rename threadTitle only -> src & visibility preserved
+  frameStates[1] = { ...frameStates[1], visible: true, height: 44 };
+  renderFrame({ threadTitle: "Renamed Thread A" });
+  // Run frameSrc identity effect unconditionally so adding threadTitle to deps would fail this test.
+  frameEffects[0].fn();
+  const afterRename = renderFrame({ threadTitle: "Renamed Thread A" });
+  assert.equal(afterRename.props["data-visible"], "true");
+  assert.equal(afterRename.props.children[0].props.style.height, "44px");
+  assert.equal(afterRename.props.children[0].props.src, initialSrc);
 });
