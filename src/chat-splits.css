@@ -210,6 +210,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   display: inline-flex;
   flex: none;
   align-items: center;
+  gap: 2px;
   width: 0;
   overflow: hidden;
   opacity: 0;
@@ -220,7 +221,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 .t3-section-drag:has(:focus-visible) .t3-section-actions,
 .t3-section-drag[data-menu-open="true"] .t3-section-actions,
 .t3-section-actions[data-menu-open="true"] {
-  width: 22px;
+  width: 46px;
   opacity: 1;
   pointer-events: auto;
 }
@@ -250,6 +251,14 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   display: block;
   width: 14px;
   height: 14px;
+}
+.t3-section-sort-icon {
+  display: block;
+  width: 13px;
+  height: 13px;
+}
+.t3-section-sort-popover {
+  min-width: 156px;
 }
 .t3-section-menu-popover {
   position: fixed;
@@ -691,7 +700,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
     pointer-events: auto;
   }
   .t3-section-actions {
-    width: 22px;
+    width: 46px;
     opacity: 0.7;
     pointer-events: auto;
   }

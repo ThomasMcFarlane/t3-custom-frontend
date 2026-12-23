@@ -771,9 +771,10 @@ export function sectionHeaderLabel(jsx, sectionId, label) {
   }, `label-${sectionId}`);
 }
 
-export function toggleSectionMenu(id, rect = null) {
+export function toggleSectionMenu(id, rect = null, kind = "options") {
   if (typeof id !== "string" || !id) return false;
-  if (state.openMenu?.id === id) {
+  const normalizedKind = kind === "sort" ? "sort" : "options";
+  if (state.openMenu?.id === id && (state.openMenu?.kind ?? "options") === normalizedKind) {
     update({ openMenu: null });
     return false;
   }
@@ -785,8 +786,12 @@ export function toggleSectionMenu(id, rect = null) {
         left: Number(rect.left) || 0,
       }
     : { top: 0, right: 0, bottom: 0, left: 0 };
-  update({ openMenu: { id, rect: anchor } });
+  update({ openMenu: { id, kind: normalizedKind, rect: anchor } });
   return true;
+}
+
+export function toggleSectionSortMenu(id, rect = null) {
+  return toggleSectionMenu(id, rect, "sort");
 }
 
 export function closeSectionMenu() {
@@ -3743,17 +3748,51 @@ export function createFooterNewGroupButton(doc, onClick) {
   return li;
 }
 
-function sectionMenuItems(jsx, id) {
-  const pinned = isGroupPinned(id);
-  const compact = isSectionCompact(id);
-  const hideSuffix = shouldHideOrchestratorSuffix(id);
+function sectionSortMenuItems(jsx, id) {
   const sortMode = getSectionSortMode(id);
-  const customId = parseCustomGroupId(id);
   const sortOptions = [
     { mode: "status", label: "Status" },
     { mode: "alphabetical", label: "Alphabetical" },
     { mode: "custom", label: "Custom" },
   ];
+  return [
+    jsx("div", {
+      className: "t3-section-menu-group-label",
+      role: "presentation",
+      children: "Sort by",
+    }, "sort-label"),
+    ...sortOptions.map(({ mode, label }) => {
+      const active = sortMode === mode;
+      return jsx("button", {
+        type: "button",
+        role: "menuitemradio",
+        "aria-checked": active,
+        className: active ? "t3-section-menu-item t3-section-menu-item-active" : "t3-section-menu-item",
+        "data-t3-menu-action": `sort-${mode}`,
+        "data-t3-sort-mode": mode,
+        onClick: (event) => {
+          event.stopPropagation();
+          setSectionSortMode(id, mode);
+          closeSectionMenu();
+        },
+        children: [
+          jsx("span", { className: "t3-section-menu-item-label", children: label }, "label"),
+          jsx("span", {
+            className: active ? "t3-section-menu-check t3-section-menu-check-on" : "t3-section-menu-check",
+            "aria-hidden": true,
+            children: active ? "✓" : "",
+          }, "check"),
+        ],
+      }, `sort-${mode}`);
+    }),
+  ];
+}
+
+function sectionMenuItems(jsx, id) {
+  const pinned = isGroupPinned(id);
+  const compact = isSectionCompact(id);
+  const hideSuffix = shouldHideOrchestratorSuffix(id);
+  const customId = parseCustomGroupId(id);
   const items = [
     jsx("button", {
       type: "button",
@@ -3809,36 +3848,6 @@ function sectionMenuItems(jsx, id) {
         }, "check"),
       ],
     }, "hide-orchestrator-suffix"),
-    jsx("div", { className: "t3-section-menu-sep", role: "separator" }, "sort-sep"),
-    jsx("div", {
-      className: "t3-section-menu-group-label",
-      role: "presentation",
-      children: "Sort by",
-    }, "sort-label"),
-    ...sortOptions.map(({ mode, label }) => {
-      const active = sortMode === mode;
-      return jsx("button", {
-        type: "button",
-        role: "menuitemradio",
-        "aria-checked": active,
-        className: active ? "t3-section-menu-item t3-section-menu-item-active" : "t3-section-menu-item",
-        "data-t3-menu-action": `sort-${mode}`,
-        "data-t3-sort-mode": mode,
-        onClick: (event) => {
-          event.stopPropagation();
-          setSectionSortMode(id, mode);
-          closeSectionMenu();
-        },
-        children: [
-          jsx("span", { className: "t3-section-menu-item-label", children: label }, "label"),
-          jsx("span", {
-            className: active ? "t3-section-menu-check t3-section-menu-check-on" : "t3-section-menu-check",
-            "aria-hidden": true,
-            children: active ? "✓" : "",
-          }, "check"),
-        ],
-      }, `sort-${mode}`);
-    }),
   ];
   if (customId) {
     items.push(
@@ -3888,11 +3897,11 @@ function sectionMenuItems(jsx, id) {
   return items;
 }
 
-export function sectionMenuPopoverStyle(rect, viewport = null) {
+export function sectionMenuPopoverStyle(rect, viewport = null, kind = "options") {
   const vw = viewport?.width ?? (typeof window !== "undefined" ? window.innerWidth : 1280);
   const vh = viewport?.height ?? (typeof window !== "undefined" ? window.innerHeight : 800);
-  const menuWidth = 204;
-  const menuHeight = 220;
+  const menuWidth = kind === "sort" ? 168 : 204;
+  const menuHeight = kind === "sort" ? 124 : 220;
   const pad = 8;
   const rawLeft = (rect?.right ?? menuWidth) - menuWidth;
   const left = Math.max(pad, Math.min(rawLeft, vw - menuWidth - pad));
@@ -4007,7 +4016,7 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
     if (!openMenu || typeof document === "undefined") return;
     const onPointerDown = (event) => {
       if (menuRef.current?.contains?.(event.target)) return;
-      if (event.target?.closest?.("[data-t3-section-menu]")) return;
+      if (event.target?.closest?.("[data-t3-section-menu], [data-t3-section-sort]")) return;
       closeSectionMenu();
     };
     const onKeyDown = (event) => {
@@ -4028,7 +4037,7 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
         window.removeEventListener?.("resize", onScroll);
       }
     };
-  }, [openMenu?.id]);
+  }, [openMenu?.id, openMenu?.kind]);
 
   React.useEffect(() => {
     if (!renamingGroup) return;
@@ -4278,15 +4287,21 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
       }, "icon-picker-modal")
     : null;
 
+  const openMenuKind = openMenu?.kind === "sort" ? "sort" : "options";
   const menuPopover = openMenu
     ? jsx("div", {
         ref: menuRef,
         role: "menu",
-        className: "t3-section-menu-popover",
+        className: openMenuKind === "sort"
+          ? "t3-section-menu-popover t3-section-sort-popover"
+          : "t3-section-menu-popover",
         "data-t3-section-menu-popover": openMenu.id,
-        style: sectionMenuPopoverStyle(openMenu.rect),
+        "data-t3-section-menu-kind": openMenuKind,
+        style: sectionMenuPopoverStyle(openMenu.rect, null, openMenuKind),
         onClick: (event) => event.stopPropagation(),
-        children: sectionMenuItems(jsx, openMenu.id),
+        children: openMenuKind === "sort"
+          ? sectionSortMenuItems(jsx, openMenu.id)
+          : sectionMenuItems(jsx, openMenu.id),
       }, "section-menu")
     : null;
 
@@ -4310,6 +4325,27 @@ export function customGroupCreatorRow(jsx, React, createPortal = null) {
   return jsx(CustomGroupCreator, { React, jsx, createPortal }, "t3-custom-group-creator");
 }
 
+function sortFilterIcon(jsx) {
+  // Exact Lucide `list-filter` icon used next to the sidebar search bar in upstream T3 Code.
+  return jsx("svg", {
+    className: "t3-section-sort-icon",
+    viewBox: "0 0 24 24",
+    width: 14,
+    height: 14,
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 2,
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": true,
+    children: [
+      jsx("path", { d: "M2 5h20" }, "l1"),
+      jsx("path", { d: "M6 12h12" }, "l2"),
+      jsx("path", { d: "M9 19h6" }, "l3"),
+    ],
+  }, "icon");
+}
+
 function threeDotMenuIcon(jsx) {
   return jsx("svg", {
     className: "t3-section-menu-icon",
@@ -4328,26 +4364,46 @@ function threeDotMenuIcon(jsx) {
 
 function sectionActionButtons(jsx, id) {
   const isOpen = state.openMenu?.id === id;
+  const openKind = isOpen ? (state.openMenu?.kind ?? "options") : null;
   return jsx("span", {
     className: "t3-section-actions",
     "data-menu-open": isOpen ? "true" : "false",
-    children: jsx("button", {
-      type: "button",
-      className: "t3-section-action-btn t3-section-menu-btn",
-      "data-t3-section-menu": id,
-      "aria-haspopup": "menu",
-      "aria-expanded": isOpen,
-      "aria-label": "Section options",
-      title: "Section options",
-      draggable: false,
-      onClick: (event) => {
-        event.stopPropagation();
-        const rect = event.currentTarget?.getBoundingClientRect?.() ?? null;
-        event.currentTarget?.blur?.();
-        toggleSectionMenu(id, rect);
-      },
-      children: threeDotMenuIcon(jsx),
-    }, "menu"),
+    children: [
+      jsx("button", {
+        type: "button",
+        className: "t3-section-action-btn t3-section-sort-btn",
+        "data-t3-section-sort": id,
+        "aria-haspopup": "menu",
+        "aria-expanded": openKind === "sort",
+        "aria-label": "Sort section",
+        title: "Sort section",
+        draggable: false,
+        onClick: (event) => {
+          event.stopPropagation();
+          const rect = event.currentTarget?.getBoundingClientRect?.() ?? null;
+          event.currentTarget?.blur?.();
+          toggleSectionSortMenu(id, rect);
+        },
+        children: sortFilterIcon(jsx),
+      }, "sort"),
+      jsx("button", {
+        type: "button",
+        className: "t3-section-action-btn t3-section-menu-btn",
+        "data-t3-section-menu": id,
+        "aria-haspopup": "menu",
+        "aria-expanded": openKind === "options",
+        "aria-label": "Section options",
+        title: "Section options",
+        draggable: false,
+        onClick: (event) => {
+          event.stopPropagation();
+          const rect = event.currentTarget?.getBoundingClientRect?.() ?? null;
+          event.currentTarget?.blur?.();
+          toggleSectionMenu(id, rect, "options");
+        },
+        children: threeDotMenuIcon(jsx),
+      }, "menu"),
+    ],
   }, "actions");
 }
 

@@ -119,6 +119,7 @@ import {
   toggleSubagentsExpanded,
   toggleHideOrchestratorSuffix,
   toggleSectionMenu,
+  toggleSectionSortMenu,
   toggleThreadPinInGroup,
   unassignThreadFromCustomGroup,
 } from "../src/sidebar-sections.js";
@@ -1519,7 +1520,19 @@ test("sectionDragWrap renders hover three-dot menu button with no star icon acro
       const wrap = sectionDragWrap(jsx, id, "hdr");
       const actions = wrap.props.children[1];
       assert.ok(actions, `expected action wrapper for section ${id}`);
-      const menuBtn = actions.props.children;
+      const [sortBtn, menuBtn] = actions.props.children;
+      assert.equal(sortBtn.type, "button");
+      assert.equal(sortBtn.props["data-t3-section-sort"], id);
+      assert.equal(sortBtn.props["aria-haspopup"], "menu");
+      assert.equal(sortBtn.props["aria-expanded"], false);
+      assert.match(sortBtn.props.className, /\bt3-section-sort-btn\b/);
+      // Icon matches upstream Lucide list-filter icon next to search.
+      assert.equal(sortBtn.props.children.type, "svg");
+      assert.deepEqual(
+        sortBtn.props.children.props.children.map((p) => p.props.d),
+        ["M2 5h20", "M6 12h12", "M9 19h6"],
+      );
+
       assert.equal(menuBtn.type, "button");
       assert.equal(menuBtn.props["data-t3-section-menu"], id);
       assert.equal(menuBtn.props["aria-haspopup"], "menu");
@@ -1585,20 +1598,20 @@ test("section three-dot menu popover renders Pin/Compact/Rename/Delete and Renam
     const grp = createCustomGroup("Alpha Ops");
     const customSec = customSectionId(grp.id);
 
-    // 1. Unified model: built-in section ("pending") has Pin + Compact + Hide 'Orchestrator' suffix + Sort options (no Rename/Delete).
+    // 1. Unified model: built-in section ("pending") has Pin + Compact + Hide 'Orchestrator' suffix (no Sort / Rename / Delete).
     toggleSectionMenu("pending", { top: 20, right: 220, bottom: 52, left: 198 });
     let tree = render();
     let popover = tree.props.children;
     assert.equal(popover.props["data-t3-section-menu-popover"], "pending");
     let menuActions = popover.props.children.map((el) => el.props["data-t3-menu-action"]).filter(Boolean);
-    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix", "sort-status", "sort-alphabetical", "sort-custom"]);
+    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix"]);
 
-    // 2. Built-in section ("orchestrators") menu has Pin + Compact + Hide 'Orchestrator' suffix + Sort options.
+    // 2. Built-in section ("orchestrators") menu has Pin + Compact + Hide 'Orchestrator' suffix.
     toggleSectionMenu("orchestrators", { top: 80, right: 220, bottom: 112, left: 198 });
     tree = render();
     popover = tree.props.children;
     menuActions = popover.props.children.map((el) => el.props["data-t3-menu-action"]).filter(Boolean);
-    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix", "sort-status", "sort-alphabetical", "sort-custom"]);
+    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix"]);
     // Clicking Compact toggles orchestrators compact off and closes menu.
     const orchCompactItem = popover.props.children.find((el) => el.props["data-t3-menu-action"] === "compact");
     assert.equal(orchCompactItem.props["aria-checked"], true);
@@ -1606,12 +1619,12 @@ test("section three-dot menu popover renders Pin/Compact/Rename/Delete and Renam
     assert.equal(isSectionCompact("orchestrators"), false);
     assert.equal(getSidebarState().openMenu, null);
 
-    // 3. Custom group menu has Pin + Compact + Hide 'Orchestrator' suffix + Sort options + Change icon + Rename + Delete.
+    // 3. Custom group menu has Pin + Compact + Hide 'Orchestrator' suffix + Change icon + Rename + Delete (Sort is in its own hover icon).
     toggleSectionMenu(customSec, { top: 120, right: 220, bottom: 152, left: 198 });
     tree = render();
     popover = tree.props.children;
     menuActions = popover.props.children.map((el) => el.props["data-t3-menu-action"]).filter(Boolean);
-    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix", "sort-status", "sort-alphabetical", "sort-custom", "change-icon", "rename", "delete"]);
+    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix", "change-icon", "rename", "delete"]);
     const deleteItem = popover.props.children.find((el) => el.props["data-t3-menu-action"] === "delete");
     assert.match(deleteItem.props.className, /\bt3-section-menu-item-danger\b/);
 
@@ -4754,7 +4767,7 @@ test("mo-i2ozli: per-group sort modes persist and sort by status, alphabetical, 
     });
     assert.deepEqual(partitioned.active.map((t) => t.id), ["t-a", "t-z"]);
 
-    // Three-dot menu renders Sort by options and clicking switches mode
+    // Hover sort icon opens dedicated Sort by popover, and triple-dot options menu omits sort items (mo-ag3m7e)
     let stateIdx = 0;
     const states = [];
     const fakeReact = {
@@ -4768,10 +4781,25 @@ test("mo-i2ozli: per-group sort modes persist and sort by status, alphabetical, 
       useSyncExternalStore(_sub, getSnap) { return getSnap(); },
     };
     const jsx = (type, props, key) => ({ type, props, key });
+    // Triple-dot options menu must NOT contain sort items.
     toggleSectionMenu("everything", { top: 40, right: 220, bottom: 72, left: 198 });
+    stateIdx = 0;
+    const optionsTree = CustomGroupCreator({ React: fakeReact, jsx });
+    const optionsPopover = optionsTree.props.children;
+    assert.equal(optionsPopover.props["data-t3-section-menu-kind"], "options");
+    assert.equal(
+      optionsPopover.props.children.some((el) => String(el.props["data-t3-menu-action"] || "").startsWith("sort-")),
+      false,
+    );
+
+    // Switching directly to sort popover on same section switches kind cleanly.
+    toggleSectionSortMenu("everything", { top: 40, right: 196, bottom: 72, left: 174 });
+    assert.equal(getSidebarState().openMenu?.id, "everything");
+    assert.equal(getSidebarState().openMenu?.kind, "sort");
     stateIdx = 0;
     const tree = CustomGroupCreator({ React: fakeReact, jsx });
     const popover = tree.props.children;
+    assert.equal(popover.props["data-t3-section-menu-kind"], "sort");
     const sortAlphaBtn = popover.props.children.find((el) => el.props["data-t3-menu-action"] === "sort-alphabetical");
     const sortCustomBtn = popover.props.children.find((el) => el.props["data-t3-menu-action"] === "sort-custom");
     assert.equal(sortCustomBtn.props["aria-checked"], true);
