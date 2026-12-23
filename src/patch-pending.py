@@ -27,7 +27,7 @@ def patch_pending(patch, add_module):
     'partitionSidebarThreads,customSectionId,customHeaderKey,customGroupThreadRow,'
     'customGroupEmptyRow,customGroupCreatorRow,isOrchestratorThread,isInboxThread,'
     'formatOrchestratorDisplayTitle,applyOrchestratorDisplayTitle,shouldHideOrchestratorSuffix,'
-    'normaliseSectionId,applyPinnedAndManualThreadOrder,inboxTopRow,isSectionCompact,'
+    'normaliseSectionId,applyPinnedAndManualThreadOrder,applySectionSortMode,inboxTopRow,isSectionCompact,'
     'orchestratorCardLayout,nestedChildCardLayout,isNestedChildShelf,orchestratorParentRow,'
     'orchestratorChildrenGroup,orchestratorChildRow,renderOrchestratorTree,'
     'appendCustomGroupContextMenu,unassignThreadFromCustomGroup,toggleThreadPinInGroup,'

@@ -11,6 +11,11 @@ export const orchestratorGroupsKey = "t3code:sidebar:orchestrator-groups:v1";
 export const subagentsExpandedKey = "t3code:sidebar:subagents-expanded:v1";
 export const compactSectionsKey = "t3code:sidebar:compact-sections:v1";
 export const threadOrderKey = "t3code:sidebar:thread-order:v1";
+export const sectionSortModesKey = "t3code:sidebar:section-sort-modes:v1";
+
+export const SORT_MODES = Object.freeze(["status", "alphabetical", "custom"]);
+export const DEFAULT_SORT_MODE = "custom";
+const VALID_SORT_MODE_SET = new Set(SORT_MODES);
 
 export const sectionDragType = "application/x-t3-sidebar-section";
 export const threadDragType = "application/x-t3-sidebar-thread";
@@ -466,6 +471,7 @@ function loadInitialState() {
     subagentsExpanded: normaliseOrchestratorExpanded(readJson(subagentsExpandedKey)),
     compactSections: normaliseCompactSections(readJson(compactSectionsKey)),
     threadOrder: normaliseThreadOrder(readJson(threadOrderKey), mergedCustomGroups.groups),
+    sectionSortModes: normaliseSectionSortModes(readJson(sectionSortModesKey), mergedCustomGroups.groups),
     openMenu: null,
     renamingGroupId: null,
     iconPickerGroupId: null,
@@ -573,6 +579,7 @@ function update(next, { userAction = true } = {}) {
   if (next.subagentsExpanded) writeJson(subagentsExpandedKey, state.subagentsExpanded);
   if (next.compactSections) writeJson(compactSectionsKey, state.compactSections);
   if (next.threadOrder) writeJson(threadOrderKey, state.threadOrder);
+  if (next.sectionSortModes) writeJson(sectionSortModesKey, state.sectionSortModes);
   for (const listener of listeners) listener();
 }
 
@@ -1099,6 +1106,183 @@ export function applyPinnedAndManualThreadOrder(
   const orderedPinned = applyManualThreadOrder(pinnedItems, pinnedKeys, getKey);
   const orderedUnpinned = applyManualThreadOrder(unpinnedItems, manualKeys, getKey);
   return [...orderedPinned, ...orderedUnpinned];
+}
+
+const observedStatusChanged = new Map();
+
+export function normaliseSectionSortModes(raw, groups = []) {
+  const result = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return result;
+  const known = new Set(allKnownSectionIds(groups));
+  for (const [rawId, mode] of Object.entries(raw)) {
+    const id = normaliseCompactSectionId(rawId);
+    if (!id || !known.has(id)) continue;
+    if (typeof mode === "string" && VALID_SORT_MODE_SET.has(mode)) {
+      result[id] = mode;
+    }
+  }
+  return result;
+}
+
+export function getSectionSortMode(sectionId, sectionSortModes = state.sectionSortModes) {
+  const id = normaliseCompactSectionId(sectionId);
+  if (!id || !sectionSortModes || typeof sectionSortModes !== "object") return DEFAULT_SORT_MODE;
+  const mode = sectionSortModes[id];
+  return typeof mode === "string" && VALID_SORT_MODE_SET.has(mode) ? mode : DEFAULT_SORT_MODE;
+}
+
+export function setSectionSortMode(sectionId, mode) {
+  const id = normaliseCompactSectionId(sectionId);
+  if (!id || typeof mode !== "string" || !VALID_SORT_MODE_SET.has(mode)) return false;
+  const known = allKnownSectionIds(state.customGroups.groups);
+  if (!known.includes(id)) return false;
+  const nextModes = { ...state.sectionSortModes, [id]: mode };
+  update({ sectionSortModes: nextModes });
+  return true;
+}
+
+function toTimestampMs(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+// Status priority buckets (lower sorts first):
+// 0 = input required / pending
+// 1 = failed / error
+// 2 = working / running
+// 3 = done / idle
+export function getThreadStatusBucket(thread, key, pendingKeys = null) {
+  if (
+    (pendingKeys && typeof pendingKeys.has === "function" && key && pendingKeys.has(key)) ||
+    Boolean(thread?.hasPendingApprovals) ||
+    Boolean(thread?.hasPendingUserInput)
+  ) {
+    return 0;
+  }
+  const latestRunStatus = String(thread?.latestRun?.status ?? thread?.runtime?.latestRun?.status ?? "").toLowerCase();
+  const threadStatus = String(thread?.status ?? thread?.runtime?.status ?? "").toLowerCase();
+  if (
+    latestRunStatus === "failed" ||
+    latestRunStatus === "error" ||
+    threadStatus === "failed" ||
+    threadStatus === "error"
+  ) {
+    return 1;
+  }
+  const activeRunId = thread?.activeRunId ?? thread?.runtime?.activeRunId ?? null;
+  if (
+    activeRunId != null ||
+    latestRunStatus === "running" ||
+    latestRunStatus === "working" ||
+    latestRunStatus === "in_progress" ||
+    threadStatus === "running" ||
+    threadStatus === "working" ||
+    threadStatus === "in_progress"
+  ) {
+    return 2;
+  }
+  return 3;
+}
+
+export function getThreadStatusChangedAt(thread, key, statusBucket, statusChangedMap = observedStatusChanged) {
+  const explicit = toTimestampMs(thread?.statusChangedAt);
+  const fallback =
+    explicit ||
+    toTimestampMs(thread?.latestRun?.updatedAt) ||
+    toTimestampMs(thread?.latestTurn?.completedAt) ||
+    toTimestampMs(thread?.updatedAt) ||
+    toTimestampMs(thread?.createdAt);
+  if (statusChangedMap && key) {
+    const prev = statusChangedMap.get(key);
+    if (!prev || prev.bucket !== statusBucket) {
+      const changedAt = explicit || fallback || Date.now();
+      statusChangedMap.set(key, { bucket: statusBucket, changedAt });
+      return changedAt;
+    }
+    return explicit || prev.changedAt || fallback;
+  }
+  return fallback;
+}
+
+function getThreadSortTitle(thread, hideOrchSuffix = false) {
+  const raw = typeof thread?.title === "string" ? thread.title : "";
+  if (hideOrchSuffix && isOrchestratorThread(thread)) {
+    return formatOrchestratorDisplayTitle(raw).trim();
+  }
+  return raw.trim();
+}
+
+export function applySectionSortMode(
+  items,
+  sectionId,
+  {
+    sortMode = DEFAULT_SORT_MODE,
+    sectionSortModes = state.sectionSortModes,
+    pinnedThreads = state.pinnedThreads,
+    threadOrder = state.threadOrder,
+    pendingKeys = null,
+    hideOrchestratorSuffix = false,
+    getKey = (item) => item?.key ?? `${item.environmentId}:${item.id}`,
+    getThread = (item) => item?.thread ?? item,
+    statusChangedMap = observedStatusChanged,
+  } = {},
+) {
+  if (!Array.isArray(items) || items.length <= 1) return items;
+  const effectiveMode =
+    typeof sortMode === "string" && VALID_SORT_MODE_SET.has(sortMode) && sortMode !== DEFAULT_SORT_MODE
+      ? sortMode
+      : getSectionSortMode(sectionId, sectionSortModes);
+
+  if (effectiveMode === "custom") {
+    return applyPinnedAndManualThreadOrder(items, sectionId, pinnedThreads, threadOrder, getKey);
+  }
+
+  const pinnedKeys = getPinnedThreadsForSection(sectionId, pinnedThreads);
+  const pinnedSet = new Set(pinnedKeys);
+  const pinnedItems = [];
+  const unpinnedItems = [];
+  for (const item of items) {
+    const key = getKey(item);
+    if (pinnedSet.has(key)) pinnedItems.push(item);
+    else unpinnedItems.push(item);
+  }
+  const orderedPinned = pinnedItems.length > 1
+    ? applyManualThreadOrder(pinnedItems, pinnedKeys, getKey)
+    : pinnedItems;
+
+  const decorated = unpinnedItems.map((item) => {
+    const key = String(getKey(item) ?? "");
+    const thread = getThread(item);
+    if (effectiveMode === "alphabetical") {
+      return {
+        item,
+        key,
+        title: getThreadSortTitle(thread, hideOrchestratorSuffix),
+      };
+    }
+    const bucket = getThreadStatusBucket(thread, key, pendingKeys);
+    const changedAt = getThreadStatusChangedAt(thread, key, bucket, statusChangedMap);
+    return { item, key, bucket, changedAt };
+  });
+
+  if (effectiveMode === "alphabetical") {
+    decorated.sort((a, b) => {
+      const cmp = a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
+      return cmp !== 0 ? cmp : a.key.localeCompare(b.key);
+    });
+  } else {
+    decorated.sort((a, b) => {
+      if (a.bucket !== b.bucket) return a.bucket - b.bucket;
+      if (a.changedAt !== b.changedAt) return b.changedAt - a.changedAt;
+      return a.key.localeCompare(b.key);
+    });
+  }
+
+  return [...orderedPinned, ...decorated.map((d) => d.item)];
 }
 
 export function reorderThreadInSection(sectionId, sourceKey, targetKey, after = false, currentKeys = null) {
@@ -2007,6 +2191,8 @@ export function partitionSidebarThreads({
   subagentsExpanded = {},
   pinnedThreads = {},
   threadOrder = {},
+  sectionSortModes = {},
+  hideOrchestratorSuffix = {},
   routeKey = null,
   getKey = (thread) => `${thread.environmentId}:${thread.id}`,
 } = {}) {
@@ -2319,27 +2505,38 @@ export function partitionSidebarThreads({
   }
 
   for (const [groupId, entries] of customGroupThreads.entries()) {
+    const secId = customSectionId(groupId);
     const defaultSorted = sortThreadsOrchestratorFirst(entries);
     customGroupThreads.set(
       groupId,
-      applyPinnedAndManualThreadOrder(defaultSorted, customSectionId(groupId), pinnedThreads, threadOrder, (e) => e.key),
+      applySectionSortMode(defaultSorted, secId, {
+        sectionSortModes,
+        pinnedThreads,
+        threadOrder,
+        pendingKeys: placedPendingKeys,
+        hideOrchestratorSuffix: shouldHideOrchestratorSuffix(secId, hideOrchestratorSuffix),
+        getKey: (e) => e.key,
+        getThread: (e) => e.thread,
+      }),
     );
   }
 
-  const remainingSnoozed = applyPinnedAndManualThreadOrder(
-    placedSnoozedList,
-    "snoozed",
+  const remainingSnoozed = applySectionSortMode(placedSnoozedList, "snoozed", {
+    sectionSortModes,
     pinnedThreads,
     threadOrder,
+    pendingKeys: placedPendingKeys,
+    hideOrchestratorSuffix: shouldHideOrchestratorSuffix("snoozed", hideOrchestratorSuffix),
     getKey,
-  );
-  const remainingSettled = applyPinnedAndManualThreadOrder(
-    placedSettledList,
-    "settled",
+  });
+  const remainingSettled = applySectionSortMode(placedSettledList, "settled", {
+    sectionSortModes,
     pinnedThreads,
     threadOrder,
+    pendingKeys: placedPendingKeys,
+    hideOrchestratorSuffix: shouldHideOrchestratorSuffix("settled", hideOrchestratorSuffix),
     getKey,
-  );
+  });
   const settledKeys = new Set(remainingSettled.filter(Boolean).map(getKey));
 
   // Legacy default Pinned section is removed; always empty.
@@ -2783,12 +2980,18 @@ export function partitionSidebarThreads({
       orchestratorGroupsByKey.set(entry.key, buildOrchestratorGroup(entry));
     }
   }
-  const orchestratorGroups = applyPinnedAndManualThreadOrder(
+  const orchestratorGroups = applySectionSortMode(
     orchestratorEntries.map((entry) => orchestratorGroupsByKey.get(entry.key)),
     "orchestrators",
-    pinnedThreads,
-    threadOrder,
-    (g) => g.key,
+    {
+      sectionSortModes,
+      pinnedThreads,
+      threadOrder,
+      pendingKeys: placedPendingKeys,
+      hideOrchestratorSuffix: shouldHideOrchestratorSuffix("orchestrators", hideOrchestratorSuffix),
+      getKey: (g) => g.key,
+      getThread: (g) => g.thread,
+    },
   );
 
   const claimedKeys = new Set([
@@ -2799,27 +3002,37 @@ export function partitionSidebarThreads({
     ...nestedChildKeys,
   ]);
 
-  const remainingActive = applyPinnedAndManualThreadOrder(
+  const remainingActive = applySectionSortMode(
     sortThreadsOrchestratorFirst(
       placedActivePool
         .filter((entry) => !claimedKeys.has(entry.key))
         .map((entry) => entry.thread),
     ),
     "everything",
-    pinnedThreads,
-    threadOrder,
-    getKey,
+    {
+      sectionSortModes,
+      pinnedThreads,
+      threadOrder,
+      pendingKeys: placedPendingKeys,
+      hideOrchestratorSuffix: shouldHideOrchestratorSuffix("everything", hideOrchestratorSuffix),
+      getKey,
+    },
   );
-  const remainingWorking = applyPinnedAndManualThreadOrder(
+  const remainingWorking = applySectionSortMode(
     sortThreadsOrchestratorFirst(
       placedWorkingList
         .filter((entry) => !claimedKeys.has(entry.key))
         .map((entry) => entry.thread),
     ),
     "working",
-    pinnedThreads,
-    threadOrder,
-    getKey,
+    {
+      sectionSortModes,
+      pinnedThreads,
+      threadOrder,
+      pendingKeys: placedPendingKeys,
+      hideOrchestratorSuffix: shouldHideOrchestratorSuffix("working", hideOrchestratorSuffix),
+      getKey,
+    },
   );
 
   const renderedThreadKeys = collectRenderedThreadKeys({
@@ -3481,7 +3694,13 @@ function sectionMenuItems(jsx, id) {
   const pinned = isGroupPinned(id);
   const compact = isSectionCompact(id);
   const hideSuffix = shouldHideOrchestratorSuffix(id);
+  const sortMode = getSectionSortMode(id);
   const customId = parseCustomGroupId(id);
+  const sortOptions = [
+    { mode: "status", label: "Status" },
+    { mode: "alphabetical", label: "Alphabetical" },
+    { mode: "custom", label: "Custom" },
+  ];
   const items = [
     jsx("button", {
       type: "button",
@@ -3537,6 +3756,36 @@ function sectionMenuItems(jsx, id) {
         }, "check"),
       ],
     }, "hide-orchestrator-suffix"),
+    jsx("div", { className: "t3-section-menu-sep", role: "separator" }, "sort-sep"),
+    jsx("div", {
+      className: "t3-section-menu-group-label",
+      role: "presentation",
+      children: "Sort by",
+    }, "sort-label"),
+    ...sortOptions.map(({ mode, label }) => {
+      const active = sortMode === mode;
+      return jsx("button", {
+        type: "button",
+        role: "menuitemradio",
+        "aria-checked": active,
+        className: active ? "t3-section-menu-item t3-section-menu-item-active" : "t3-section-menu-item",
+        "data-t3-menu-action": `sort-${mode}`,
+        "data-t3-sort-mode": mode,
+        onClick: (event) => {
+          event.stopPropagation();
+          setSectionSortMode(id, mode);
+          closeSectionMenu();
+        },
+        children: [
+          jsx("span", { className: "t3-section-menu-item-label", children: label }, "label"),
+          jsx("span", {
+            className: active ? "t3-section-menu-check t3-section-menu-check-on" : "t3-section-menu-check",
+            "aria-hidden": true,
+            children: active ? "✓" : "",
+          }, "check"),
+        ],
+      }, `sort-${mode}`);
+    }),
   ];
   if (customId) {
     items.push(
