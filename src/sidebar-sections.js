@@ -3547,16 +3547,6 @@ export function orchestratorChildrenGroup(jsx, orchestratorKey, children) {
   }, `orch-branch:${orchestratorKey}`);
 }
 
-function pendingIndicatorDot(jsx, label = "Pending") {
-  return jsx("span", {
-    className: "t3-pending-indicator",
-    "data-t3-pending-indicator": "true",
-    role: "status",
-    "aria-label": label,
-    title: label,
-  }, "pending-indicator");
-}
-
 export function orchestratorChildRow(jsx, orchestratorKey, childKey, child, {
   isSubagent = false,
   compact = false,
@@ -3570,21 +3560,16 @@ export function orchestratorChildRow(jsx, orchestratorKey, childKey, child, {
 } = {}) {
   const count = Number(childCount) > 0 ? Number(childCount) : 0;
   const hasChildren = count > 0;
-  const pendingDot = isPending ? pendingIndicatorDot(jsx, "Pending") : null;
-  const mainNode = jsx("div", {
-    className: "t3-orchestrator-main",
-    title: originalTitle || undefined,
-    children: child,
-  }, "main");
   const content = hasChildren
     ? [
-        pendingDot,
         orchestratorToggleButton(jsx, childKey, expanded, count, true),
-        mainNode,
-      ].filter(Boolean)
-    : pendingDot
-      ? [pendingDot, mainNode]
-      : child;
+        jsx("div", {
+          className: "t3-orchestrator-main",
+          title: originalTitle || undefined,
+          children: child,
+        }, "main"),
+      ]
+    : child;
   const rowClasses = [
     "list-none",
     "t3-orchestrator-child",
