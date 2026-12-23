@@ -117,6 +117,8 @@ class PatcherTests(unittest.TestCase):
                 "reply-chips.css",
                 "composer-widget-slot.mjs",
                 "composer-widget-slot.css",
+                "right-panel-slot.mjs",
+                "right-panel-slot.css",
                 "momento-bridge.mjs",
                 "t3-composer-bridge.mjs",
             ):
@@ -128,6 +130,7 @@ class PatcherTests(unittest.TestCase):
             index_html = (dist / "index.html").read_text()
             self.assertIn('/assets/chat-splits.css', index_html)
             self.assertIn('/assets/reply-chips.css', index_html)
+            self.assertIn('/assets/right-panel-slot.css', index_html)
             self.assertIn('/assets/composer-widget-slot.css', index_html)
             self.assertIn('/assets/transcript-rail.css', index_html)
             self.assertNotIn('/assets/momento-bar.css', index_html)

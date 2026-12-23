@@ -122,7 +122,7 @@ test("GET /t3-infinity-config.json returns signed 200 empty defaultWidgets when 
     assert.equal(res.headers.get("cache-control"), "no-store");
 
     const bodyText = await res.text();
-    assert.deepEqual(JSON.parse(bodyText), { defaultWidgets: [] });
+    assert.deepEqual(JSON.parse(bodyText), { defaultWidgets: [], rightPanels: [] });
 
     const instance = res.headers.get(challengeHeader);
     const sig = Buffer.from(res.headers.get(proofHeader), "base64url");
@@ -212,6 +212,7 @@ test("GET /t3-infinity-config.json loads T3_INFINITY_CONFIG_FILE, merges T3_INFI
       assert.equal(res.status, 200);
       const payload = await res.json();
       assert.deepEqual(payload, {
+        rightPanels: [],
         defaultWidgets: [
           {
             widgetId: "board-dock",

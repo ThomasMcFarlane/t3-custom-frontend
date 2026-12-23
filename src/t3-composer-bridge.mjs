@@ -1,6 +1,7 @@
 export const WIDGET_PROTOCOL = "t3.widget.v1";
 export const RUNTIME_CONFIG_PATH = "/t3-infinity-config.json";
 export const DEFAULT_WIDGETS_STORAGE_KEY = "t3-infinity.defaultWidgets";
+export const RIGHT_PANELS_STORAGE_KEY = "t3-infinity.rightPanels";
 export const ALLOWED_WIDGET_SCOPES = Object.freeze(["inbox", "project", "thread"]);
 export const TIMELINE_MARKER_MESSAGE_TYPES = Object.freeze(["timeline_marker", "t3:timeline_marker"]);
 export const MAX_COMPOSER_TEXT_LENGTH = 65536;
@@ -10,7 +11,7 @@ const SAFE_MARKER_ICON_URL_PATTERN =
   /^(?:https?:\/\/|data:image\/(?:png|svg\+xml|webp|x-icon|vnd\.microsoft\.icon);base64,)/i;
 const UNSAFE_MARKER_ID_PATTERN = /[\u0000-\u001f\u007f]/;
 const ORCHESTRATOR_SCOPE_TITLE_PATTERN = /\bOrchestrator$/i;
-const WIDGET_URL_TEMPLATE_TOKEN_PATTERN = /\{(scope|project|threadId|environmentId|chatKey)\}/g;
+const WIDGET_URL_TEMPLATE_TOKEN_PATTERN = /\{(scope|project|threadId|environmentId|chatKey|theme|origin)\}/g;
 
 export function isSafeHttpUrlTemplate(rawUrl) {
   if (typeof rawUrl !== "string") return null;
@@ -52,12 +53,16 @@ export function expandWidgetUrlTemplate(templateUrl, context = {}) {
 
   const scope = deriveWidgetScope(context);
   const project = context.project ?? context.projectKey ?? context.projectName ?? "";
+  const theme = context.theme === "light" ? "light" : "dark";
+  const origin = context.origin ?? globalThis.window?.location?.origin ?? "";
   const replacements = {
     scope,
     project: String(project ?? ""),
     threadId: String(context.threadId ?? ""),
     environmentId: String(context.environmentId ?? ""),
     chatKey: String(context.chatKey ?? ""),
+    theme,
+    origin: String(origin ?? ""),
   };
 
   return trimmed.replace(WIDGET_URL_TEMPLATE_TOKEN_PATTERN, (_, key) =>
@@ -170,6 +175,100 @@ export function mergeDefaultWidgetLists(...lists) {
         order.push(validated.widgetId);
       }
       byId.set(validated.widgetId, validated);
+    }
+  }
+  return Object.freeze(order.map((id) => byId.get(id)));
+}
+
+export function validateRightPanelEntry(rawEntry) {
+  if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) return null;
+
+  const rawId = typeof rawEntry.id === "string"
+    ? rawEntry.id.trim()
+    : typeof rawEntry.widgetId === "string"
+      ? rawEntry.widgetId.trim()
+      : "";
+  if (!rawId || rawId.length > 256 || UNSAFE_MARKER_ID_PATTERN.test(rawId)) return null;
+
+  const safeUrl = isSafeHttpUrlTemplate(rawEntry.url);
+  if (!safeUrl) return null;
+
+  if (rawEntry.title !== undefined && rawEntry.title !== null && typeof rawEntry.title !== "string") {
+    return null;
+  }
+  const title = (typeof rawEntry.title === "string" ? rawEntry.title.trim() : "") || rawId;
+
+  let icon;
+  if (rawEntry.icon !== undefined && rawEntry.icon !== null) {
+    if (typeof rawEntry.icon !== "string") return null;
+    const trimmedIcon = rawEntry.icon.trim();
+    if (trimmedIcon && !UNSAFE_MARKER_ID_PATTERN.test(trimmedIcon) && !/^javascript:/i.test(trimmedIcon)) {
+      icon = trimmedIcon.slice(0, 256);
+    }
+  }
+
+  let scopes;
+  if (rawEntry.scopes !== undefined && rawEntry.scopes !== null) {
+    if (!Array.isArray(rawEntry.scopes)) return null;
+    const seen = new Set();
+    const validScopes = [];
+    for (const scope of rawEntry.scopes) {
+      if (typeof scope !== "string") continue;
+      const trimmedScope = scope.trim();
+      if (ALLOWED_WIDGET_SCOPES.includes(trimmedScope) && !seen.has(trimmedScope)) {
+        seen.add(trimmedScope);
+        validScopes.push(trimmedScope);
+      }
+    }
+    scopes = Object.freeze(validScopes);
+  }
+
+  const entry = {
+    id: rawId,
+    title,
+    url: safeUrl,
+  };
+  if (icon !== undefined) entry.icon = icon;
+  if (scopes !== undefined) entry.scopes = scopes;
+  return Object.freeze(entry);
+}
+
+export function extractRightPanelsFromPayload(payload) {
+  let rawEntries = [];
+  if (Array.isArray(payload)) {
+    rawEntries = payload;
+  } else if (payload && typeof payload === "object") {
+    if (Array.isArray(payload.rightPanels)) {
+      rawEntries = rawEntries.concat(payload.rightPanels);
+    }
+    if (Array.isArray(payload.defaultRightPanels)) {
+      rawEntries = rawEntries.concat(payload.defaultRightPanels);
+    }
+  } else {
+    return Object.freeze([]);
+  }
+
+  const byId = new Map();
+  for (const raw of rawEntries) {
+    const validated = validateRightPanelEntry(raw);
+    if (!validated) continue;
+    byId.set(validated.id, validated);
+  }
+  return Object.freeze([...byId.values()]);
+}
+
+export function mergeRightPanelLists(...lists) {
+  const order = [];
+  const byId = new Map();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) {
+      const validated = validateRightPanelEntry(raw);
+      if (!validated) continue;
+      if (!byId.has(validated.id)) {
+        order.push(validated.id);
+      }
+      byId.set(validated.id, validated);
     }
   }
   return Object.freeze(order.map((id) => byId.get(id)));

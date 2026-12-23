@@ -154,6 +154,10 @@ def patch_chat(code: str) -> str:
         '(0,$.jsx)(ComposerWidgetSlot,{React:Z,jsx:$.jsx,chatKey:O,environmentId:a,threadId:o,'
         'workspacePath:ys??qr?.worktreePath??po?.workspaceRoot??null,'
         'projectKey:po?.repositoryIdentity?.nameWithOwner??po?.repositoryIdentity?.slug??null,'
+        'projectName:po?.title??null,threadTitle:qr?.title??null}),'
+        '(0,$.jsx)(RightPanelHost,{React:Z,jsx:$.jsx,chatKey:O,environmentId:a,threadId:o,'
+        'workspacePath:ys??qr?.worktreePath??po?.workspaceRoot??null,'
+        'projectKey:po?.repositoryIdentity?.nameWithOwner??po?.repositoryIdentity?.slug??null,'
         'projectName:po?.title??null,threadTitle:qr?.title??null}),Mv,qv,Yv]}),'
         't[779]=Tu,t[780]=jv,t[781]=Mv,t[782]=qv,'
         't[901]=O,t[902]=a,t[903]=o,t[904]=ys,t[905]=po,t[906]=qr,t[783]=Xv):Xv=t[783]',
@@ -167,6 +171,7 @@ def patch_chat(code: str) -> str:
     return (
         'import {ownsSplitEvent,splitBreadcrumb} from "./chat-splits.mjs";\n'
         'import {ComposerWidgetSlot} from "./composer-widget-slot.mjs";\n'
+        'import {RightPanelHost} from "./right-panel-slot.mjs";\n'
         + code
     )
 
@@ -186,6 +191,8 @@ def apply_splits(dist: Path, write_changed) -> None:
         "reply-chips.css",
         "composer-widget-slot.mjs",
         "composer-widget-slot.css",
+        "right-panel-slot.mjs",
+        "right-panel-slot.css",
         "momento-bridge.mjs",
         "t3-composer-bridge.mjs",
         "widget-attention.mjs",
@@ -198,6 +205,7 @@ def apply_splits(dist: Path, write_changed) -> None:
         '    <link rel="stylesheet" href="/assets/chat-splits.css">\n'
         '    <link rel="stylesheet" href="/assets/reply-chips.css">\n'
         '    <link rel="stylesheet" href="/assets/composer-widget-slot.css">\n'
+        '    <link rel="stylesheet" href="/assets/right-panel-slot.css">\n'
         '    <link rel="stylesheet" href="/assets/reload-guard.css">\n'
         '    <link rel="stylesheet" href="/assets/transcript-rail.css">\n'
         '  </head>',

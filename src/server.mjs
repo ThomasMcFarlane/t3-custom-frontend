@@ -10,12 +10,14 @@ import {
 import {
   RUNTIME_CONFIG_PATH,
   extractDefaultWidgetsFromPayload,
+  extractRightPanelsFromPayload,
   mergeDefaultWidgetLists,
+  mergeRightPanelLists,
 } from "./t3-composer-bridge.mjs";
 
 const {
   ASSET_DIR, FRONTEND_HOST, FRONTEND_PORT, METRICS_PORT, SIGNING_KEY_FILE,
-  T3_INFINITY_CONFIG_FILE, T3_INFINITY_DEFAULT_WIDGETS,
+  T3_INFINITY_CONFIG_FILE, T3_INFINITY_DEFAULT_WIDGETS, T3_INFINITY_RIGHT_PANELS,
 } = process.env;
 const configFilePath = T3_INFINITY_CONFIG_FILE || "/etc/t3-infinity/config.json";
 const assetDir = ASSET_DIR ?? "/assets";
@@ -88,10 +90,13 @@ heartbeat.unref();
 
 function loadRuntimeConfig() {
   let fileWidgets = [];
+  let fileRightPanels = [];
   if (configFilePath) {
     try {
       const rawFile = readFileSync(configFilePath, "utf8");
-      fileWidgets = extractDefaultWidgetsFromPayload(JSON.parse(rawFile));
+      const parsedFile = JSON.parse(rawFile);
+      fileWidgets = extractDefaultWidgetsFromPayload(parsedFile);
+      fileRightPanels = extractRightPanelsFromPayload(parsedFile);
     } catch (error) {
       if (error?.code !== "ENOENT") {
         console.warn(`t3-infinity: failed to load config file ${configFilePath}: ${error?.message ?? error}`);
@@ -108,8 +113,18 @@ function loadRuntimeConfig() {
     }
   }
 
+  let envRightPanels = [];
+  if (typeof T3_INFINITY_RIGHT_PANELS === "string" && T3_INFINITY_RIGHT_PANELS.trim()) {
+    try {
+      envRightPanels = extractRightPanelsFromPayload(JSON.parse(T3_INFINITY_RIGHT_PANELS));
+    } catch (error) {
+      console.warn(`t3-infinity: failed to parse T3_INFINITY_RIGHT_PANELS: ${error?.message ?? error}`);
+    }
+  }
+
   const defaultWidgets = mergeDefaultWidgetLists(fileWidgets, envWidgets);
-  return { defaultWidgets };
+  const rightPanels = mergeRightPanelLists(fileRightPanels, envRightPanels);
+  return { defaultWidgets, rightPanels };
 }
 
 function sendRuntimeConfig(response, challenge, target) {
