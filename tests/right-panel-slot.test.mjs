@@ -12,7 +12,12 @@ import {
   resolveRightPanelUrl,
   validateRightPanelEntry,
 } from "../src/right-panel-slot.mjs";
-import { expandWidgetUrlTemplate } from "../src/t3-composer-bridge.mjs";
+import {
+  buildComposerResultMessage,
+  claimComposerMessageEvent,
+  expandWidgetUrlTemplate,
+} from "../src/t3-composer-bridge.mjs";
+import { buildEmbedUrl } from "../src/composer-widget-slot.mjs";
 
 test("validateRightPanelEntry accepts valid descriptors and rejects unsafe inputs", () => {
   const valid = validateRightPanelEntry({
@@ -428,4 +433,107 @@ test("RightPanelHost tags iframe with data-t3-composer-embed-origin so global li
     data: { protocol: WIDGET_PROTOCOL, type: "t3:composer_submit", requestId: "no-dup-1", text: "Hello" },
   });
   assert.equal(listenerSent, 0);
+  assert.equal(typeof iframeNode.props.onLoad, "function");
+});
+
+test("mo-2un1zv: composer ack hardening prevents double-handling, preserves result envelope, and appends parentOrigin", async () => {
+  // 1. buildComposerResultMessage never lets result fields overwrite protocol/type/requestId/ok.
+  const ack = buildComposerResultMessage({
+    protocol: WIDGET_PROTOCOL,
+    requestId: "answer-moq-99",
+    result: {
+      protocol: "wrong.proto",
+      type: "t3:send_message_result",
+      requestId: "wrong-id",
+      ok: true,
+      action: "send",
+    },
+  });
+  assert.deepEqual(ack, {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:composer_result",
+    requestId: "answer-moq-99",
+    ok: true,
+    action: "send",
+  });
+
+  const nonBoolOk = buildComposerResultMessage({
+    protocol: WIDGET_PROTOCOL,
+    requestId: "answer-moq-100",
+    result: { ok: "yes" },
+  });
+  assert.equal(nonBoolOk.ok, false);
+  assert.equal(nonBoolOk.error, "Delivery failed");
+
+  // 2. claimComposerMessageEvent guarantees a single MessageEvent is handled at most once.
+  const posted = [];
+  const iframe = {
+    contentWindow: {
+      postMessage(data, origin) {
+        posted.push({ data, origin });
+      },
+    },
+  };
+  let deliveries = 0;
+  const sharedEvent = {
+    origin: "https://widgets.example.com",
+    source: iframe.contentWindow,
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:composer_submit",
+      requestId: "answer-moq-once",
+      text: "Deliver once",
+    },
+  };
+  assert.equal(claimComposerMessageEvent({}), true);
+  await handleRightPanelMessage(sharedEvent, {
+    iframe,
+    expectedOrigin: "https://widgets.example.com",
+    widgetId: "tasks",
+    chatKey: "hq0:thr-1",
+    composerDeliver: async () => {
+      deliveries += 1;
+      return { ok: true, action: "send", type: "should-not-win" };
+    },
+  });
+  await handleRightPanelMessage(sharedEvent, {
+    iframe,
+    expectedOrigin: "https://widgets.example.com",
+    widgetId: "tasks",
+    chatKey: "hq0:thr-1",
+    composerDeliver: async () => {
+      deliveries += 1;
+      return { ok: false, error: "duplicate_request" };
+    },
+  });
+  assert.equal(deliveries, 1);
+  assert.equal(posted.length, 1);
+  assert.deepEqual(posted[0].data, {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:composer_result",
+    requestId: "answer-moq-once",
+    ok: true,
+    action: "send",
+  });
+
+  // 3. resolveRightPanelUrl and buildEmbedUrl append parentOrigin without clobbering explicit values.
+  const panelUrl = resolveRightPanelUrl(
+    { id: "momento", title: "Momento", url: "https://momento.dynacom.dev/embed/panel?scope={scope}" },
+    { scope: "thread", origin: "http://100.69.199.83:5173" },
+  );
+  assert.equal(new URL(panelUrl.url).searchParams.get("parentOrigin"), "http://100.69.199.83:5173");
+
+  const embedUrl = buildEmbedUrl("https://momento.dynacom.dev/embed/pinned-feed", {
+    chatKey: "hq0:thr-1",
+    threadId: "thr-1",
+    parentOrigin: "http://100.69.199.83:5173",
+  });
+  assert.equal(new URL(embedUrl).searchParams.get("parentOrigin"), "http://100.69.199.83:5173");
+
+  const explicitParentUrl = buildEmbedUrl("https://momento.dynacom.dev/embed/pinned-feed?parentOrigin=t3code%3A%2F%2Fapp", {
+    chatKey: "hq0:thr-1",
+    threadId: "thr-1",
+    parentOrigin: "http://100.69.199.83:5173",
+  });
+  assert.equal(new URL(explicitParentUrl).searchParams.get("parentOrigin"), "t3code://app");
 });

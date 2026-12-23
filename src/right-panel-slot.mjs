@@ -3,6 +3,8 @@ import {
   RIGHT_PANELS_STORAGE_KEY,
   RUNTIME_CONFIG_PATH,
   WIDGET_PROTOCOL,
+  buildComposerResultMessage,
+  claimComposerMessageEvent,
   deliverComposerMessage,
   deriveWidgetScope,
   executeOpenThreadRequest,
@@ -75,6 +77,7 @@ export function filterRightPanelsByScope(panels, scope) {
 
 export function resolveRightPanelUrl(panel, context = {}) {
   if (!panel || typeof panel.url !== "string") return null;
+  const hostOrigin = context.origin ?? globalThis.window?.location?.origin ?? "";
   const expanded = expandWidgetUrlTemplate(panel.url, {
     scope: context.scope,
     project: context.projectKey ?? context.project ?? context.projectName ?? "",
@@ -84,10 +87,26 @@ export function resolveRightPanelUrl(panel, context = {}) {
     environmentId: context.environmentId ?? "",
     chatKey: context.chatKey ?? "",
     theme: context.theme === "light" ? "light" : "dark",
-    origin: context.origin ?? globalThis.window?.location?.origin ?? "",
+    origin: hostOrigin,
   });
   if (!expanded) return null;
-  return parseAllowedWidgetUrl(expanded);
+  const parsedAllowed = parseAllowedWidgetUrl(expanded);
+  if (!parsedAllowed) return null;
+  const cleanOrigin = typeof hostOrigin === "string" && hostOrigin.trim() && hostOrigin !== "null"
+    ? hostOrigin.trim()
+    : null;
+  if (cleanOrigin) {
+    try {
+      const urlObj = new URL(parsedAllowed.url);
+      if (!urlObj.searchParams.has("parentOrigin")) {
+        urlObj.searchParams.set("parentOrigin", cleanOrigin);
+        return { url: urlObj.href, origin: parsedAllowed.origin };
+      }
+    } catch {
+      // Keep original parsed URL.
+    }
+  }
+  return parsedAllowed;
 }
 
 export function buildRightPanelContextMessage({
@@ -176,6 +195,7 @@ export async function handleRightPanelMessage(event, {
     type === "t3:send_message" ||
     type === "t3:draft_message"
   ) {
+    if (!claimComposerMessageEvent(event)) return true;
     const requestId = normaliseRequestId(event.data.requestId);
     const action = type === "t3:draft_message" ? "draft" : "send";
     let result;
@@ -194,15 +214,15 @@ export async function handleRightPanelMessage(event, {
     } catch (err) {
       result = { ok: false, error: err?.message || "Delivery failed" };
     }
-    if (!result || typeof result !== "object") {
-      result = { ok: false, error: "Delivery failed" };
-    }
-    postToPanel(sourceWindow, targetOrigin, {
-      protocol: WIDGET_PROTOCOL,
-      type: "t3:composer_result",
-      requestId,
-      ...result,
-    });
+    postToPanel(
+      sourceWindow,
+      targetOrigin,
+      buildComposerResultMessage({
+        protocol: WIDGET_PROTOCOL,
+        requestId,
+        result,
+      }),
+    );
     return true;
   }
 
@@ -423,6 +443,12 @@ export function RightPanelHost({
             title: activePanel.title,
             "data-t3-composer-embed-origin": resolvedPanel.origin,
             sandbox: "allow-scripts allow-same-origin allow-forms allow-popups",
+            onLoad: () => {
+              const frame = iframeRef.current;
+              if (frame?.contentWindow && activeOriginRef.current) {
+                postToPanel(frame.contentWindow, activeOriginRef.current, currentContext);
+              }
+            },
           })
         : null,
     ],

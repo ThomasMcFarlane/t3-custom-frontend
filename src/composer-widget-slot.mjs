@@ -3,6 +3,8 @@ import {
   DEFAULT_WIDGETS_STORAGE_KEY,
   RUNTIME_CONFIG_PATH,
   WIDGET_PROTOCOL,
+  buildComposerResultMessage,
+  claimComposerMessageEvent,
   deliverComposerMessage,
   deriveWidgetScope,
   executeOpenThreadRequest,
@@ -195,6 +197,7 @@ export function buildEmbedUrl(baseUrl, {
   threadTitle = "",
   scope = null,
   theme = "dark",
+  parentOrigin = null,
 } = {}) {
   const parsed = new URL(baseUrl);
   const project = projectKey || projectName || "";
@@ -211,6 +214,16 @@ export function buildEmbedUrl(baseUrl, {
   parsed.searchParams.set("project", project);
   parsed.searchParams.set("title", threadTitle ?? "");
   parsed.searchParams.set("theme", theme === "light" ? "light" : "dark");
+  const resolvedParentOrigin = typeof parentOrigin === "string" && parentOrigin.trim() && parentOrigin !== "null"
+    ? parentOrigin.trim()
+    : typeof globalThis.window?.location?.origin === "string"
+      && globalThis.window.location.origin.trim()
+      && globalThis.window.location.origin !== "null"
+      ? globalThis.window.location.origin.trim()
+      : null;
+  if (resolvedParentOrigin && !parsed.searchParams.has("parentOrigin")) {
+    parsed.searchParams.set("parentOrigin", resolvedParentOrigin);
+  }
   return parsed.href;
 }
 
@@ -1034,6 +1047,7 @@ export function handleEmbedWidgetMessage(event, {
     data.type === "t3:draft_message" ||
     data.type === "t3:composer_submit"
   ) {
+    if (!claimComposerMessageEvent(event)) return true;
     const requestId = normaliseRequestId(data.requestId);
     const outcome = deliverComposerMessage({
       action: data.type === "t3:draft_message" ? "draft" : "send",
@@ -1048,12 +1062,15 @@ export function handleEmbedWidgetMessage(event, {
     });
 
     const sendAck = (result) => {
-      safePostToEmbed(iframeWindow, widgetOrigin, {
-        protocol: WIDGET_PROTOCOL,
-        type: "t3:composer_result",
-        requestId,
-        ...result,
-      });
+      safePostToEmbed(
+        iframeWindow,
+        widgetOrigin,
+        buildComposerResultMessage({
+          protocol: WIDGET_PROTOCOL,
+          requestId,
+          result,
+        }),
+      );
     };
 
     if (outcome && typeof outcome.then === "function") {
