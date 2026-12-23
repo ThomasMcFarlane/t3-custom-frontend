@@ -18,8 +18,12 @@ import {
   WIDGET_PROTOCOL,
 } from "../src/t3-composer-bridge.mjs";
 import {
+  T3TranscriptRail,
+  buildProjectLookup,
   detectInboxThread,
+  faviconLookupKey,
   mapT3RowsToRailEntries,
+  resolveProjectIconUrl,
 } from "../src/t3-transcript-rail.mjs";
 
 function createMemoryStorage() {
@@ -375,6 +379,12 @@ test("mapT3RowsToRailEntries enforces 4-tier attribution on Inbox and ticks-only
 test("isSafeIconUrl and generateMonogramSvg produce safe deterministic output", () => {
   assert.equal(isSafeIconUrl("https://example.com/a.png"), true);
   assert.equal(isSafeIconUrl("data:image/png;base64,abc"), true);
+  assert.equal(isSafeIconUrl("data:image/jpeg;base64,abc"), true);
+  assert.equal(isSafeIconUrl("data:image/gif;base64,abc"), true);
+  assert.equal(isSafeIconUrl("data:image/avif;base64,abc"), true);
+  assert.equal(isSafeIconUrl("/api/assets/favicon.png"), true);
+  assert.equal(isSafeIconUrl("blob:http://100.69.199.83:5173/abc-123"), true);
+  assert.equal(isSafeIconUrl("//evil.example.com/a.png"), false);
   assert.equal(isSafeIconUrl("javascript:alert(1)"), false);
   assert.equal(isSafeIconUrl("data:text/html;base64,abc"), false);
 
@@ -455,4 +465,328 @@ test("mapT3RowsToRailEntries attributes user-role cross-thread agent messages an
   assert.equal(model.srcTurns[0].source.summary, "PR #45 merged and live.");
   assert.equal(model.srcTurns[1].source.sourceId, "DynacomSolutions/Momento");
   assert.equal(model.srcTurns[1].source.summary, "Building /embed/panel now.");
+});
+
+test("resolveProjectIconUrl supports async resolvedFavicons, workspace-derived slugs, and multi-env fallback (mo-z2zyvl)", () => {
+  const projects = [
+    {
+      id: "proj-mo-hq1",
+      environmentId: "hq1",
+      title: "Momento",
+      workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/Momento",
+      faviconPath: null,
+    },
+    {
+      id: "proj-mo-hq0",
+      environmentId: "hq0",
+      title: "Momento",
+      workspaceRoot: "/home/Storage/Projects/repositories/.worktrees/DynacomSolutions/t1/Momento",
+      faviconPath: "favicon.png",
+    },
+  ];
+  const lookup = buildProjectLookup(projects);
+  assert.equal(lookup.findAll({ projectKey: "DynacomSolutions/Momento" }).length, 2);
+
+  // When hq1 has no cached favicon, falls back to hq0's resolved favicon from atom subscription.
+  const resolvedFavicons = new Map([
+    [faviconLookupKey(projects[1]), "/api/assets/momento-favicon.png"],
+  ]);
+  const url = resolveProjectIconUrl({
+    source: { sourceId: "DynacomSolutions/Momento", projectKey: "DynacomSolutions/Momento", label: "Momento" },
+    projectLookup: lookup,
+    faviconCache: { peek: () => null },
+    resolvedFavicons,
+  });
+  assert.equal(url, "/api/assets/momento-favicon.png");
+
+  // Backslash protocol-relative bypass is rejected.
+  assert.equal(isSafeIconUrl("/\\evil.example.com/a.png"), false);
+  assert.equal(isSafeIconUrl("/api/assets/logo.png"), true);
+
+  // Two projects sharing a title in different orgs never cross-contaminate logos.
+  const sameTitleProjects = [
+    {
+      id: "proj-orga",
+      environmentId: "hq0",
+      title: "website",
+      repositoryIdentity: { nameWithOwner: "OrgA/website" },
+      iconUrl: "https://orga.example.com/logo.png",
+    },
+    {
+      id: "proj-orgb",
+      environmentId: "hq0",
+      title: "website",
+      repositoryIdentity: { nameWithOwner: "OrgB/website" },
+      faviconPath: "favicon.png",
+    },
+  ];
+  const sameTitleLookup = buildProjectLookup(sameTitleProjects);
+  const sameTitleFavicons = new Map([
+    [faviconLookupKey(sameTitleProjects[1]), "https://orgb.example.com/cached.png"],
+  ]);
+  assert.equal(
+    resolveProjectIconUrl({
+      source: { projectId: "proj-orga", projectKey: "OrgA/website", label: "website" },
+      projectLookup: sameTitleLookup,
+      faviconCache: { peek: () => null },
+      resolvedFavicons: sameTitleFavicons,
+    }),
+    "https://orga.example.com/logo.png",
+  );
+  assert.equal(
+    resolveProjectIconUrl({
+      source: { projectKey: "OrgA/website", label: "website" },
+      projectLookup: sameTitleLookup,
+      faviconCache: { peek: () => null },
+      resolvedFavicons: sameTitleFavicons,
+    }),
+    "https://orga.example.com/logo.png",
+  );
+});
+
+test("T3TranscriptRail hydrates faviconCache, subscribes to faviconAtomFamily, updates on late icon arrival, and unsubscribes on unmount (mo-z2zyvl)", () => {
+  const states = [];
+  const effects = [];
+  const cleanups = [];
+  let hookIdx = 0;
+  let rerenderCount = 0;
+
+  const fakeReact = {
+    useState(initial) {
+      const idx = hookIdx++;
+      if (idx >= states.length) {
+        states.push(typeof initial === "function" ? initial() : initial);
+      }
+      return [
+        states[idx],
+        (next) => {
+          const prev = states[idx];
+          const val = typeof next === "function" ? next(prev) : next;
+          if (val !== prev) {
+            states[idx] = val;
+            rerenderCount += 1;
+          }
+        },
+      ];
+    },
+    useRef(initial) {
+      const idx = hookIdx++;
+      if (idx >= states.length) states.push({ current: initial });
+      return states[idx];
+    },
+    useMemo(fn) {
+      return fn();
+    },
+    useCallback(fn) {
+      return fn;
+    },
+    useEffect(fn, deps) {
+      effects.push({ fn, deps });
+    },
+    useSyncExternalStore(_sub, getSnap) {
+      return getSnap();
+    },
+    useImperativeHandle() {},
+  };
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
+
+  let hydrateCalls = 0;
+  const faviconCache = {
+    hydrate() {
+      hydrateCalls += 1;
+      return Promise.resolve();
+    },
+    peek: () => null,
+  };
+
+  const listeners = new Map();
+  let unsubscribed = 0;
+  const atomValues = new Map();
+  const faviconAtomFamily = (key) => ({ key });
+  const atomRegistry = {
+    get(atom) {
+      return atomValues.get(atom.key) ?? null;
+    },
+    subscribe(atom, listener, opts) {
+      listeners.set(atom.key, listener);
+      if (opts?.immediate) listener(atomValues.get(atom.key) ?? null);
+      return () => {
+        unsubscribed += 1;
+        listeners.delete(atom.key);
+      };
+    },
+  };
+
+  const projects = [
+    {
+      id: "proj-mo",
+      environmentId: "hq0",
+      title: "Momento",
+      workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/Momento",
+      faviconPath: "favicon.png",
+    },
+  ];
+  const threadShells = [
+    { id: "inbox-1", environmentId: "hq0", title: "Inbox Orchestrator" },
+    { id: "mo-1", environmentId: "hq0", title: "Momento Orchestrator", projectId: "proj-mo" },
+  ];
+  const rows = [
+    {
+      kind: "message",
+      message: {
+        id: "m-1",
+        role: "user",
+        text: '[T3 Code: the agent in T3 thread "mo-1" sent this message, not the user.]\nStatus update.',
+        createdAt: "2026-12-23T20:00:00Z",
+      },
+    },
+  ];
+
+  const renderOnce = () => {
+    hookIdx = 0;
+    effects.length = 0;
+    return T3TranscriptRail({
+      React: fakeReact,
+      jsx,
+      rows,
+      threadTitle: "Inbox Orchestrator",
+      threadKey: "hq0:inbox-1",
+      projectsAtom: { value: projects },
+      threadShellsAtom: { value: threadShells },
+      useAtomValue: (a) => a.value,
+      faviconCache,
+      faviconAtomFamily,
+      atomRegistry,
+      scrollElement: null,
+    });
+  };
+
+  renderOnce();
+  for (const eff of effects) {
+    const cleanup = eff.fn();
+    if (typeof cleanup === "function") cleanups.push(cleanup);
+  }
+  assert.equal(hydrateCalls, 1);
+  assert.equal(listeners.size, 1);
+
+  // Late icon arrival triggers state bump and resolves icon URL on re-render.
+  const [atomKey, listener] = [...listeners.entries()][0];
+  atomValues.set(atomKey, "/api/assets/momento-late.png");
+  const beforeBump = rerenderCount;
+  listener("/api/assets/momento-late.png");
+  assert.ok(rerenderCount > beforeBump, "Expected faviconRevision bump on late icon arrival");
+
+  renderOnce();
+  const modelState = states.find((s) => s && typeof s === "object" && Array.isArray(s.current?.srcTurns));
+  assert.ok(modelState, "Expected modelRef with srcTurns");
+  assert.equal(modelState.current.srcTurns[0].source.iconUrl, "/api/assets/momento-late.png");
+
+  // Unmount runs cleanup and releases subscription.
+  for (const fn of cleanups) fn();
+  assert.equal(unsubscribed, 1);
+  assert.equal(listeners.size, 0);
+});
+
+test("mapT3RowsToRailEntries isolates same-title projects with real repositoryIdentity.owner/name outside managed paths and rejects unmatched owner/name title fallback (mo-z2zyvl)", () => {
+  const projects = [
+    {
+      id: "proj-a",
+      environmentId: "hq0",
+      title: "website",
+      workspaceRoot: "/srv/a/website",
+      faviconPath: null,
+      repositoryIdentity: { owner: "orga", name: "website" },
+    },
+    {
+      id: "proj-b",
+      environmentId: "hq0",
+      title: "website",
+      workspaceRoot: "/srv/b/website",
+      faviconPath: "favicon.png",
+      repositoryIdentity: { owner: "orgb", name: "website" },
+    },
+  ];
+  const threadShells = [
+    { id: "inbox-1", environmentId: "hq0", title: "Inbox Orchestrator" },
+    { id: "t-a", environmentId: "hq0", title: "OrgA site", projectId: "proj-a" },
+    { id: "t-b", environmentId: "hq0", title: "OrgB site", projectId: "proj-b" },
+  ];
+  const rows = [
+    {
+      id: "r-a",
+      kind: "message",
+      createdAt: "2026-12-23T20:00:00Z",
+      message: {
+        role: "user",
+        text: '[T3 Code: the agent in T3 thread "t-a" sent this message, not the user.]\nOrgA deployed.',
+      },
+    },
+    {
+      id: "r-b",
+      kind: "message",
+      createdAt: "2026-12-23T20:05:00Z",
+      message: {
+        role: "user",
+        text: '[T3 Code: the agent in T3 thread "t-b" sent this message, not the user.]\nOrgB deployed.',
+      },
+    },
+  ];
+  const resolvedFavicons = new Map([
+    [faviconLookupKey(projects[1]), "/api/assets/orgb-favicon.png"],
+  ]);
+
+  const entries = mapT3RowsToRailEntries({
+    rows,
+    threadKey: "hq0:inbox-1",
+    includeIcons: true,
+    projects,
+    threadShells,
+    faviconCache: { peek: () => null },
+    resolvedFavicons,
+  });
+  const model = buildRailModel(entries);
+  assert.equal(model.srcTurns.length, 2);
+  assert.equal(model.srcTurns[0].source.sourceId, "orga/website");
+  assert.equal(model.srcTurns[0].source.projectId, "proj-a");
+  assert.equal(model.srcTurns[0].source.iconUrl, null);
+  assert.equal(model.srcTurns[1].source.sourceId, "orgb/website");
+  assert.equal(model.srcTurns[1].source.projectId, "proj-b");
+  assert.equal(model.srcTurns[1].source.iconUrl, "/api/assets/orgb-favicon.png");
+
+  // Unmatched explicit owner/name slug never falls back to another org's same-title logo,
+  // even when the other project has repositoryIdentity: null (so its projectKey equals its title).
+  const onlyOrgB = buildProjectLookup([projects[1]]);
+  const unmatchedUrl = resolveProjectIconUrl({
+    source: { projectKey: "OrgA/website", sourceId: "OrgA/website", label: "website" },
+    projectLookup: onlyOrgB,
+    faviconCache: { peek: () => null },
+    resolvedFavicons,
+  });
+  assert.equal(unmatchedUrl, null);
+
+  const identitylessProject = {
+    id: "proj-local",
+    environmentId: "hq0",
+    title: "website",
+    workspaceRoot: "/srv/b/website",
+    repositoryIdentity: null,
+    iconUrl: "https://b.example.com/logo.png",
+  };
+  const identitylessLookup = buildProjectLookup([identitylessProject]);
+  assert.equal(
+    resolveProjectIconUrl({
+      source: { projectKey: "OrgA/website", sourceId: "OrgA/website", label: "website" },
+      projectLookup: identitylessLookup,
+      faviconCache: { peek: () => null },
+    }),
+    null,
+  );
+  assert.equal(
+    resolveProjectIconUrl({
+      source: { projectKey: "group/sub/website", sourceId: "group/sub/website", label: "website" },
+      projectLookup: identitylessLookup,
+      faviconCache: { peek: () => null },
+    }),
+    null,
+  );
 });
