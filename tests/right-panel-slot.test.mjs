@@ -189,21 +189,243 @@ test("handleRightPanelMessage verifies origin/source and handles ready, state, o
   assert.equal(stateOk, true);
   assert.equal(seenState.title, "Tasks (3)");
 
-  // Composer submit delegates to composerDeliver
+  // Composer submit delegates to deliverComposerMessage signature and posts t3:composer_result ack
   const submitted = [];
   const submitOk = await handleRightPanelMessage(
     {
       origin: "https://widgets.example.com",
       source: iframe.contentWindow,
-      data: { protocol: WIDGET_PROTOCOL, type: "t3:composer_submit", text: "Hello", mode: "append" },
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:composer_submit",
+        requestId: "answer-moq-1",
+        text: "Hello",
+        mode: "append",
+        threadId: "thr-target",
+      },
     },
     {
       iframe,
       expectedOrigin: "https://widgets.example.com",
       widgetId: "tasks",
-      composerDeliver: async (payload) => submitted.push(payload),
+      chatKey: "hq0:thr-1",
+      composerDeliver: async (payload) => {
+        submitted.push(payload);
+        return { ok: true, action: payload.action };
+      },
     },
   );
   assert.equal(submitOk, true);
-  assert.deepEqual(submitted, [{ text: "Hello", mode: "append", submit: true, widgetId: "tasks" }]);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].action, "send");
+  assert.equal(submitted[0].owningChatKey, "hq0:thr-1");
+  assert.equal(submitted[0].data.text, "Hello");
+  assert.equal(submitted[0].data.threadId, "thr-target");
+  assert.deepEqual(posted.at(-1), {
+    origin: "https://widgets.example.com",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:composer_result",
+      requestId: "answer-moq-1",
+      ok: true,
+      action: "send",
+    },
+  });
+
+  // t3:send_message and t3:draft_message also route and ack with protocol: t3.widget.v1
+  const draftOk = await handleRightPanelMessage(
+    {
+      origin: "https://widgets.example.com",
+      source: iframe.contentWindow,
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:draft_message",
+        requestId: "draft-1",
+        text: "Draft reply",
+      },
+    },
+    {
+      iframe,
+      expectedOrigin: "https://widgets.example.com",
+      widgetId: "tasks",
+      chatKey: "hq0:thr-1",
+      composerDeliver: async (payload) => ({ ok: true, action: payload.action }),
+    },
+  );
+  assert.equal(draftOk, true);
+  assert.deepEqual(posted.at(-1).data, {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:composer_result",
+    requestId: "draft-1",
+    ok: true,
+    action: "draft",
+  });
+
+  // t3:open_thread invokes handler with exact target and posts t3:open_thread_result
+  const opened = [];
+  const openOk = await handleRightPanelMessage(
+    {
+      origin: "https://widgets.example.com",
+      source: iframe.contentWindow,
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:open_thread",
+        requestId: "open-1",
+        environmentId: "hq0",
+        threadId: "thr-target",
+      },
+    },
+    {
+      iframe,
+      expectedOrigin: "https://widgets.example.com",
+      widgetId: "tasks",
+      openThreadHandler: (target) => {
+        opened.push(target);
+        return { ok: true };
+      },
+    },
+  );
+  assert.equal(openOk, true);
+  assert.deepEqual(opened, [{ environmentId: "hq0", threadId: "thr-target" }]);
+  assert.deepEqual(posted.at(-1).data, {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:open_thread_result",
+    requestId: "open-1",
+    ok: true,
+  });
+
+  // Fail-closed checks: missing iframe, wrong source, and missing expectedOrigin all reject.
+  const otherWin = { postMessage() {} };
+  const validEvent = {
+    origin: "https://widgets.example.com",
+    source: iframe.contentWindow,
+    data: { protocol: WIDGET_PROTOCOL, type: "t3:composer_submit", requestId: "sec-1", text: "Hi" },
+  };
+  const postedBefore = posted.length;
+  assert.equal(await handleRightPanelMessage(validEvent, { iframe: null, expectedOrigin: "https://widgets.example.com" }), false);
+  assert.equal(await handleRightPanelMessage({ ...validEvent, source: otherWin }, { iframe, expectedOrigin: "https://widgets.example.com" }), false);
+  assert.equal(await handleRightPanelMessage(validEvent, { iframe, expectedOrigin: null }), false);
+  assert.equal(posted.length, postedBefore);
+
+  // Bare threadId in t3:composer_submit resolves through resolveThreadId in real deliverComposerMessage.
+  const resolvedCalls = [];
+  const sentArgs = [];
+  const realDeliveryOk = await handleRightPanelMessage(
+    {
+      origin: "https://widgets.example.com",
+      source: iframe.contentWindow,
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:composer_submit",
+        requestId: "bare-thr-1",
+        text: "Answer for bare thread",
+        threadId: "thr-bare",
+      },
+    },
+    {
+      iframe,
+      expectedOrigin: "https://widgets.example.com",
+      widgetId: "tasks",
+      chatKey: "hq0:thr-bare",
+      resolveThreadId: (tid) => {
+        resolvedCalls.push(tid);
+        return `hq0:${tid}`;
+      },
+      composerBridge: {
+        hasSeenSendId: () => false,
+        send(args) {
+          sentArgs.push(args);
+          return { ok: true, action: "send" };
+        },
+        draft() { return { ok: true, action: "draft" }; },
+      },
+    },
+  );
+  assert.equal(realDeliveryOk, true);
+  assert.deepEqual(resolvedCalls, ["thr-bare"]);
+  assert.equal(sentArgs.length, 1);
+  assert.equal(sentArgs[0].text, "Answer for bare thread");
+  assert.equal(posted.at(-1).data.ok, true);
+  assert.equal(posted.at(-1).data.protocol, WIDGET_PROTOCOL);
+});
+
+test("RightPanelHost tags iframe with data-t3-composer-embed-origin so global listener skips protocol messages", async () => {
+  const { RightPanelHost } = await import("../src/right-panel-slot.mjs");
+  const { createComposerMessageListener } = await import("../src/t3-composer-bridge.mjs");
+
+  const states = [];
+  let idx = 0;
+  const fakeReact = {
+    useState(init) {
+      const i = idx++;
+      if (i >= states.length) {
+        const val = typeof init === "function" ? init() : init;
+        states.push(i === 1 ? true : val); // force open = true on second useState
+      }
+      return [states[i], (n) => { states[i] = typeof n === "function" ? n(states[i]) : n; }];
+    },
+    useRef(init) { return { current: init }; },
+    useCallback(fn) { return fn; },
+    useMemo(fn) { return fn(); },
+    useEffect() {},
+    useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+  };
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
+
+  const tree = RightPanelHost({
+    React: fakeReact,
+    jsx,
+    panels: [{ id: "momento", title: "Momento", url: "https://widgets.example.com/embed/panel?thread={threadId}" }],
+    chatKey: "hq0:thr-1",
+    threadId: "thr-1",
+    environmentId: "hq0",
+    projectKey: "Org/Repo",
+    threadTitle: "Feature",
+    themeStore: { subscribe: () => () => {}, getSnapshot: () => "dark" },
+  });
+
+  // Find the iframe node in the rendered tree.
+  const findIframe = (node) => {
+    if (!node || typeof node !== "object") return null;
+    if (node.type === "iframe") return node;
+    const ch = node.props?.children;
+    if (Array.isArray(ch)) {
+      for (const c of ch) {
+        const found = findIframe(c);
+        if (found) return found;
+      }
+    } else if (ch) {
+      return findIframe(ch);
+    }
+    return null;
+  };
+  const iframeNode = findIframe(tree);
+  assert.ok(iframeNode, "Expected RightPanelHost to render an iframe");
+  assert.equal(iframeNode.props["data-t3-composer-embed-origin"], "https://widgets.example.com");
+
+  // Verify createComposerMessageListener skips protocol-tagged messages from this iframe.
+  const panelWin = { postMessage() {} };
+  const fakeFrame = {
+    contentWindow: panelWin,
+    dataset: { t3ComposerEmbedOrigin: iframeNode.props["data-t3-composer-embed-origin"] },
+    getAttribute(name) {
+      return name === "data-t3-composer-embed-origin" ? iframeNode.props["data-t3-composer-embed-origin"] : null;
+    },
+  };
+  let listenerSent = 0;
+  const listener = createComposerMessageListener({
+    windowImpl: { location: { origin: "https://t3.example.com" } },
+    documentImpl: { querySelectorAll: (sel) => (sel === "iframe" ? [fakeFrame] : []) },
+    composerBridge: {
+      hasSeenSendId: () => false,
+      send() { listenerSent += 1; return { ok: true, action: "send" }; },
+      draft() { return { ok: true, action: "draft" }; },
+    },
+  });
+  listener.onMessage({
+    origin: "https://widgets.example.com",
+    source: panelWin,
+    data: { protocol: WIDGET_PROTOCOL, type: "t3:composer_submit", requestId: "no-dup-1", text: "Hello" },
+  });
+  assert.equal(listenerSent, 0);
 });

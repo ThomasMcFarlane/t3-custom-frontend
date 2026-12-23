@@ -1029,10 +1029,14 @@ export function handleEmbedWidgetMessage(event, {
     return true;
   }
 
-  if (data.type === "t3:send_message" || data.type === "t3:draft_message") {
+  if (
+    data.type === "t3:send_message" ||
+    data.type === "t3:draft_message" ||
+    data.type === "t3:composer_submit"
+  ) {
     const requestId = normaliseRequestId(data.requestId);
     const outcome = deliverComposerMessage({
-      action: data.type === "t3:send_message" ? "send" : "draft",
+      action: data.type === "t3:draft_message" ? "draft" : "send",
       source: iframeWindow,
       data,
       owningChatKey: chatKey,
@@ -1063,9 +1067,10 @@ export function handleEmbedWidgetMessage(event, {
   }
 
   if (data.type === "t3:open_thread") {
+    const resolver = resolveThreadId ?? getHostThreadIdResolver();
     const response = openThread === undefined
-      ? executeOpenThreadRequest(data)
-      : executeOpenThreadRequest(data, openThread);
+      ? executeOpenThreadRequest(data, undefined, { resolveThreadId: resolver })
+      : executeOpenThreadRequest(data, openThread, { resolveThreadId: resolver });
     safePostToEmbed(iframeWindow, widgetOrigin, response);
     return true;
   }

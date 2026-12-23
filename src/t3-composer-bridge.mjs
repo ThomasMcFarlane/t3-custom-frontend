@@ -382,19 +382,31 @@ export function parseT3ThreadHref(href) {
   if (!match) {
     return { ok: false, error: "invalid t3-thread://v2/ href" };
   }
-  let rawEnv;
-  let rawThread;
+  const rawEnvSegment = match[1];
+  const rawThreadSegment = match[2];
+  let decodedEnv;
+  let decodedThread;
   try {
-    rawEnv = decodeURIComponent(match[1]);
-    rawThread = decodeURIComponent(match[2]);
+    decodedEnv = decodeURIComponent(rawEnvSegment);
+    decodedThread = decodeURIComponent(rawThreadSegment);
   } catch {
     return { ok: false, error: "invalid t3-thread://v2/ href encoding" };
   }
-  const environmentId = validateThreadSegment(rawEnv, { forbidColon: true });
-  const threadId = validateThreadSegment(rawThread);
-  if (!environmentId || !threadId) {
+  const environmentId = validateThreadSegment(decodedEnv, { forbidColon: true });
+  const validatedDecodedThread = validateThreadSegment(decodedThread);
+  if (!environmentId || !validatedDecodedThread) {
     return { ok: false, error: "invalid t3-thread://v2/ href segments" };
   }
+  // T3 delegated-task thread IDs literally embed "%3A" alongside raw colons
+  // (e.g. "thread:delegated-task:command%3Amcp%3A..."). When the segment
+  // already contains literal colons and "%3A", preserve the literal "%3A"
+  // rather than decoding it into ":" (which breaks thread lookup).
+  const hasLiteralColonAndEncodedColon =
+    rawThreadSegment.includes(":") && /%3a/i.test(rawThreadSegment);
+  const validatedRawThread = hasLiteralColonAndEncodedColon
+    ? validateThreadSegment(rawThreadSegment)
+    : null;
+  const threadId = validatedRawThread ?? validatedDecodedThread;
   return { ok: true, environmentId, threadId };
 }
 
@@ -507,9 +519,39 @@ export function buildOpenThreadResultMessage({ requestId = null, ok, error = nul
   return payload;
 }
 
-export function executeOpenThreadRequest(data, openThread = getHostOpenThreadHandler()) {
+export function executeOpenThreadRequest(
+  data,
+  openThread = getHostOpenThreadHandler(),
+  { resolveThreadId = null } = {},
+) {
   const requestId = normaliseRequestId(data?.requestId);
-  const parsed = parseOpenThreadTarget(data);
+  let parsed = parseOpenThreadTarget(data);
+  if (!parsed.ok) {
+    const fallback = parseThreadTarget(data, {
+      allowBareThreadId: typeof resolveThreadId === "function",
+    });
+    if (fallback.ok) {
+      if (fallback.environmentId && fallback.threadId) {
+        parsed = { ok: true, environmentId: fallback.environmentId, threadId: fallback.threadId };
+      } else if (fallback.threadId && typeof resolveThreadId === "function") {
+        const resolved = resolveThreadId(fallback.threadId);
+        const parsedResolved = typeof resolved === "string"
+          ? parseChatKey(resolved)
+          : resolved && typeof resolved === "object"
+            ? parseChatKey(`${resolved.environmentId}:${resolved.threadId}`)
+            : null;
+        if (parsedResolved) {
+          parsed = {
+            ok: true,
+            environmentId: parsedResolved.environmentId,
+            threadId: parsedResolved.threadId,
+          };
+        } else {
+          parsed = { ok: false, error: "target thread could not be resolved" };
+        }
+      }
+    }
+  }
   if (!parsed.ok) {
     return buildOpenThreadResultMessage({ requestId, ok: false, error: parsed.error });
   }
@@ -551,6 +593,13 @@ const SUBMIT_BUTTON_SELECTORS = Object.freeze([
   'button[data-testid*="send" i]:not([disabled])',
   'button[aria-label*="send" i]:not([disabled])',
   'button[title*="send" i]:not([disabled])',
+]);
+
+const DISABLED_SUBMIT_BUTTON_SELECTORS = Object.freeze([
+  'button[type="submit"][disabled]',
+  'button[data-testid*="send" i][disabled]',
+  'button[aria-label*="send" i][disabled]',
+  'button[title*="send" i][disabled]',
 ]);
 
 const MAX_REMEMBERED_SEND_IDS = 200;
@@ -707,7 +756,22 @@ function makeEvent(ctor, fallbackCtor, type, init) {
   return { type, ...init };
 }
 
-export function applyComposerText(composer, text, mode = "replace", windowImpl = globalThis.window ?? null) {
+function readComposerText(composer) {
+  if (!composer) return "";
+  const tag = String(composer.tagName ?? "").toUpperCase();
+  if (tag === "TEXTAREA" || tag === "INPUT") {
+    return typeof composer.value === "string" ? composer.value : "";
+  }
+  if (typeof composer.innerText === "string") return composer.innerText;
+  if (typeof composer.textContent === "string") return composer.textContent;
+  return "";
+}
+
+function normaliseComparableText(str) {
+  return String(str ?? "").replace(/\s+/g, "");
+}
+
+function applyComposerTextInternal(composer, text, mode = "replace", windowImpl = globalThis.window ?? null) {
   composer.focus?.();
   const tag = String(composer.tagName ?? "").toUpperCase();
   const isTextControl = tag === "TEXTAREA" || tag === "INPUT";
@@ -735,15 +799,50 @@ export function applyComposerText(composer, text, mode = "replace", windowImpl =
     composer.dispatchEvent?.(makeEvent(EventCtor, null, "change", {
       bubbles: true,
     }));
-    return nextValue;
+    return { nextValue, usedExecCommand: false, isTextControl: true };
   }
 
-  const existing = typeof composer.textContent === "string"
-    ? composer.textContent
-    : typeof composer.innerText === "string"
-      ? composer.innerText
-      : "";
+  const existing = readComposerText(composer);
   const nextValue = combineText(existing, text, mode);
+
+  // TipTap/ProseMirror, Lexical, and other contenteditable editors reconcile
+  // DOM mutations asynchronously against their own editor state and ignore raw
+  // textContent assignments. Use native execCommand("insertText" / "delete")
+  // when available so beforeinput/input listeners update editor and React
+  // prompt state cleanly.
+  const doc = composer.ownerDocument ?? windowImpl?.document ?? globalThis.document ?? null;
+  if (doc && typeof doc.execCommand === "function") {
+    try {
+      const sel = windowImpl?.getSelection?.() ?? doc.getSelection?.() ?? null;
+      if (sel && typeof doc.createRange === "function") {
+        const range = doc.createRange();
+        range.selectNodeContents(composer);
+        if (mode === "append") {
+          range.collapse(false);
+        }
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      if (mode === "replace" && text === "") {
+        if (doc.execCommand("delete", false)) {
+          return { nextValue: "", usedExecCommand: true, isTextControl: false };
+        }
+      } else {
+        const payload =
+          mode === "append" && existing
+            ? /\s$/.test(existing)
+              ? text
+              : `\n${text}`
+            : text;
+        if (doc.execCommand("insertText", false, payload)) {
+          return { nextValue, usedExecCommand: true, isTextControl: false };
+        }
+      }
+    } catch {
+      // Fall through to direct textContent + InputEvent fallback.
+    }
+  }
+
   composer.textContent = nextValue;
   composer.dispatchEvent?.(makeEvent(InputEventCtor, EventCtor, "input", {
     bubbles: true,
@@ -751,10 +850,14 @@ export function applyComposerText(composer, text, mode = "replace", windowImpl =
     inputType: "insertText",
     data: text,
   }));
-  return nextValue;
+  return { nextValue, usedExecCommand: false, isTextControl: false };
 }
 
-function findSubmitButton(composer, pane) {
+export function applyComposerText(composer, text, mode = "replace", windowImpl = globalThis.window ?? null) {
+  return applyComposerTextInternal(composer, text, mode, windowImpl).nextValue;
+}
+
+function collectSubmitScopes(composer, pane) {
   const scopes = [];
   const form = composer?.closest?.("form") ?? null;
   if (form) scopes.push(form);
@@ -762,8 +865,11 @@ function findSubmitButton(composer, pane) {
   if (composer?.parentElement && !scopes.includes(composer.parentElement)) {
     scopes.push(composer.parentElement);
   }
+  return scopes;
+}
 
-  for (const scope of scopes) {
+function findSubmitButton(composer, pane) {
+  for (const scope of collectSubmitScopes(composer, pane)) {
     for (const selector of SUBMIT_BUTTON_SELECTORS) {
       if (typeof scope.querySelectorAll === "function") {
         const matches = scope.querySelectorAll(selector);
@@ -779,13 +885,24 @@ function findSubmitButton(composer, pane) {
   return null;
 }
 
-export function triggerComposerSubmit(composer, pane, windowImpl = globalThis.window ?? null) {
-  const button = findSubmitButton(composer, pane);
-  if (button && typeof button.click === "function") {
-    button.click();
-    return "button";
+function findDisabledSubmitButton(composer, pane) {
+  for (const scope of collectSubmitScopes(composer, pane)) {
+    for (const selector of DISABLED_SUBMIT_BUTTON_SELECTORS) {
+      if (typeof scope.querySelectorAll === "function") {
+        const matches = scope.querySelectorAll(selector);
+        for (const button of matches) {
+          if (!isHiddenOrInert(button) && button.disabled) return button;
+        }
+      } else if (typeof scope.querySelector === "function") {
+        const button = scope.querySelector(selector);
+        if (button && !isHiddenOrInert(button) && button.disabled) return button;
+      }
+    }
   }
+  return null;
+}
 
+function dispatchEnterSubmit(composer, windowImpl = globalThis.window ?? null) {
   const EventCtor = windowImpl?.Event ?? globalThis.Event;
   const KeyboardEventCtor = windowImpl?.KeyboardEvent ?? globalThis.KeyboardEvent;
   composer.dispatchEvent?.(makeEvent(KeyboardEventCtor, EventCtor, "keydown", {
@@ -803,11 +920,157 @@ export function triggerComposerSubmit(composer, pane, windowImpl = globalThis.wi
   return "enter";
 }
 
+export function triggerComposerSubmit(composer, pane, windowImpl = globalThis.window ?? null) {
+  const button = findSubmitButton(composer, pane);
+  if (button && typeof button.click === "function") {
+    button.click();
+    return "button";
+  }
+
+  return dispatchEnterSubmit(composer, windowImpl);
+}
+
+function getPaneChatKey(pane) {
+  if (!pane || typeof pane !== "object") return null;
+  const raw = pane.dataset?.t3SplitChat ?? pane.getAttribute?.("data-t3-split-chat") ?? null;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+function isComposerAttached(composer, pane, documentImpl = null, pinnedChatKey = null) {
+  if (!composer) return false;
+  if (composer.isConnected === false) return false;
+  if (pane && pane.isConnected === false) return false;
+  if (documentImpl && typeof documentImpl.contains === "function") {
+    try {
+      if (!documentImpl.contains(composer)) return false;
+      if (pane && !documentImpl.contains(pane)) return false;
+    } catch {
+      // Ignore mock DOMs whose contains() rejects synthetic nodes.
+    }
+  }
+  if (pinnedChatKey) {
+    const paneKey = getPaneChatKey(pane);
+    if (paneKey !== pinnedChatKey) return false;
+  }
+  return true;
+}
+
+function waitForComposerClear(composer, timeoutMs = 250, shouldStop = () => false) {
+  if (!readComposerText(composer).trim()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const check = () => {
+      if (shouldStop() || !readComposerText(composer).trim() || Date.now() - start >= timeoutMs) {
+        resolve();
+        return;
+      }
+      setTimeout(check, 16);
+    };
+    setTimeout(check, 16);
+  });
+}
+
+function scheduleDraftRestore(
+  composer,
+  savedDraft,
+  windowImpl,
+  timeoutMs = 600,
+  shouldSkip = () => false,
+) {
+  if (!savedDraft) return;
+  const start = Date.now();
+  const check = () => {
+    if (shouldSkip()) return;
+    const current = readComposerText(composer).trim();
+    if (!current) {
+      applyComposerTextInternal(composer, savedDraft, "replace", windowImpl);
+      return;
+    }
+    if (Date.now() - start >= timeoutMs) return;
+    setTimeout(check, 20);
+  };
+  setTimeout(check, 20);
+}
+
+function waitForEnabledSubmitAndClick(
+  composer,
+  pane,
+  windowImpl,
+  {
+    expectedText = "",
+    originalText = "",
+    restoreDraftOnSuccess = false,
+    timeoutMs = 300,
+    onFailure = null,
+    isAttached = () => true,
+    canRestoreOnFailure = () => true,
+    hasPendingQueue = () => false,
+  } = {},
+) {
+  const expectedNorm = normaliseComparableText(expectedText);
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const finishSuccess = () => {
+      if (restoreDraftOnSuccess && originalText.trim() && !hasPendingQueue()) {
+        scheduleDraftRestore(composer, originalText, windowImpl, 600, () => !isAttached() || hasPendingQueue());
+      }
+      resolve({ ok: true, action: "send" });
+    };
+    const finishFailure = (error, { restore = true } = {}) => {
+      onFailure?.();
+      if (restore && isAttached() && canRestoreOnFailure()) {
+        applyComposerTextInternal(composer, originalText, "replace", windowImpl);
+      }
+      resolve({ ok: false, error });
+    };
+    // Yield past the current turn so ProseMirror/TipTap MutationObserver and
+    // React state updates commit the inserted text before we click submit.
+    const tick = () => {
+      if (!isAttached()) {
+        finishFailure("composer_not_found", { restore: false });
+        return;
+      }
+      const elapsed = Date.now() - start;
+      const currentNorm = normaliseComparableText(readComposerText(composer));
+      const textReady = !expectedNorm || currentNorm === expectedNorm;
+      const enabled = findSubmitButton(composer, pane);
+      if (textReady && enabled && typeof enabled.click === "function") {
+        enabled.click();
+        finishSuccess();
+        return;
+      }
+      if (elapsed >= timeoutMs) {
+        if (!textReady) {
+          finishFailure("composer_update_failed");
+          return;
+        }
+        if (findDisabledSubmitButton(composer, pane)) {
+          finishFailure("submit_unavailable");
+          return;
+        }
+        dispatchEnterSubmit(composer, windowImpl);
+        finishSuccess();
+        return;
+      }
+      setTimeout(tick, 16);
+    };
+    setTimeout(tick, 20);
+  });
+}
+
 export function createComposerBridge({
   documentImpl = globalThis.document ?? null,
   windowImpl = globalThis.window ?? null,
 } = {}) {
   const seenSendRequestIds = new Set();
+  const composerQueues = new WeakMap();
+  const composerGenerations = new WeakMap();
+
+  function bumpComposerGeneration(composer) {
+    const next = (composerGenerations.get(composer) ?? 0) + 1;
+    composerGenerations.set(composer, next);
+    return next;
+  }
 
   function rememberSendId(requestId) {
     if (!requestId) return;
@@ -816,6 +1079,11 @@ export function createComposerBridge({
       const oldest = seenSendRequestIds.values().next().value;
       if (oldest !== undefined) seenSendRequestIds.delete(oldest);
     }
+  }
+
+  function forgetSendId(requestId) {
+    if (!requestId) return;
+    seenSendRequestIds.delete(requestId);
   }
 
   function locateComposer(source, targetChatKey) {
@@ -832,8 +1100,77 @@ export function createComposerBridge({
     const located = locateComposer(source, targetChatKey);
     if (!located) return { ok: false, error: "composer_not_found" };
 
+    const existingQueue = composerQueues.get(located.composer);
+    if (existingQueue) {
+      existingQueue.draftOverwritten = true;
+    }
+    bumpComposerGeneration(located.composer);
     applyComposerText(located.composer, valid.value.text, valid.value.mode, windowImpl);
     return { ok: true, action: "draft" };
+  }
+
+  function executeSendNow(located, valid, queueState, pinnedChatKey) {
+    if (!isComposerAttached(located.composer, located.pane, documentImpl, pinnedChatKey)) {
+      forgetSendId(valid.value.requestId);
+      return { ok: false, error: "composer_not_found" };
+    }
+    const gen = bumpComposerGeneration(located.composer);
+    const originalText = queueState ? queueState.originalDraft : readComposerText(located.composer);
+    if (queueState && valid.value.mode === "replace" && originalText.trim()) {
+      queueState.shouldRestoreDraft = true;
+    }
+    const { nextValue, usedExecCommand, isTextControl } = applyComposerTextInternal(
+      located.composer,
+      valid.value.text,
+      valid.value.mode,
+      windowImpl,
+    );
+
+    const isAttached = () =>
+      isComposerAttached(located.composer, located.pane, documentImpl, pinnedChatKey);
+    const canRestoreOnFailure = () =>
+      composerGenerations.get(located.composer) === gen && !queueState?.draftOverwritten;
+    const hasPendingQueue = () =>
+      Boolean(queueState && queueState.pendingCount > 1) ||
+      Boolean(queueState?.draftOverwritten) ||
+      composerGenerations.get(located.composer) !== gen;
+    const shouldYieldAsync =
+      usedExecCommand ||
+      (!isTextControl && typeof (located.composer.ownerDocument ?? windowImpl?.document ?? globalThis.document)?.execCommand === "function");
+
+    // Contenteditable editors (TipTap/ProseMirror, Lexical) commit execCommand
+    // changes asynchronously, so always yield before clicking submit even if
+    // the button was already enabled by a pre-existing user draft.
+    if (shouldYieldAsync) {
+      return waitForEnabledSubmitAndClick(located.composer, located.pane, windowImpl, {
+        expectedText: nextValue,
+        originalText,
+        restoreDraftOnSuccess: Boolean(queueState ? queueState.shouldRestoreDraft : valid.value.mode === "replace"),
+        onFailure: () => forgetSendId(valid.value.requestId),
+        isAttached,
+        canRestoreOnFailure,
+        hasPendingQueue,
+      });
+    }
+
+    const immediateButton = findSubmitButton(located.composer, located.pane);
+    if (immediateButton && typeof immediateButton.click === "function") {
+      immediateButton.click();
+      return { ok: true, action: "send" };
+    }
+    if (findDisabledSubmitButton(located.composer, located.pane)) {
+      return waitForEnabledSubmitAndClick(located.composer, located.pane, windowImpl, {
+        expectedText: nextValue,
+        originalText,
+        restoreDraftOnSuccess: Boolean(queueState ? queueState.shouldRestoreDraft : valid.value.mode === "replace"),
+        onFailure: () => forgetSendId(valid.value.requestId),
+        isAttached,
+        canRestoreOnFailure,
+        hasPendingQueue,
+      });
+    }
+    dispatchEnterSubmit(located.composer, windowImpl);
+    return { ok: true, action: "send" };
   }
 
   function send({ source, targetChatKey = null, text, mode, requestId } = {}) {
@@ -847,13 +1184,71 @@ export function createComposerBridge({
     const located = locateComposer(source, targetChatKey);
     if (!located) return { ok: false, error: "composer_not_found" };
 
+    const pinnedChatKey = targetChatKey || getPaneChatKey(located.pane) || null;
+    if (!isComposerAttached(located.composer, located.pane, documentImpl, pinnedChatKey)) {
+      return { ok: false, error: "composer_not_found" };
+    }
+
     if (valid.value.requestId) {
       rememberSendId(valid.value.requestId);
     }
 
-    applyComposerText(located.composer, valid.value.text, valid.value.mode, windowImpl);
-    triggerComposerSubmit(located.composer, located.pane, windowImpl);
-    return { ok: true, action: "send" };
+    const existingQueue = composerQueues.get(located.composer);
+    if (existingQueue && existingQueue.pendingCount > 0) {
+      existingQueue.pendingCount += 1;
+      const chained = existingQueue.tail
+        .catch(() => {})
+        .then(async () => {
+          const freshLocated = pinnedChatKey
+            ? findComposerForChatKey(pinnedChatKey, documentImpl)
+            : located;
+          if (!freshLocated || !isComposerAttached(freshLocated.composer, freshLocated.pane, documentImpl, pinnedChatKey)) {
+            forgetSendId(valid.value.requestId);
+            return { ok: false, error: "composer_not_found" };
+          }
+          if (!existingQueue.draftOverwritten) {
+            await waitForComposerClear(
+              freshLocated.composer,
+              250,
+              () => !isComposerAttached(freshLocated.composer, freshLocated.pane, documentImpl, pinnedChatKey) || existingQueue.draftOverwritten,
+            );
+          }
+          if (!isComposerAttached(freshLocated.composer, freshLocated.pane, documentImpl, pinnedChatKey)) {
+            forgetSendId(valid.value.requestId);
+            return { ok: false, error: "composer_not_found" };
+          }
+          return executeSendNow(freshLocated, valid, existingQueue, pinnedChatKey);
+        })
+        .finally(() => {
+          existingQueue.pendingCount -= 1;
+          if (existingQueue.pendingCount <= 0) {
+            composerQueues.delete(located.composer);
+          }
+        });
+      existingQueue.tail = chained;
+      return chained;
+    }
+
+    const queueState = {
+      pendingCount: 1,
+      tail: null,
+      originalDraft: readComposerText(located.composer),
+      shouldRestoreDraft: false,
+      draftOverwritten: false,
+    };
+    const outcome = executeSendNow(located, valid, queueState, pinnedChatKey);
+    if (outcome && typeof outcome.then === "function") {
+      composerQueues.set(located.composer, queueState);
+      const tracked = outcome.finally(() => {
+        queueState.pendingCount -= 1;
+        if (queueState.pendingCount <= 0) {
+          composerQueues.delete(located.composer);
+        }
+      });
+      queueState.tail = tracked;
+      return tracked;
+    }
+    return outcome;
   }
 
   return {
@@ -956,7 +1351,10 @@ export function deliverComposerMessage({
   pollIntervalMs = 50,
 } = {}) {
   const bridge = composerBridge ?? createComposerBridge({ documentImpl, windowImpl });
-  const isSend = action === "send" || data?.type === "t3:send_message";
+  const isSend =
+    action === "send" ||
+    data?.type === "t3:send_message" ||
+    data?.type === "t3:composer_submit";
   const requestId = normaliseRequestId(data?.requestId);
   const valid = validateComposerPayload({ text: data?.text, mode: data?.mode, requestId });
   if (!valid.ok) {
@@ -1003,8 +1401,8 @@ export function deliverComposerMessage({
   // If the target matches the owning pane or is already mounted and visible, deliver directly.
   if (owningChatKey && owningChatKey === targetChatKey) {
     return isSend
-      ? bridge.send({ source, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId })
-      : bridge.draft({ source, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId });
+      ? bridge.send({ source, targetChatKey, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId })
+      : bridge.draft({ source, targetChatKey, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId });
   }
 
   const alreadyMounted = findComposerForChatKey(targetChatKey, documentImpl);
@@ -1141,13 +1539,13 @@ export function createComposerMessageListener({
   const bridge = composerBridge ?? createComposerBridge({ documentImpl, windowImpl });
   let started = false;
 
-  function replyResult(source, origin, requestId, outcome) {
+  function replyResult(source, origin, requestId, outcome, protocol = null) {
     if (typeof source.postMessage === "function" && !source.closed) {
       try {
-        source.postMessage(
-          { type: "t3:composer_result", requestId, ...outcome },
-          composerTargetOriginFor(origin),
-        );
+        const payload = protocol
+          ? { protocol, type: "t3:composer_result", requestId, ...outcome }
+          : { type: "t3:composer_result", requestId, ...outcome };
+        source.postMessage(payload, composerTargetOriginFor(origin));
       } catch {
         // Ignore postMessage failures when the frame has detached.
       }
@@ -1170,18 +1568,23 @@ export function createComposerMessageListener({
       return;
     }
 
-    if (data.type !== "t3:draft_message" && data.type !== "t3:send_message") return;
+    if (
+      data.type !== "t3:draft_message" &&
+      data.type !== "t3:send_message" &&
+      data.type !== "t3:composer_submit"
+    ) return;
 
     const source = event.source;
     if (!source || source === windowImpl) return;
     if (!isTrustedFrame(source, event)) return;
     // Mounted t3.widget.v1 embed iframes handle protocol-tagged composer messages
-    // inside EmbedWidgetFrame to avoid double-handling.
+    // inside EmbedWidgetFrame / RightPanelHost to avoid double-handling.
     if (data.protocol === WIDGET_PROTOCOL && isEmbedWidgetFrame(source, documentImpl)) return;
 
     const requestId = normaliseRequestId(data.requestId);
+    const replyProtocol = data.protocol === WIDGET_PROTOCOL ? WIDGET_PROTOCOL : null;
     const outcome = deliverComposerMessage({
-      action: data.type === "t3:send_message" ? "send" : "draft",
+      action: data.type === "t3:draft_message" ? "draft" : "send",
       source,
       data,
       composerBridge: bridge,
@@ -1193,7 +1596,7 @@ export function createComposerMessageListener({
 
     if (outcome && typeof outcome.then === "function") {
       outcome
-        .then((resolved) => replyResult(source, event.origin, requestId, resolved))
+        .then((resolved) => replyResult(source, event.origin, requestId, resolved, replyProtocol))
         .catch((err) => {
           replyResult(source, event.origin, requestId, {
             protocol: WIDGET_PROTOCOL,
@@ -1204,7 +1607,7 @@ export function createComposerMessageListener({
       return;
     }
 
-    replyResult(source, event.origin, requestId, outcome);
+    replyResult(source, event.origin, requestId, outcome, replyProtocol);
   }
 
   function start() {

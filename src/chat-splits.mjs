@@ -1,5 +1,5 @@
 import { installMomentoBridge } from "./momento-bridge.mjs";
-import { installComposerBridge, setHostOpenThreadHandler } from "./t3-composer-bridge.mjs";
+import { getSharedComposerBridge, installComposerBridge, setHostOpenThreadHandler } from "./t3-composer-bridge.mjs";
 import {
   AttentionFeedHost,
   getAttentionFeedRegistry,
@@ -652,6 +652,7 @@ export function createSplitWorkspace({
       void getRuntimeConfigStore().load();
       const disposeOpenThread = setHostOpenThreadHandler(openThread);
       const disposeComposer = installComposerBridge({
+        composerBridge: getSharedComposerBridge(),
         openThread,
         resolveThreadId: (threadId) => getHostThreadIdResolver()?.(threadId) ?? null,
       });
