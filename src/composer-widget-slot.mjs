@@ -53,11 +53,25 @@ export const HOST_THEME_CSS_VARS = Object.freeze([
   "--radius",
   "--font-sans",
   "--font-mono",
+  "--bg-elevated",
+  "--bg-hover",
+  "--accent",
+  "--text",
+  "--text-muted",
+  "--danger",
+  "--shadow-2",
 ]);
 
-const HOST_THEME_CSS_VAR_FALLBACKS = Object.freeze({
-  "--card": ["--background"],
-  "--surface-2": ["--secondary", "--muted"],
+const HOST_THEME_CSS_VAR_SOURCES = Object.freeze({
+  "--card": ["--card", "--background"],
+  "--surface-2": ["--surface-2", "--secondary", "--muted"],
+  "--bg-elevated": ["--bg-elevated", "--card", "--background"],
+  "--bg-hover": ["--bg-hover", "--accent", "--muted", "--secondary"],
+  // T3's `--accent` is a neutral hover fill; map Ergon's `--accent` to T3's brand `--primary`.
+  "--accent": ["--primary"],
+  "--text": ["--text", "--foreground"],
+  "--text-muted": ["--text-muted", "--muted-foreground"],
+  "--danger": ["--danger", "--destructive", "--error"],
 });
 
 const EMPTY_LIST = Object.freeze([]);
@@ -208,17 +222,13 @@ export function readHostThemeCssVars(
   const vars = {};
   let count = 0;
   for (const name of HOST_THEME_CSS_VARS) {
-    let value = computed.getPropertyValue(name)?.trim?.() ?? "";
-    if (!value) {
-      const fallbacks = HOST_THEME_CSS_VAR_FALLBACKS[name];
-      if (fallbacks) {
-        for (const fallback of fallbacks) {
-          const candidate = computed.getPropertyValue(fallback)?.trim?.() ?? "";
-          if (candidate) {
-            value = candidate;
-            break;
-          }
-        }
+    const sources = HOST_THEME_CSS_VAR_SOURCES[name] ?? [name];
+    let value = "";
+    for (const source of sources) {
+      const candidate = computed.getPropertyValue(source)?.trim?.() ?? "";
+      if (candidate) {
+        value = candidate;
+        break;
       }
     }
     if (value) {
