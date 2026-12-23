@@ -714,7 +714,18 @@ function makeEvent(ctor, fallbackCtor, type, init) {
   return { type, ...init };
 }
 
-export function applyComposerText(composer, text, mode = "replace", windowImpl = globalThis.window ?? null) {
+function readComposerText(composer) {
+  if (!composer) return "";
+  const tag = String(composer.tagName ?? "").toUpperCase();
+  if (tag === "TEXTAREA" || tag === "INPUT") {
+    return typeof composer.value === "string" ? composer.value : "";
+  }
+  if (typeof composer.textContent === "string") return composer.textContent;
+  if (typeof composer.innerText === "string") return composer.innerText;
+  return "";
+}
+
+function applyComposerTextInternal(composer, text, mode = "replace", windowImpl = globalThis.window ?? null) {
   composer.focus?.();
   const tag = String(composer.tagName ?? "").toUpperCase();
   const isTextControl = tag === "TEXTAREA" || tag === "INPUT";
@@ -742,7 +753,7 @@ export function applyComposerText(composer, text, mode = "replace", windowImpl =
     composer.dispatchEvent?.(makeEvent(EventCtor, null, "change", {
       bubbles: true,
     }));
-    return nextValue;
+    return { nextValue, usedExecCommand: false };
   }
 
   const existing = typeof composer.textContent === "string"
@@ -752,10 +763,11 @@ export function applyComposerText(composer, text, mode = "replace", windowImpl =
       : "";
   const nextValue = combineText(existing, text, mode);
 
-  // Lexical and other contenteditable editors reconcile DOM mutations against
-  // their own EditorState and ignore raw textContent assignments. Use native
-  // execCommand("insertText") when available so beforeinput/input listeners
-  // update EditorState and React prompt state cleanly.
+  // TipTap/ProseMirror, Lexical, and other contenteditable editors reconcile
+  // DOM mutations asynchronously against their own editor state and ignore raw
+  // textContent assignments. Use native execCommand("insertText") when
+  // available so beforeinput/input listeners update editor and React prompt
+  // state cleanly.
   const doc = composer.ownerDocument ?? windowImpl?.document ?? globalThis.document ?? null;
   if (doc && typeof doc.execCommand === "function") {
     try {
@@ -776,7 +788,7 @@ export function applyComposerText(composer, text, mode = "replace", windowImpl =
             : `\n${text}`
           : text;
       if (doc.execCommand("insertText", false, payload)) {
-        return nextValue;
+        return { nextValue, usedExecCommand: true };
       }
     } catch {
       // Fall through to direct textContent + InputEvent fallback.
@@ -790,7 +802,11 @@ export function applyComposerText(composer, text, mode = "replace", windowImpl =
     inputType: "insertText",
     data: text,
   }));
-  return nextValue;
+  return { nextValue, usedExecCommand: false };
+}
+
+export function applyComposerText(composer, text, mode = "replace", windowImpl = globalThis.window ?? null) {
+  return applyComposerTextInternal(composer, text, mode, windowImpl).nextValue;
 }
 
 function collectSubmitScopes(composer, pane) {
@@ -866,24 +882,72 @@ export function triggerComposerSubmit(composer, pane, windowImpl = globalThis.wi
   return dispatchEnterSubmit(composer, windowImpl);
 }
 
-function waitForEnabledSubmitAndClick(composer, pane, windowImpl, timeoutMs = 300) {
+function scheduleDraftRestore(composer, savedDraft, windowImpl, timeoutMs = 180) {
+  if (!savedDraft) return;
+  const start = Date.now();
+  const check = () => {
+    const current = readComposerText(composer).trim();
+    if (!current) {
+      applyComposerTextInternal(composer, savedDraft, "replace", windowImpl);
+      return;
+    }
+    if (Date.now() - start >= timeoutMs) return;
+    setTimeout(check, 20);
+  };
+  setTimeout(check, 20);
+}
+
+function waitForEnabledSubmitAndClick(
+  composer,
+  pane,
+  windowImpl,
+  { expectedText = "", savedDraft = "", timeoutMs = 300, onFailure = null } = {},
+) {
+  const expectedTrimmed = String(expectedText ?? "").trim();
   return new Promise((resolve) => {
     const start = Date.now();
+    // Yield past the current turn so ProseMirror/TipTap MutationObserver and
+    // React state updates commit the inserted text before we click submit.
     const tick = () => {
+      const elapsed = Date.now() - start;
+      const currentText = readComposerText(composer).trim();
+      const textReady = !expectedTrimmed || currentText === expectedTrimmed || currentText.includes(expectedTrimmed);
       const enabled = findSubmitButton(composer, pane);
-      if (enabled && typeof enabled.click === "function") {
+      if (textReady && enabled && typeof enabled.click === "function") {
         enabled.click();
+        if (savedDraft) {
+          scheduleDraftRestore(composer, savedDraft, windowImpl);
+        }
         resolve({ ok: true, action: "send" });
         return;
       }
-      if (Date.now() - start >= timeoutMs) {
+      if (elapsed >= timeoutMs) {
+        if (findDisabledSubmitButton(composer, pane)) {
+          onFailure?.();
+          if (savedDraft) {
+            applyComposerTextInternal(composer, savedDraft, "replace", windowImpl);
+          }
+          resolve({ ok: false, error: "submit_unavailable" });
+          return;
+        }
+        if (enabled && typeof enabled.click === "function") {
+          enabled.click();
+          if (savedDraft) {
+            scheduleDraftRestore(composer, savedDraft, windowImpl);
+          }
+          resolve({ ok: true, action: "send" });
+          return;
+        }
         dispatchEnterSubmit(composer, windowImpl);
+        if (savedDraft) {
+          scheduleDraftRestore(composer, savedDraft, windowImpl);
+        }
         resolve({ ok: true, action: "send" });
         return;
       }
       setTimeout(tick, 16);
     };
-    setTimeout(tick, 16);
+    setTimeout(tick, 20);
   });
 }
 
@@ -900,6 +964,11 @@ export function createComposerBridge({
       const oldest = seenSendRequestIds.values().next().value;
       if (oldest !== undefined) seenSendRequestIds.delete(oldest);
     }
+  }
+
+  function forgetSendId(requestId) {
+    if (!requestId) return;
+    seenSendRequestIds.delete(requestId);
   }
 
   function locateComposer(source, targetChatKey) {
@@ -931,18 +1000,41 @@ export function createComposerBridge({
     const located = locateComposer(source, targetChatKey);
     if (!located) return { ok: false, error: "composer_not_found" };
 
+    const savedDraft = valid.value.mode === "replace" ? readComposerText(located.composer) : "";
+
     if (valid.value.requestId) {
       rememberSendId(valid.value.requestId);
     }
 
-    applyComposerText(located.composer, valid.value.text, valid.value.mode, windowImpl);
+    const { nextValue, usedExecCommand } = applyComposerTextInternal(
+      located.composer,
+      valid.value.text,
+      valid.value.mode,
+      windowImpl,
+    );
+
+    // Contenteditable editors (TipTap/ProseMirror, Lexical) commit execCommand
+    // changes asynchronously, so always yield before clicking submit even if
+    // the button was already enabled by a pre-existing user draft.
+    if (usedExecCommand) {
+      return waitForEnabledSubmitAndClick(located.composer, located.pane, windowImpl, {
+        expectedText: nextValue,
+        savedDraft: savedDraft.trim() ? savedDraft : "",
+        onFailure: () => forgetSendId(valid.value.requestId),
+      });
+    }
+
     const immediateButton = findSubmitButton(located.composer, located.pane);
     if (immediateButton && typeof immediateButton.click === "function") {
       immediateButton.click();
       return { ok: true, action: "send" };
     }
     if (findDisabledSubmitButton(located.composer, located.pane)) {
-      return waitForEnabledSubmitAndClick(located.composer, located.pane, windowImpl);
+      return waitForEnabledSubmitAndClick(located.composer, located.pane, windowImpl, {
+        expectedText: nextValue,
+        savedDraft: savedDraft.trim() ? savedDraft : "",
+        onFailure: () => forgetSendId(valid.value.requestId),
+      });
     }
     dispatchEnterSubmit(located.composer, windowImpl);
     return { ok: true, action: "send" };

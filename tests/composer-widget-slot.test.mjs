@@ -1482,31 +1482,38 @@ test("mo-ohew5g: handleEmbedWidgetMessage delivers t3:composer_submit and acks w
   });
 });
 
-test("mo-ohew5g: applyComposerText uses execCommand('insertText') for Lexical editors and send() waits for disabled submit button to enable", async () => {
-  const { createComposerBridge, applyComposerText } = await import("../src/t3-composer-bridge.mjs");
+test("mo-ohew5g: ProseMirror/TipTap execCommand yields before submit so drafts are not sent, restores draft, handles append, and fails closed on disabled timeout", async () => {
+  const { createComposerBridge, applyComposerText, createComposerMessageListener } = await import("../src/t3-composer-bridge.mjs");
 
   const execCalls = [];
-  const ranges = [];
+  const collapsedStates = [];
   const fakeSel = {
     removeAllRanges() {},
-    addRange(r) { ranges.push(r); },
+    addRange() {},
   };
+
+  // Simulate TipTap/ProseMirror: editor starts with USER DRAFT and submit button is ALREADY enabled.
+  // execCommand("insertText") updates React prompt state asynchronously on a later tick.
+  let reactPromptState = "USER DRAFT";
+  const submittedTexts = [];
   const submitButton = {
-    disabled: true,
-    clicked: 0,
+    disabled: false,
     click() {
-      if (!this.disabled) this.clicked += 1;
+      if (!this.disabled) {
+        submittedTexts.push(reactPromptState);
+        // Simulate app clearing composer on submit.
+        reactPromptState = "";
+        editor.textContent = "";
+      }
     },
     getAttribute() { return null; },
     closest() { return null; },
   };
   const editor = {
     tagName: "DIV",
-    textContent: "",
-    focused: false,
-    focus() { this.focused = true; },
+    textContent: "USER DRAFT",
+    focus() {},
     getAttribute(name) {
-      if (name === "data-lexical-editor") return "true";
       if (name === "contenteditable") return "true";
       return null;
     },
@@ -1514,29 +1521,37 @@ test("mo-ohew5g: applyComposerText uses execCommand('insertText') for Lexical ed
     dispatchEvent() {},
   };
   const pane = {
-    dataset: { t3SplitChat: "hq0:t-lexical" },
-    getAttribute(name) { return name === "data-t3-split-chat" ? "hq0:t-lexical" : null; },
+    dataset: { t3SplitChat: "hq0:t-tiptap" },
+    getAttribute(name) { return name === "data-t3-split-chat" ? "hq0:t-tiptap" : null; },
     closest() { return null; },
     querySelectorAll(sel) {
-      if (sel.includes("data-lexical-editor") || sel.includes("contenteditable")) return [editor];
+      if (sel.includes("contenteditable")) return [editor];
       if (sel.includes("button")) return [submitButton];
       return [];
     },
   };
+  let lastRangeCollapsed = false;
   const doc = {
     createRange() {
+      lastRangeCollapsed = false;
       return {
         selectNodeContents() {},
-        collapse() {},
+        collapse(toStart) {
+          lastRangeCollapsed = true;
+          collapsedStates.push(toStart);
+        },
       };
     },
     getSelection() { return fakeSel; },
     execCommand(cmd, showUi, value) {
-      execCalls.push({ cmd, showUi, value });
+      execCalls.push({ cmd, showUi, value, collapsed: lastRangeCollapsed });
       if (cmd === "insertText") {
-        editor.textContent = value;
-        // Simulate React enabling the submit button on the next frame after Lexical updates state.
-        setTimeout(() => { submitButton.disabled = false; }, 20);
+        // ProseMirror reconciles DOM/React state asynchronously after execCommand.
+        const nextText = lastRangeCollapsed ? `${editor.textContent}${value}` : value;
+        setTimeout(() => {
+          editor.textContent = nextText;
+          reactPromptState = nextText;
+        }, 12);
         return true;
       }
       return false;
@@ -1548,29 +1563,88 @@ test("mo-ohew5g: applyComposerText uses execCommand('insertText') for Lexical ed
     querySelector() { return null; },
   };
   editor.ownerDocument = doc;
+  const win = { getSelection() { return fakeSel; }, document: doc };
 
-  const win = {
-    getSelection() { return fakeSel; },
-    document: doc,
-  };
-
-  // Direct applyComposerText uses execCommand("insertText").
-  applyComposerText(editor, "Hello Lexical", "replace", win);
-  assert.equal(execCalls.length, 1);
-  assert.equal(execCalls[0].cmd, "insertText");
-  assert.equal(execCalls[0].value, "Hello Lexical");
-  assert.equal(ranges.length, 1);
-
-  // Reset and verify createComposerBridge().send waits for submitButton.disabled -> false and clicks it.
-  submitButton.disabled = true;
-  submitButton.clicked = 0;
+  // 1. Draft-present send: must NOT click synchronously and submit USER DRAFT; must submit ANSWER and restore USER DRAFT.
   const bridge = createComposerBridge({ documentImpl: doc, windowImpl: win });
   const outcome = await bridge.send({
-    targetChatKey: "hq0:t-lexical",
-    text: "Answer for moq-vd8blipi: Option B",
-    requestId: "answer-moq-vd8blipi",
+    targetChatKey: "hq0:t-tiptap",
+    text: "ANSWER",
+    requestId: "answer-draft-race",
   });
   assert.deepEqual(outcome, { ok: true, action: "send" });
-  assert.equal(submitButton.clicked, 1);
-  assert.equal(editor.textContent, "Answer for moq-vd8blipi: Option B");
+  assert.deepEqual(submittedTexts, ["ANSWER"]);
+
+  // Wait for draft restore check (20ms + 12ms async execCommand).
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(editor.textContent, "USER DRAFT");
+
+  // 2. Append mode preserves existing text by collapsing range to end and inserting "\n<text>".
+  applyComposerText(editor, "APPENDED", "append", win);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(editor.textContent, "USER DRAFT\nAPPENDED");
+  assert.equal(collapsedStates.at(-1), false);
+
+  // 3. Disabled submit button timeout returns submit_unavailable, restores draft, and forgets requestId so retry succeeds.
+  editor.textContent = "KEEP ME";
+  reactPromptState = "KEEP ME";
+  submitButton.disabled = true;
+  const failOutcome = await bridge.send({
+    targetChatKey: "hq0:t-tiptap",
+    text: "BLOCKED ANSWER",
+    requestId: "answer-retry-1",
+  });
+  assert.deepEqual(failOutcome, { ok: false, error: "submit_unavailable" });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(editor.textContent, "KEEP ME");
+
+  // Now enable button and retry the exact same requestId -> must succeed (not duplicate_request!).
+  submitButton.disabled = false;
+  const retryOutcome = await bridge.send({
+    targetChatKey: "hq0:t-tiptap",
+    text: "BLOCKED ANSWER",
+    requestId: "answer-retry-1",
+  });
+  assert.deepEqual(retryOutcome, { ok: true, action: "send" });
+  assert.equal(submittedTexts.at(-1), "BLOCKED ANSWER");
+
+  // 4. createComposerMessageListener handles t3:composer_submit and echoes protocol: t3.widget.v1.
+  const posted = [];
+  const sandboxWin = { closed: false, postMessage(m, o) { posted.push({ m, o }); } };
+  const sandboxFrame = {
+    contentWindow: sandboxWin,
+    sandbox: "allow-scripts",
+    getAttribute(name) { return name === "sandbox" ? "allow-scripts" : null; },
+  };
+  const listenerDoc = {
+    querySelectorAll(sel) {
+      if (sel === "iframe") return [sandboxFrame];
+      return [];
+    },
+  };
+  const listener = createComposerMessageListener({
+    windowImpl: { location: { origin: "https://t3.example.com" } },
+    documentImpl: listenerDoc,
+    composerBridge: {
+      hasSeenSendId: () => false,
+      send(args) { return { ok: true, action: "send", text: args.text }; },
+      draft() { return { ok: true, action: "draft" }; },
+    },
+  });
+  listener.onMessage({
+    origin: "null",
+    source: sandboxWin,
+    data: { protocol: WIDGET_PROTOCOL, type: "t3:composer_submit", requestId: "lst-1", text: "Via listener" },
+  });
+  assert.deepEqual(posted.at(-1), {
+    o: "*",
+    m: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:composer_result",
+      requestId: "lst-1",
+      ok: true,
+      action: "send",
+      text: "Via listener",
+    },
+  });
 });

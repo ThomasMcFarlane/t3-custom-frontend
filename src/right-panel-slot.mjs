@@ -142,12 +142,12 @@ export async function handleRightPanelMessage(event, {
 } = {}) {
   if (!event || !event.data || typeof event.data !== "object") return false;
   if (event.data.protocol !== WIDGET_PROTOCOL) return false;
-  if (iframe && event.source !== iframe.contentWindow) return false;
-  if (expectedOrigin && event.origin !== expectedOrigin) return false;
+  if (!iframe || !iframe.contentWindow || event.source !== iframe.contentWindow) return false;
+  if (!expectedOrigin || event.origin !== expectedOrigin) return false;
 
   const { type } = event.data;
-  const sourceWindow = iframe?.contentWindow ?? event.source;
-  const targetOrigin = expectedOrigin ?? event.origin;
+  const sourceWindow = iframe.contentWindow;
+  const targetOrigin = expectedOrigin;
 
   if (type === "t3:widget_ready") {
     if (typeof onReady === "function") onReady(event.data);
