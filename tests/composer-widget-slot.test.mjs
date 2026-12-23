@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  ComposerWidgetSlot,
   DEFAULT_EMBED_HEIGHT,
   DEFAULT_WIDGETS_STORAGE_KEY,
+  HOST_THEME_CSS_VARS,
   MIN_WIDGET_HEIGHT,
   PINNED_WIDGET_STORAGE_PREFIX,
   RUNTIME_CONFIG_PATH,
@@ -21,6 +23,7 @@ import {
   normalisePinnedWidget,
   parseAllowedWidgetUrl,
   parseWidgetStateMessage,
+  readHostThemeCssVars,
   validateDefaultWidgetEntry,
 } from "../src/composer-widget-slot.mjs";
 import { createAttentionFeedRegistry } from "../src/widget-attention.mjs";
@@ -1007,4 +1010,209 @@ test("createRuntimeConfigStore loads server config, merges window/localStorage o
       { id: "server-dock", url: "https://server.example.com/attention" },
     ],
   );
+});
+
+test("readHostThemeCssVars reads host CSS tokens with fallbacks and buildWidgetContextMessage forwards cssVars", () => {
+  const tokenMap = {
+    "--background": "#0f1117",
+    "--secondary": "#1a1f2b",
+    "--border": "#2a3140",
+    "--foreground": "#e6edf3",
+    "--muted-foreground": "#8b949e",
+    "--primary": "#7c5cff",
+  };
+  const fakeDocument = { documentElement: {} };
+  const fakeWindow = {
+    getComputedStyle() {
+      return {
+        getPropertyValue(name) {
+          return tokenMap[name] ?? "";
+        },
+      };
+    },
+  };
+
+  const cssVars = readHostThemeCssVars(fakeDocument, fakeWindow);
+  assert.ok(HOST_THEME_CSS_VARS.includes("--card"));
+  assert.deepEqual(cssVars, {
+    "--card": "#0f1117",
+    "--surface-2": "#1a1f2b",
+    "--border": "#2a3140",
+    "--foreground": "#e6edf3",
+    "--muted-foreground": "#8b949e",
+    "--primary": "#7c5cff",
+  });
+  assert.equal(readHostThemeCssVars(null, null), null);
+
+  const payloadWithVars = buildWidgetContextMessage({
+    chatKey: "hq0:t-1",
+    theme: "dark",
+    cssVars,
+  });
+  assert.deepEqual(payloadWithVars.cssVars, cssVars);
+
+  const payloadEmptyVars = buildWidgetContextMessage({
+    chatKey: "hq0:t-1",
+    theme: "dark",
+    cssVars: {},
+  });
+  assert.equal("cssVars" in payloadEmptyVars, false);
+});
+
+test("ComposerWidgetSlot hides default widgets until t3:widget_state reports visible and never renders dismiss/restore controls", () => {
+  const hooks = [];
+  let hookIdx = 0;
+  const fakeReact = {
+    useCallback(fn) { return fn; },
+    useEffect() {},
+    useRef(initial) {
+      if (hookIdx >= hooks.length) hooks.push({ current: initial });
+      return hooks[hookIdx++];
+    },
+    useState(initial) {
+      if (hookIdx >= hooks.length) {
+        hooks.push(typeof initial === "function" ? initial() : initial);
+      }
+      const idx = hookIdx++;
+      return [hooks[idx], (next) => {
+        hooks[idx] = typeof next === "function" ? next(hooks[idx]) : next;
+      }];
+    },
+    useSyncExternalStore(_sub, getSnapshot) {
+      return getSnapshot();
+    },
+  };
+  const jsx = (type, props, key) => ({ type, props, key });
+
+  const themeStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+  const pinnedStore = {
+    subscribe: () => () => {},
+    getForChat: () => [
+      normalisePinnedWidget({
+        widgetId: "manual-embed",
+        url: "https://widgets.example.com/manual",
+        title: "Manual Embed",
+      }),
+    ],
+    unpin() {},
+    toggleCollapsed() {},
+  };
+  const runtimeConfigStore = {
+    subscribe: () => () => {},
+    getSnapshot: () => [
+      {
+        widgetId: "global-dock",
+        kind: "url",
+        title: "Global Dock",
+        url: "https://widgets.example.com/dock?scope={scope}",
+      },
+    ],
+  };
+
+  hookIdx = 0;
+  const slotEl = ComposerWidgetSlot({
+    React: fakeReact,
+    jsx,
+    chatKey: "hq0:t-1",
+    threadId: "t-1",
+    environmentId: "hq0",
+    projectKey: "Org/Repo",
+    threadTitle: "Feature",
+    themeStore,
+    pinnedStore,
+    runtimeConfigStore,
+  });
+
+  assert.equal(slotEl.props["data-t3-composer-widget-slot"], "true");
+  // Manually pinned embed is visible immediately, while default dock starts hidden.
+  assert.equal(slotEl.props.children.length, 2);
+  const [defaultChild, manualChild] = slotEl.props.children;
+  assert.equal(defaultChild.props.onUnpin, null);
+  assert.equal(typeof manualChild.props.onUnpin, "function");
+
+  // Render EmbedWidgetFrame for the default widget: hidden initially, no unpin button, dark colorScheme.
+  const defaultHooks = [];
+  let defaultIdx = 0;
+  const defaultReact = {
+    ...fakeReact,
+    useRef(initial) {
+      if (defaultIdx >= defaultHooks.length) defaultHooks.push({ current: initial });
+      return defaultHooks[defaultIdx++];
+    },
+    useState(initial) {
+      if (defaultIdx >= defaultHooks.length) {
+        defaultHooks.push(typeof initial === "function" ? initial() : initial);
+      }
+      const idx = defaultIdx++;
+      return [defaultHooks[idx], (next) => {
+        defaultHooks[idx] = typeof next === "function" ? next(defaultHooks[idx]) : next;
+      }];
+    },
+  };
+  const defaultFrame = defaultChild.type({ ...defaultChild.props, React: defaultReact, jsx });
+  assert.equal(defaultFrame.props["data-visible"], "false");
+  assert.equal(defaultFrame.props["aria-hidden"], true);
+  assert.equal(defaultFrame.props.inert, true);
+  assert.equal(defaultFrame.props.children[0].props.style.colorScheme, "dark");
+  assert.equal(defaultFrame.props.children[0].props.style.backgroundColor, "transparent");
+  // Second child (unpin button) must be falsy for default widgets.
+  assert.equal(Boolean(defaultFrame.props.children[1]), false);
+
+  // Render EmbedWidgetFrame for the manually pinned widget: visible immediately and has unpin button.
+  const manualHooks = [];
+  let manualIdx = 0;
+  const manualReact = {
+    ...fakeReact,
+    useRef(initial) {
+      if (manualIdx >= manualHooks.length) manualHooks.push({ current: initial });
+      return manualHooks[manualIdx++];
+    },
+    useState(initial) {
+      if (manualIdx >= manualHooks.length) {
+        manualHooks.push(typeof initial === "function" ? initial() : initial);
+      }
+      const idx = manualIdx++;
+      return [manualHooks[idx], (next) => {
+        manualHooks[idx] = typeof next === "function" ? next(manualHooks[idx]) : next;
+      }];
+    },
+  };
+  const manualFrame = manualChild.type({ ...manualChild.props, React: manualReact, jsx });
+  assert.equal(manualFrame.props["data-visible"], "true");
+  assert.equal(manualFrame.props.children[1].props.className, "t3-composer-embed-unpin");
+
+  // Default-only slot has data-has-visible="false" before embed sends t3:widget_state { visible: true }.
+  const emptyPinnedStore = {
+    subscribe: () => () => {},
+    getForChat: () => [],
+    unpin() {},
+    toggleCollapsed() {},
+  };
+  const slotHooks = [];
+  let slotIdx = 0;
+  const slotReact = {
+    ...fakeReact,
+    useState(initial) {
+      if (slotIdx >= slotHooks.length) {
+        slotHooks.push(typeof initial === "function" ? initial() : initial);
+      }
+      const idx = slotIdx++;
+      return [slotHooks[idx], (next) => {
+        slotHooks[idx] = typeof next === "function" ? next(slotHooks[idx]) : next;
+      }];
+    },
+  };
+  const defaultOnlySlot = ComposerWidgetSlot({
+    React: slotReact,
+    jsx,
+    chatKey: "hq0:t-1",
+    threadId: "t-1",
+    environmentId: "hq0",
+    projectKey: "Org/Repo",
+    threadTitle: "Feature",
+    themeStore,
+    pinnedStore: emptyPinnedStore,
+    runtimeConfigStore,
+  });
+  assert.equal(defaultOnlySlot.props["data-has-visible"], "false");
 });
