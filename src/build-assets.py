@@ -178,13 +178,13 @@ def main(argv=None):
         'const rowCompact=!inTrialShelf&&isSectionCompact(n,trialSections.compactSections);'
         'const effectiveLayout=trialLayout??(rowCompact?orchestratorCardLayout:void 0);'
         'const key=RX(thread),grp=trialOrchestratorGroupsByKey.get(key);'
-        'const suppressParentPending=Boolean(trialSuppressSubagentPending||(!inTrialShelf&&isOrchestratorThread(thread)&&grp&&grp.children.length>0));'
+        'const suppressParentPending=Boolean(trialSuppressSubagentPending||(!inTrialShelf&&isOrchestratorThread(thread)&&shouldSuppressSubagentPending(grp,trialAllPendingKeys)));'
         'let el=trialBaseRow(thread,n,r,inTrialShelf,effectiveLayout,hideSuffix,suppressParentPending);'
         'if(!isOrchestratorThread(thread))return el;'
         'if(hideSuffix)el=applyOrchestratorDisplayTitle(Z,el,thread,true);'
         'if(inTrialShelf)return el;'
         'const parent=orchestratorParentRow(Q.jsx,key,el,{expanded:Boolean(grp?.expanded),childCount:grp?.children.length??0,originalTitle:thread.title,sectionId:effSec,compact:rowCompact,isActive:Boolean(grp?.isActive),hasActiveDescendant:Boolean(grp?.hasActiveDescendant)});'
-        'const tree=renderOrchestratorTree(Q.jsx,key,grp,(child,pKey)=>trialBaseRow(child.thread,child.section,undefined,"orch-child:"+pKey,rowCompact?nestedChildCardLayout:void 0,hideSuffix),{compact:rowCompact,pendingKeys:trialAllPendingKeys});'
+        'const tree=renderOrchestratorTree(Q.jsx,key,grp,(child,pKey)=>trialBaseRow(child.thread,child.section,undefined,"orch-child:"+pKey,rowCompact?nestedChildCardLayout:void 0,hideSuffix,shouldSuppressSubagentPending(child,trialAllPendingKeys)),{compact:rowCompact,pendingKeys:trialAllPendingKeys});'
         'if(!tree)return parent;'
         'return [parent,tree];'
         '},n=Ca||e?',
@@ -283,11 +283,11 @@ def main(argv=None):
           if(thread){
             const pendingThread=trialPendingThread(thread);
             if(isOrchestratorThread(pendingThread)||(orchGroup&&orchGroup.children.length>0)){
-              const suppressParentPending=Boolean(orchGroup&&orchGroup.children.length>0);
+              const suppressParentPending=shouldSuppressSubagentPending(orchGroup,trialAllPendingKeys);
               a.push(orchestratorParentRow(Q.jsx,key,t(pendingThread,"active",undefined,"pending",trialPendingLayout,suppressParentPending),{
                 expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:pendingThread.title,sectionId:"pending",compact:trialPendingCompact,isActive:Boolean(orchGroup?.isActive),hasActiveDescendant:Boolean(orchGroup?.hasActiveDescendant),
               }));
-              const pendingTree=renderOrchestratorTree(Q.jsx,key,orchGroup,(child,pKey)=>t(child.thread,child.section,undefined,"pending-child:"+pKey,trialPendingCompact?nestedChildCardLayout:void 0),{compact:trialPendingCompact,pendingKeys:trialAllPendingKeys});
+              const pendingTree=renderOrchestratorTree(Q.jsx,key,orchGroup,(child,pKey)=>t(child.thread,child.section,undefined,"pending-child:"+pKey,trialPendingCompact?nestedChildCardLayout:void 0,shouldSuppressSubagentPending(child,trialAllPendingKeys)),{compact:trialPendingCompact,pendingKeys:trialAllPendingKeys});
               if(pendingTree)a.push(pendingTree);
             }else{
               a.push(t(pendingThread,"active",undefined,"pending",trialPendingLayout));
@@ -308,11 +308,11 @@ def main(argv=None):
           for(const {key,thread,section} of visibleEntries){
             if(isOrchestratorThread(thread)){
               const orchGroup=trialOrchestratorGroupsByKey.get(key);
-              const suppressParentPending=Boolean(orchGroup&&orchGroup.children.length>0);
+              const suppressParentPending=shouldSuppressSubagentPending(orchGroup,trialAllPendingKeys);
               a.push(orchestratorParentRow(Q.jsx,key,t(thread,section,undefined,customSecId,customLayout,suppressParentPending),{
                 expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:thread.title,customGroupId:customGroup.id,compact:customCompact,isActive:Boolean(orchGroup?.isActive),hasActiveDescendant:Boolean(orchGroup?.hasActiveDescendant),
               }));
-              const customTree=renderOrchestratorTree(Q.jsx,key,orchGroup,(child,pKey)=>t(child.thread,child.section,undefined,"custom-child:"+customGroup.id+":"+pKey,customCompact?nestedChildCardLayout:void 0),{compact:customCompact,pendingKeys:trialAllPendingKeys});
+              const customTree=renderOrchestratorTree(Q.jsx,key,orchGroup,(child,pKey)=>t(child.thread,child.section,undefined,"custom-child:"+customGroup.id+":"+pKey,customCompact?nestedChildCardLayout:void 0,shouldSuppressSubagentPending(child,trialAllPendingKeys)),{compact:customCompact,pendingKeys:trialAllPendingKeys});
               if(customTree)a.push(customTree);
             }else{
               a.push(customGroupThreadRow(Q.jsx,key,t(thread,section,undefined,customSecId,customLayout),customGroup.id,{compact:customCompact,originalTitle:thread.title}));
@@ -329,11 +329,11 @@ def main(argv=None):
             r({$_hash:"d20a07c5586c88aa",$_tree:"Orchestrators",context:"sidebar section"}),
             trialCount,trialExpanded,trialToggle));
           for(const group of trialVisible){
-            const suppressParentPending=group.children.length>0;
+            const suppressParentPending=shouldSuppressSubagentPending(group,trialAllPendingKeys);
             a.push(orchestratorParentRow(Q.jsx,group.key,t(group.thread,group.section,undefined,"orchestrators",trialOrchLayout,suppressParentPending),{
               expanded:group.expanded,childCount:group.children.length,originalTitle:group.thread.title,compact:trialOrchCompact,isActive:Boolean(group.isActive),hasActiveDescendant:Boolean(group.hasActiveDescendant),
             }));
-            const orchTree=renderOrchestratorTree(Q.jsx,group.key,group,(child,pKey)=>t(child.thread,child.section,undefined,"orch-child:"+pKey,trialOrchCompact?nestedChildCardLayout:void 0),{compact:trialOrchCompact,pendingKeys:trialAllPendingKeys});
+            const orchTree=renderOrchestratorTree(Q.jsx,group.key,group,(child,pKey)=>t(child.thread,child.section,undefined,"orch-child:"+pKey,trialOrchCompact?nestedChildCardLayout:void 0,shouldSuppressSubagentPending(child,trialAllPendingKeys)),{compact:trialOrchCompact,pendingKeys:trialAllPendingKeys});
             if(orchTree)a.push(orchTree);
           }
         }

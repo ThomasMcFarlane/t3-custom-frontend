@@ -89,6 +89,7 @@ import {
   reloadSidebarState,
   renameCustomGroup,
   renderOrchestratorTree,
+  shouldSuppressSubagentPending,
   reorderThreadInSection,
   resolveThreadSectionByOrder,
   revealStuckHeader,
@@ -4876,10 +4877,65 @@ test("mo-4skbyp: pending subthread omits left yellow dot and project icon while 
     assert.equal(el.props.children.props.children, `row:${node.visibleChildren[idx].key}`);
   }
 
-  // Verify build-assets.py suppresses parent pendingSubagentRequest shield, omits sub-item
-  // project icon in slim mode, and displays right-side approval/input shield on sub-items.
+  // Verify shouldSuppressSubagentPending only suppresses when a pending descendant is visible:
+  // 1. Collapsed parent (no visibleChildren) keeps its shield.
+  assert.equal(
+    shouldSuppressSubagentPending(
+      { key: "hq0:orch", children: [{ key: "hq0:c1", isPending: true }], visibleChildren: [] },
+      new Set(["hq0:c1"]),
+    ),
+    false,
+  );
+  // 2. Expanded parent with only an idle visible child (pending child behind "Show more") keeps its shield.
+  assert.equal(
+    shouldSuppressSubagentPending(
+      {
+        key: "hq0:orch",
+        children: [
+          { key: "hq0:idle", isPending: false, hasPendingDescendant: false, thread: { title: "Idle" }, visibleChildren: [] },
+          { key: "hq0:hidden-pending", isPending: true, hasPendingDescendant: false, thread: { title: "Hidden pending" }, visibleChildren: [] },
+        ],
+        visibleChildren: [
+          { key: "hq0:idle", isPending: false, hasPendingDescendant: false, thread: { title: "Idle" }, visibleChildren: [] },
+        ],
+      },
+      new Set(["hq0:hidden-pending"]),
+    ),
+    false,
+  );
+  // 3. Expanded parent with a directly pending visible child suppresses its own shield.
+  assert.equal(
+    shouldSuppressSubagentPending(
+      {
+        key: "hq0:orch",
+        visibleChildren: [
+          { key: "hq0:c-approvals", isPending: false, thread: { hasPendingApprovals: true }, visibleChildren: [] },
+        ],
+      },
+      new Set(),
+    ),
+    true,
+  );
+  // 4. Depth-2 nested tree: orch -> A (visible, expanded) -> B (visible, pending).
+  //    Both orch and A suppress their inherited shield so only B displays the right-side shield.
+  const depth2B = { key: "hq0:b", isPending: true, hasPendingDescendant: false, thread: { hasPendingUserInput: true }, visibleChildren: [] };
+  const depth2A = { key: "hq0:a", isPending: false, hasPendingDescendant: true, thread: { pendingSubagentRequest: { id: "r1" } }, children: [depth2B], visibleChildren: [depth2B] };
+  const depth2Orch = { key: "hq0:orch", isPending: false, hasPendingDescendant: true, thread: { pendingSubagentRequest: { id: "r1" } }, children: [depth2A], visibleChildren: [depth2A] };
+  assert.equal(shouldSuppressSubagentPending(depth2B, new Set(["hq0:b"])), false);
+  assert.equal(shouldSuppressSubagentPending(depth2A, new Set(["hq0:b"])), true);
+  assert.equal(shouldSuppressSubagentPending(depth2Orch, new Set(["hq0:b"])), true);
+
+  // 5. Depth-2 with A collapsed: A keeps its shield, orch suppresses to avoid duplicate.
+  const collapsedA = { key: "hq0:a", isPending: false, hasPendingDescendant: true, thread: { pendingSubagentRequest: { id: "r1" } }, children: [depth2B], visibleChildren: [] };
+  const collapsedOrch = { key: "hq0:orch", isPending: false, hasPendingDescendant: true, thread: { pendingSubagentRequest: { id: "r1" } }, children: [collapsedA], visibleChildren: [collapsedA] };
+  assert.equal(shouldSuppressSubagentPending(collapsedA, new Set(["hq0:b"])), false);
+  assert.equal(shouldSuppressSubagentPending(collapsedOrch, new Set(["hq0:b"])), true);
+
+  // Verify build-assets.py wires shouldSuppressSubagentPending for both parents and nested children,
+  // omits sub-item project icon in slim mode, and displays right-side approval/input shield on sub-items.
   const buildAssetsSrc = readFileSync(new URL("../src/build-assets.py", import.meta.url), "utf8");
   assert.match(buildAssetsSrc, /trialSuppressSubagentPending&&x\.pendingSubagentRequest/);
+  assert.match(buildAssetsSrc, /shouldSuppressSubagentPending\(child,trialAllPendingKeys\)/);
   assert.match(buildAssetsSrc, /f=o\|\|e\.trialRowIcon===null\?null:/);
   assert.match(buildAssetsSrc, /e\.trialRowIcon===null&&Ee&&\(Ee\.icon===`approval`\|\|Ee\.icon===`input`\|\|Ee\.icon===`action`\)/);
   const cssSrc = readFileSync(new URL("../src/chat-splits.css", import.meta.url), "utf8");
