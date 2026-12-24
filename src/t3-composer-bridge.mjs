@@ -7,8 +7,9 @@ export const TIMELINE_MARKER_MESSAGE_TYPES = Object.freeze(["timeline_marker", "
 export const MAX_COMPOSER_TEXT_LENGTH = 65536;
 export const ALLOWED_COMPOSER_MODES = Object.freeze(["replace", "append"]);
 
-const SAFE_MARKER_ICON_URL_PATTERN =
-  /^(?:https?:\/\/|data:image\/(?:png|svg\+xml|webp|x-icon|vnd\.microsoft\.icon);base64,)/i;
+export const SAFE_ICON_URL_PATTERN =
+  /^(?:https?:\/\/|data:image\/(?:png|jpeg|jpg|gif|webp|avif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,)/i;
+const SAFE_MARKER_ICON_URL_PATTERN = SAFE_ICON_URL_PATTERN;
 const UNSAFE_MARKER_ID_PATTERN = /[\u0000-\u001f\u007f]/;
 const ORCHESTRATOR_SCOPE_TITLE_PATTERN = /\bOrchestrator$/i;
 const INBOX_SCOPE_TITLE_PATTERN = /^inbox(?:\s+orchestrator)?$/i;
@@ -201,23 +202,28 @@ export function validateRightPanelEntry(rawEntry) {
   const title = (typeof rawEntry.title === "string" ? rawEntry.title.trim() : "") || rawId;
 
   let icon;
+  let untruncatedIconUrl;
   if (rawEntry.icon !== undefined && rawEntry.icon !== null) {
     if (typeof rawEntry.icon !== "string") return null;
     const trimmedIcon = rawEntry.icon.trim();
     if (trimmedIcon && !UNSAFE_MARKER_ID_PATTERN.test(trimmedIcon) && !/^javascript:/i.test(trimmedIcon)) {
-      icon = trimmedIcon.slice(0, 256);
+      if (SAFE_ICON_URL_PATTERN.test(trimmedIcon)) {
+        untruncatedIconUrl = trimmedIcon;
+      } else {
+        icon = trimmedIcon.slice(0, 256);
+      }
     }
   }
 
   let iconUrl;
-  const rawIconUrlCandidate = rawEntry.iconUrl ?? (icon && SAFE_MARKER_ICON_URL_PATTERN.test(icon) ? icon : null);
+  const rawIconUrlCandidate = rawEntry.iconUrl ?? untruncatedIconUrl ?? null;
   if (rawIconUrlCandidate !== undefined && rawIconUrlCandidate !== null) {
     if (typeof rawIconUrlCandidate !== "string") return null;
     const trimmedIconUrl = rawIconUrlCandidate.trim();
     if (
       trimmedIconUrl
       && !UNSAFE_MARKER_ID_PATTERN.test(trimmedIconUrl)
-      && SAFE_MARKER_ICON_URL_PATTERN.test(trimmedIconUrl)
+      && SAFE_ICON_URL_PATTERN.test(trimmedIconUrl)
     ) {
       iconUrl = trimmedIconUrl;
     }

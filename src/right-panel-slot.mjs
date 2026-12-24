@@ -2,6 +2,7 @@ import {
   ALLOWED_WIDGET_SCOPES,
   RIGHT_PANELS_STORAGE_KEY,
   RUNTIME_CONFIG_PATH,
+  SAFE_ICON_URL_PATTERN,
   WIDGET_PROTOCOL,
   buildComposerResultMessage,
   claimComposerMessageEvent,
@@ -345,43 +346,41 @@ export function useConfiguredRightPanels({
   );
 }
 
-const SAFE_RIGHT_PANEL_ICON_URL_PATTERN =
-  /^(?:https?:\/\/|data:image\/(?:png|jpeg|jpg|gif|webp|avif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,)/i;
-
 function isSafeRightPanelIconUrl(rawUrl) {
   if (typeof rawUrl !== "string") return false;
   const trimmed = rawUrl.trim();
-  return trimmed.length > 0 && SAFE_RIGHT_PANEL_ICON_URL_PATTERN.test(trimmed);
+  return trimmed.length > 0 && SAFE_ICON_URL_PATTERN.test(trimmed);
 }
 
 export function resolveRightPanelIconUrl(panel, configuredPanels = null) {
   if (!panel || typeof panel !== "object") return null;
+
+  const targetId = typeof panel.panelId === "string" && panel.panelId
+    ? panel.panelId
+    : typeof panel.id === "string"
+      ? panel.id.replace(/^custom-panel:/, "")
+      : null;
+  let configured = null;
+  if (targetId) {
+    const list = Array.isArray(configuredPanels)
+      ? configuredPanels
+      : mergeRightPanelLists(cachedRemotePanels ?? [], loadRightPanelsFromGlobals());
+    configured = list.find((entry) => entry.id === targetId) ?? null;
+  }
+
+  if (configured) {
+    if (isSafeRightPanelIconUrl(configured.iconUrl)) return configured.iconUrl.trim();
+    if (isSafeRightPanelIconUrl(configured.icon)) return configured.icon.trim();
+  }
   if (isSafeRightPanelIconUrl(panel.iconUrl)) return panel.iconUrl.trim();
   if (isSafeRightPanelIconUrl(panel.icon)) return panel.icon.trim();
 
-  let matched = panel;
-  if (!matched.url) {
-    const targetId = typeof panel.panelId === "string" && panel.panelId
-      ? panel.panelId
-      : typeof panel.id === "string"
-        ? panel.id.replace(/^custom-panel:/, "")
-        : null;
-    if (targetId) {
-      const list = Array.isArray(configuredPanels)
-        ? configuredPanels
-        : mergeRightPanelLists(cachedRemotePanels ?? [], loadRightPanelsFromGlobals());
-      const found = list.find((entry) => entry.id === targetId) ?? null;
-      if (found) {
-        if (isSafeRightPanelIconUrl(found.iconUrl)) return found.iconUrl.trim();
-        if (isSafeRightPanelIconUrl(found.icon)) return found.icon.trim();
-        matched = found;
-      }
-    }
-  }
-
-  if (typeof matched.url === "string" && matched.url.trim()) {
+  const urlSource = (configured && typeof configured.url === "string" && configured.url.trim())
+    ? configured.url.trim()
+    : (typeof panel.url === "string" && panel.url.trim() ? panel.url.trim() : null);
+  if (urlSource) {
     try {
-      const parsed = new URL(matched.url.trim());
+      const parsed = new URL(urlSource);
       if (parsed.protocol === "https:" || parsed.protocol === "http:") {
         return `${parsed.origin}/favicon.svg`;
       }
@@ -490,11 +489,15 @@ export function RightPanelSurfaceFrame({
     ? React.useCallback((listener) => themeStore.subscribe(listener), [themeStore])
     : (listener) => themeStore.subscribe(listener);
   const getThemeSnapshot = typeof React.useCallback === "function"
-    ? React.useCallback(() => themeStore.getSnapshot(), [themeStore])
-    : () => themeStore.getSnapshot();
-  const storeTheme = typeof React.useSyncExternalStore === "function"
+    ? React.useCallback(
+      () => `${themeStore.getSnapshot()}:${themeStore.getRevision?.() ?? 0}`,
+      [themeStore],
+    )
+    : () => `${themeStore.getSnapshot()}:${themeStore.getRevision?.() ?? 0}`;
+  const storeThemeSnapshot = typeof React.useSyncExternalStore === "function"
     ? React.useSyncExternalStore(subscribeTheme, getThemeSnapshot, getThemeSnapshot)
-    : themeStore.getSnapshot();
+    : `${themeStore.getSnapshot()}:${themeStore.getRevision?.() ?? 0}`;
+  const storeTheme = storeThemeSnapshot.startsWith("light:") ? "light" : "dark";
 
   const iframeRef = React.useRef(null);
   const iframeWindowRef = React.useRef(null);
@@ -530,7 +533,7 @@ export function RightPanelSurfaceFrame({
       theme: effectiveTheme,
       cssVars,
     });
-  }, [activePanel?.id, panelId, scope, effectiveProjectKey, threadId, effectiveTheme]);
+  }, [activePanel?.id, panelId, scope, effectiveProjectKey, threadId, effectiveTheme, storeThemeSnapshot]);
 
   const resolvedPanel = React.useMemo(() => {
     if (!activePanel) return null;
