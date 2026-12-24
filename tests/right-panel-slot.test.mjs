@@ -1091,6 +1091,7 @@ test("mo-57zakb + mo-qehps7 R1 fixes: dark-to-true-black theme switch posts upda
 test("mo-d4u97z: clicked Momento links open right surface panel with ?deep_link= cold and t3:widget_navigate warm", async () => {
   const {
     RightPanelSurfaceFrame,
+    buildWidgetNavigateMessage,
     handleRightPanelDocumentClick,
     matchRightPanelDeepLink,
     openRightPanelDeepLink,
@@ -1236,6 +1237,49 @@ test("mo-d4u97z: clicked Momento links open right surface panel with ?deep_link=
       true,
     );
     assert.equal(opened.at(-1).pane, "B");
+
+    // F1/F3: Unsupported Momento routes (documents, memory files, activity items, settings, root, overview, api/auth/embed)
+    // must NOT be intercepted so they open normally in the browser.
+    for (const skippedHref of [
+      "https://momento.dynacom.dev/",
+      "https://momento.dynacom.dev/overview",
+      "https://momento.dynacom.dev/settings/profile",
+      "https://momento.dynacom.dev/p/Org%2FRepo/issues/mo-1/documents",
+      "https://momento.dynacom.dev/p/Org%2FRepo/issues/mo-1/documents/doc-123",
+      "https://momento.dynacom.dev/p/Org%2FRepo/memory/GLOBAL.md",
+      "https://momento.dynacom.dev/p/Org%2FRepo/activity/mo-1",
+      "https://momento.dynacom.dev/api",
+      "https://momento.dynacom.dev/auth",
+      "https://momento.dynacom.dev/embed",
+    ]) {
+      assert.equal(matchRightPanelDeepLink(skippedHref, panels), null, `Expected skip for ${skippedHref}`);
+    }
+    // Supported Momento routes (issues, questions, projects, known project views) match cleanly.
+    for (const okHref of [
+      "https://momento.dynacom.dev/issues/mo-1",
+      "https://momento.dynacom.dev/questions/moq-1",
+      "https://momento.dynacom.dev/p/Org%2FRepo",
+      "https://momento.dynacom.dev/p/Org%2FRepo/board?issue=mo-1",
+      "https://momento.dynacom.dev/p/Org%2FRepo/issues/mo-1?tab=docs#top",
+      "https://momento.dynacom.dev/p/Org/Repo/questions/moq-1",
+    ]) {
+      assert.ok(matchRightPanelDeepLink(okHref, panels), `Expected match for ${okHref}`);
+    }
+
+    // F2: Protocol-relative //host and backslash paths are rejected everywhere.
+    assert.equal(matchRightPanelDeepLink("https://momento.dynacom.dev//evil.com/issues/mo-1", panels), null);
+    assert.equal(matchRightPanelDeepLink("https://momento.dynacom.dev/\\evil.com/issues/mo-1", panels), null);
+    assert.equal(buildWidgetNavigateMessage({ path: "//evil.com/x" }), null);
+    assert.equal(buildWidgetNavigateMessage({ path: "/\\evil.com/x" }), null);
+    const unsafeDeepLinkUrl = resolveRightPanelUrl(panels[0], { deepLink: "//evil.com/x" });
+    assert.equal(new URL(unsafeDeepLinkUrl.url).searchParams.get("deep_link"), null);
+
+    // F4: If opener returns false (e.g. thread not ready), click is NOT cancelled and returns false.
+    const disposeFalse = registerRightPanelOpener("hq0:t-3", () => false, { documentImpl: fakeDoc });
+    const falseEv = makeClickEvent({ href: "https://momento.dynacom.dev/issues/mo-9", chatKey: "hq0:t-3" });
+    assert.equal(handleRightPanelDocumentClick(falseEv, { panels }), false);
+    assert.equal(falseEv.defaultPrevented, false);
+    disposeFalse();
 
     for (const c of cleanups) c();
     disposeA();

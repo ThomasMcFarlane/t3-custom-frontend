@@ -1456,6 +1456,15 @@ store.reset();
         self.assertNotIn(".t3-hidden-sections-btn", css)
         self.assertIn("isOrchestratorThread(thread)||(orchGroup&&orchGroup.children.length>0)", build_assets)
 
+    def test_mo_d4u97z_chat_splits_wires_right_panel_opener_and_cleanup(self):
+        chat_splits = (SRC / "chat_splits.py").read_text()
+        self.assertIn("registerRightPanelOpener", chat_splits)
+        self.assertIn(
+            "const disposePanelOpener=registerRightPanelOpener(O,p=>{if(!ia)return!1;ih.getState().openCustomPanel(ia,p);return!0});",
+            chat_splits,
+        )
+        self.assertIn("disposePanelOpener()", chat_splits)
+
 
 if __name__ == "__main__":
     unittest.main()

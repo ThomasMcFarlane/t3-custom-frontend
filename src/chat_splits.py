@@ -344,7 +344,7 @@ def patch_chat(code: str) -> str:
         'const res=await H({environmentId:envId,input:{threadId:tid,...(cid?{commandId:cid}:{}),message:{messageId:mid||ce(),role:`user`,text,attachments:[]},dispatchMode:`queue`}});'
         'if(res&&res._tag===`Failure`){const err=ho(res);const tag=err&&typeof err===`object`?err._tag:null;return{ok:!1,error:err instanceof Error?err.message:`Could not send message.`,...(tag===`RpcClientError`||tag===`EnvironmentRpcUnavailableError`?{ambiguous:!0}:{})}}'
         'return{ok:!0,action:`send`}});'
-        'const disposePanelOpener=registerRightPanelOpener(O,p=>{ia&&ih.getState().openCustomPanel(ia,p)});'
+        'const disposePanelOpener=registerRightPanelOpener(O,p=>{if(!ia)return!1;ih.getState().openCustomPanel(ia,p);return!0});'
         'return()=>{disposeDraft?.();disposeSend();disposePanelOpener()}},[H,O,a,o,s,ia]);if(!qr){',
     )
     code = replace_once(
