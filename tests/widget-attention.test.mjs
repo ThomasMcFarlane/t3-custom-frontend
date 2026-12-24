@@ -1426,3 +1426,65 @@ test("mo-apx9sr: scoped EmbedWidgetFrame replace snapshots never wipe global Att
   });
   assert.equal(store.getSnapshot().length, 0);
 });
+
+test("moq-e0zqpn8y: createTrialPendingAtom resolves delegated sub-thread attention via resolveShellKey when environmentId differs", () => {
+  const atoms = new Map();
+  const makeAtom = (initial) => {
+    const atom = typeof initial === "function" ? { compute: initial } : { value: initial };
+    atoms.set(atom, atom.value);
+    return atom;
+  };
+  const registry = {
+    set(atom, value) {
+      atom.value = value;
+      atoms.set(atom, value);
+    },
+  };
+  const get = (atom) => (typeof atom.compute === "function" ? atom.compute(get) : atom.value);
+
+  const shells = [
+    {
+      environmentId: "hq1",
+      id: "thread:delegated-task:inix-audit-1",
+      title: "Full security, bug, and performance audit of iNIX",
+      projectId: "proj-inix",
+      source: {},
+      updatedAt: "2026-12-24T08:44:00Z",
+    },
+  ];
+  const shellsAtom = makeAtom(shells);
+  const connectedIdsAtom = makeAtom(new Set(["hq1"]));
+  const detailAtom = makeAtom(new Map());
+  const knownIdsAtom = makeAtom(new Set(["hq1:thread:delegated-task:inix-audit-1"]));
+
+  const store = createWidgetAttentionStore();
+  store.applyMessage("momento-attention", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      {
+        environmentId: "wrong-env",
+        threadId: "thread:delegated-task:inix-audit-1",
+        state: "needs_input",
+        count: 1,
+        label: "iNIX Audit Triage",
+      },
+    ],
+  });
+
+  const pendingAtom = createTrialPendingAtom(
+    makeAtom,
+    registry,
+    shellsAtom,
+    connectedIdsAtom,
+    detailAtom,
+    knownIdsAtom,
+    store,
+  );
+  const pending = get(pendingAtom);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].ref.environmentId, "hq1");
+  assert.equal(pending[0].ref.threadId, "thread:delegated-task:inix-audit-1");
+  pendingAtom.dispose();
+});

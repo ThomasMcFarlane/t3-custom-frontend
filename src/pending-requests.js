@@ -290,6 +290,7 @@ export function createTrialPendingAtom(
     });
     activeAttentionUnsubscribes.set(attentionStore, dispose);
   }
+  const latestShellKeys = new Set();
   const latestShellKeyByThreadId = new Map();
   let nonArchivedLaunchShells = [];
   const worktreeSlugMatches = new Map();
@@ -297,6 +298,7 @@ export function createTrialPendingAtom(
   const resolveShellKey = (threadId, { allowWorktreeSlugs = false } = {}) => {
     if (typeof threadId !== "string" || !threadId.trim()) return null;
     const trimmed = threadId.trim();
+    if (latestShellKeys.has(trimmed)) return trimmed;
     const direct = latestShellKeyByThreadId.get(trimmed);
     if (direct) return direct;
     if (trimmed.includes("%")) {
@@ -363,6 +365,7 @@ export function createTrialPendingAtom(
     // Archived threads stay out of Pending: T3 cannot open them until they are unarchived.
     const archived = new Set();
     const shellByKey = new Map();
+    latestShellKeys.clear();
     latestShellKeyByThreadId.clear();
     nonArchivedLaunchShells = [];
     worktreeSlugMatches.clear();
@@ -372,6 +375,7 @@ export function createTrialPendingAtom(
       const key = keyFor(ref);
       const isArchivedShell = (thread.source?.archivedAt ?? null) !== null;
       shellByKey.set(key, thread);
+      latestShellKeys.add(key);
       if (thread.id && !latestShellKeyByThreadId.has(thread.id)) {
         latestShellKeyByThreadId.set(thread.id, key);
       }
@@ -440,6 +444,18 @@ export function createTrialPendingAtom(
             }
           } catch {
             // Ignore malformed percent-encoding.
+          }
+        }
+        if (!ref) {
+          const fallbackKey = resolveShellKey(entry.threadId, { allowWorktreeSlugs: false });
+          if (fallbackKey) {
+            const sep = fallbackKey.indexOf(":");
+            if (sep > 0 && sep < fallbackKey.length - 1) {
+              ref = {
+                environmentId: fallbackKey.slice(0, sep),
+                threadId: fallbackKey.slice(sep + 1),
+              };
+            }
           }
         }
         if (!ref) {
