@@ -1261,6 +1261,7 @@ export function handleEmbedWidgetMessage(event, {
   documentImpl = globalThis.document ?? null,
   windowImpl = globalThis.window ?? null,
   openThread = undefined,
+  allowSilentCrossThread = false,
 } = {}) {
   if (!iframeWindow || event?.source !== iframeWindow) return false;
   if (event.origin !== widgetOrigin) return false;
@@ -1321,6 +1322,7 @@ export function handleEmbedWidgetMessage(event, {
       documentImpl,
       windowImpl,
       openThread: openThread === undefined ? getHostOpenThreadHandler() : openThread,
+      allowSilentCrossThread: Boolean(allowSilentCrossThread),
       resolveThreadId: resolveThreadId ?? getHostThreadIdResolver(),
     });
 
@@ -1604,6 +1606,7 @@ function EmbedWidgetFrame({
           });
         },
         openThread: openThreadRef.current,
+        allowSilentCrossThread: Boolean(activeWidget.isDefault),
       });
     };
     window.addEventListener("message", onMessage);
