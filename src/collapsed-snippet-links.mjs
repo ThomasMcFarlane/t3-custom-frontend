@@ -4,23 +4,39 @@ import { getHostOpenThreadHandler, parseT3ThreadHref } from "./t3-composer-bridg
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const WHITESPACE_RE = /\s/;
+const MARKDOWN_URL_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
 const MAX_LABEL_LENGTH = 512;
 const MAX_HREF_LENGTH = 2048;
 
 export const COLLAPSED_SNIPPET_LINK_CLASS =
   "t3-collapsed-snippet-link underline decoration-current/50 underline-offset-2 " +
-  "hover:decoration-current text-foreground/90 hover:text-foreground cursor-pointer";
+  "hover:decoration-current text-foreground/90 hover:text-foreground cursor-pointer " +
+  "focus-visible:outline-2 focus-visible:outline-ring rounded-xs";
+
+export const COLLAPSED_HEADER_TOGGLE_BUTTON_CLASS =
+  "t3-collapsed-header-toggle inline-flex shrink-0 items-center justify-center rounded-md p-0.5 " +
+  "text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring";
+
+export function unescapeMarkdownUrl(rawHref) {
+  if (typeof rawHref !== "string" || !rawHref.includes("\\")) {
+    return rawHref;
+  }
+  return rawHref.replace(MARKDOWN_URL_ESCAPE_RE, "$1");
+}
 
 /**
  * Validate a link destination strictly.
  * Allows only `http:`, `https:`, and valid `t3-thread://v2/<env>/<thread>` URLs.
  * Rejects `javascript:`, `data:`, `vbscript:`, `file:`, control characters, and malformed URLs.
+ * Unescapes Markdown backslash punctuation escapes before validation and returns
+ * `parsedUrl.href` for `http:`/`https:` so callers always receive the normalized URL.
  */
 export function classifySafeHref(rawHref) {
   if (typeof rawHref !== "string") {
     return { ok: false, reason: "href must be a string" };
   }
-  const trimmed = rawHref.trim();
+  const unescaped = unescapeMarkdownUrl(rawHref);
+  const trimmed = unescaped.trim();
   if (trimmed.length === 0 || trimmed.length > MAX_HREF_LENGTH) {
     return { ok: false, reason: "href is empty or too long" };
   }
@@ -66,33 +82,84 @@ export function classifySafeHref(rawHref) {
   return {
     ok: true,
     kind: "external",
-    href: trimmed,
+    href: parsedUrl.href,
   };
 }
 
-function findInlineCodeSpanEnd(text, start) {
+/**
+ * Single O(n) pre-scan of backtick run positions (grouped by run length) and
+ * balanced `[` -> `]` bracket pairs. Guarantees strictly linear-time parsing
+ * even on adversarial inputs with increasing backtick runs or repeated `[`.
+ */
+function buildParseIndex(text) {
+  const len = text.length;
+  const backtickRunsByLen = new Map();
+  const closeBracketForOpen = new Map();
+  const bracketStack = [];
+
+  let i = 0;
+  while (i < len) {
+    const ch = text[i];
+    if (ch === "`") {
+      let runEnd = i + 1;
+      while (runEnd < len && text[runEnd] === "`") {
+        runEnd += 1;
+      }
+      const runLen = runEnd - i;
+      let positions = backtickRunsByLen.get(runLen);
+      if (!positions) {
+        positions = [];
+        backtickRunsByLen.set(runLen, positions);
+      }
+      positions.push(i);
+      i = runEnd;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < len) {
+      i += 2;
+      continue;
+    }
+    if (ch === "\n" || ch === "\r") {
+      bracketStack.length = 0;
+      i += 1;
+      continue;
+    }
+    if (ch === "[") {
+      bracketStack.push(i);
+    } else if (ch === "]" && bracketStack.length > 0) {
+      const openPos = bracketStack.pop();
+      closeBracketForOpen.set(openPos, i);
+    }
+    i += 1;
+  }
+
+  return {
+    backtickRunsByLen,
+    backtickCursors: new Map(),
+    closeBracketForOpen,
+  };
+}
+
+function findInlineCodeSpanEnd(text, start, index) {
   const len = text.length;
   let tickEnd = start + 1;
   while (tickEnd < len && text[tickEnd] === "`") {
     tickEnd += 1;
   }
   const tickCount = tickEnd - start;
-  let i = tickEnd;
-  while (i < len) {
-    if (text[i] === "`") {
-      let runEnd = i + 1;
-      while (runEnd < len && text[runEnd] === "`") {
-        runEnd += 1;
-      }
-      if (runEnd - i === tickCount) {
-        return runEnd;
-      }
-      i = runEnd;
-      continue;
-    }
-    i += 1;
+  const positions = index.backtickRunsByLen.get(tickCount);
+  if (!positions || positions.length < 2) {
+    return -1;
   }
-  return -1;
+  let cursor = index.backtickCursors.get(tickCount) ?? 0;
+  while (cursor < positions.length && positions[cursor] <= start) {
+    cursor += 1;
+  }
+  index.backtickCursors.set(tickCount, cursor);
+  if (cursor >= positions.length) {
+    return -1;
+  }
+  return positions[cursor] + tickCount;
 }
 
 function skipOptionalLinkTitle(text, start) {
@@ -128,34 +195,17 @@ function skipOptionalLinkTitle(text, start) {
   return -1;
 }
 
-function tryParseMarkdownLinkAt(text, start) {
+function tryParseMarkdownLinkAt(text, start, index) {
   const len = text.length;
   if (text[start] !== "[") return null;
 
-  const labelLimit = Math.min(len, start + 1 + MAX_LABEL_LENGTH);
-  let labelDepth = 1;
-  let j = start + 1;
-  while (j < labelLimit) {
-    const ch = text[j];
-    if (ch === "\\" && j + 1 < len) {
-      j += 2;
-      continue;
-    }
-    if (ch === "\n" || ch === "\r") {
-      return null;
-    }
-    if (ch === "[") {
-      labelDepth += 1;
-    } else if (ch === "]") {
-      labelDepth -= 1;
-      if (labelDepth === 0) break;
-    }
-    j += 1;
-  }
-  if (labelDepth !== 0) return null;
-
-  const labelEnd = j;
-  if (labelEnd + 1 >= len || text[labelEnd + 1] !== "(") {
+  const labelEnd = index.closeBracketForOpen.get(start);
+  if (
+    labelEnd === undefined ||
+    labelEnd - (start + 1) > MAX_LABEL_LENGTH ||
+    labelEnd + 1 >= len ||
+    text[labelEnd + 1] !== "("
+  ) {
     return null;
   }
 
@@ -256,6 +306,7 @@ export function parseInlineMarkdownLinks(text) {
     return [{ type: "text", text }];
   }
 
+  const index = buildParseIndex(text);
   const tokens = [];
   const len = text.length;
   let plainStart = 0;
@@ -280,7 +331,7 @@ export function parseInlineMarkdownLinks(text) {
     }
 
     if (ch === "`") {
-      const codeEnd = findInlineCodeSpanEnd(text, i);
+      const codeEnd = findInlineCodeSpanEnd(text, i, index);
       if (codeEnd !== -1) {
         i = codeEnd;
         continue;
@@ -299,7 +350,7 @@ export function parseInlineMarkdownLinks(text) {
     }
 
     if (ch === "[") {
-      const parsed = tryParseMarkdownLinkAt(text, i);
+      const parsed = tryParseMarkdownLinkAt(text, i, index);
       if (parsed) {
         const safe = classifySafeHref(parsed.rawHref);
         if (safe.ok) {
@@ -335,12 +386,6 @@ export function handleCollapsedLinkClick(event, token, options = {}) {
     return false;
   }
 
-  const openExternal = options.openExternal !== undefined
-    ? options.openExternal
-    : (typeof window !== "undefined" && typeof window.desktopBridge?.openExternal === "function"
-      ? (url) => window.desktopBridge.openExternal(url)
-      : null);
-
   if (token.kind === "thread") {
     if (event && typeof event.preventDefault === "function") {
       event.preventDefault();
@@ -362,36 +407,144 @@ export function handleCollapsedLinkClick(event, token, options = {}) {
         return false;
       }
     }
-    if (typeof openExternal === "function") {
-      try {
-        const result = openExternal(token.href);
-        if (result && typeof result.catch === "function") {
-          result.catch(() => {});
-        }
-        return true;
-      } catch {
-        return false;
-      }
-    }
+    // Never pass t3-thread:// to desktopBridge.openExternal when openThread is absent.
     return false;
   }
 
-  if (token.kind === "external" && typeof openExternal === "function") {
-    if (event && typeof event.preventDefault === "function") {
-      event.preventDefault();
+  if (token.kind !== "external") {
+    return false;
+  }
+
+  const openExternal = options.openExternal !== undefined
+    ? options.openExternal
+    : (typeof window !== "undefined" && typeof window.desktopBridge?.openExternal === "function"
+      ? (url) => window.desktopBridge.openExternal(url)
+      : null);
+
+  const openWindow = options.windowOpen !== undefined
+    ? options.windowOpen
+    : (typeof window !== "undefined" && typeof window.open === "function"
+      ? (url, target, features) => window.open(url, target, features)
+      : null);
+
+  const fallbackOpenWindow = () => {
+    if (typeof openWindow !== "function") {
+      return false;
     }
     try {
+      openWindow(token.href, "_blank", "noopener,noreferrer");
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  if (typeof openExternal === "function") {
+    try {
       const result = openExternal(token.href);
-      if (result && typeof result.catch === "function") {
-        result.catch(() => {});
+      if (result === false) {
+        if (fallbackOpenWindow()) {
+          if (event && typeof event.preventDefault === "function") {
+            event.preventDefault();
+          }
+          return true;
+        }
+        // Let default <a target="_blank" rel="noopener noreferrer"> navigation handle it.
+        return false;
+      }
+      if (event && typeof event.preventDefault === "function") {
+        event.preventDefault();
+      }
+      if (result && typeof result.then === "function") {
+        result.then(
+          (ok) => {
+            if (ok === false) {
+              fallbackOpenWindow();
+            }
+          },
+          () => {
+            fallbackOpenWindow();
+          },
+        );
       }
       return true;
     } catch {
+      if (fallbackOpenWindow()) {
+        if (event && typeof event.preventDefault === "function") {
+          event.preventDefault();
+        }
+        return true;
+      }
       return false;
     }
   }
 
   return false;
+}
+
+/**
+ * Render the collapsed header row as a <div> with a sibling <button> toggle control
+ * so <a href> links inside summaryNode are never descendants of a <button>.
+ */
+export function renderCollapsedHeaderRow(jsx, {
+  expanded,
+  onToggle,
+  label,
+  icon,
+  labelNode,
+  summaryNode,
+  chevron,
+  className = "",
+} = {}) {
+  const createSingle = typeof jsx === "function" ? jsx : jsx?.jsx;
+  const createMulti = typeof jsx === "function" ? jsx : (jsx?.jsxs ?? jsx?.jsx);
+  if (typeof createSingle !== "function" || typeof createMulti !== "function") {
+    return null;
+  }
+
+  const labelText = typeof label === "string" ? label.trim() : "";
+  const actionVerb = expanded ? "Collapse" : "Expand";
+  const toggleAriaLabel = labelText ? `${actionVerb} ${labelText}` : `${actionVerb} message`;
+
+  const handleRowClick = (event) => {
+    if (event?.defaultPrevented) {
+      return;
+    }
+    const target = event?.target;
+    if (target && typeof target.closest === "function" && target.closest("a, button")) {
+      return;
+    }
+    if (typeof onToggle === "function") {
+      onToggle(event);
+    }
+  };
+
+  const handleToggleClick = (event) => {
+    if (event && typeof event.stopPropagation === "function") {
+      event.stopPropagation();
+    }
+    if (typeof onToggle === "function") {
+      onToggle(event);
+    }
+  };
+
+  const toggleButton = createSingle("button", {
+    type: "button",
+    "aria-expanded": Boolean(expanded),
+    "aria-label": toggleAriaLabel,
+    onClick: handleToggleClick,
+    className: COLLAPSED_HEADER_TOGGLE_BUTTON_CLASS,
+    children: chevron,
+  });
+
+  const rowClassName = className ? `${className} cursor-pointer` : "cursor-pointer";
+
+  return createMulti("div", {
+    "data-scroll-anchor-ignore": true,
+    onClick: handleRowClick,
+    className: rowClassName,
+    children: [icon, labelNode, summaryNode, toggleButton],
+  });
 }
 
 /**
