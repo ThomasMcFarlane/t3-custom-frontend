@@ -3808,7 +3808,45 @@ export function partitionSidebarThreads({
   // always absorbs its direct pending child instead of being orphaned by another Pending orchestrator.
   const pendingTreeRootEntries = [];
   const remainingPendingEntries = placedPendingEntries.filter((entry) => !nestedChildKeys.has(entry.key));
-  if (remainingPendingEntries.length > 1) {
+  if (remainingPendingEntries.length === 1) {
+    const single = remainingPendingEntries[0];
+    const allLookup = new Map();
+    const keyOf = (t) => (t.environmentId && t.id ? `${t.environmentId}:${t.id}` : String(t.id ?? ""));
+    for (const t of allThreads) {
+      if (!t) continue;
+      const k = keyOf(t);
+      if (k) allLookup.set(k, t);
+    }
+    let inCycle = false;
+    let cur = single.thread;
+    const seen = new Set([single.key]);
+    for (let depth = 0; depth < 16 && cur; depth++) {
+      const parentKeys = getDirectParentLookupKeys(cur);
+      let nextParent = null;
+      for (const pk of parentKeys) {
+        const candidate = allLookup.get(pk) ?? null;
+        if (candidate) {
+          const ck = keyOf(candidate);
+          if (seen.has(ck)) {
+            inCycle = true;
+            break;
+          }
+          seen.add(ck);
+          nextParent = candidate;
+          break;
+        }
+      }
+      if (inCycle) break;
+      cur = nextParent;
+    }
+    if (!inCycle) {
+      treeNodeByLookupKey.set(single.key, single);
+      rootOwnerByNodeKey.set(single.key, single);
+      if (single.thread?.environmentId && single.thread?.id) {
+        treeNodeByLookupKey.set(`${single.thread.environmentId}:${single.thread.id}`, single);
+      }
+    }
+  } else if (remainingPendingEntries.length > 1) {
     const remainingPendingByLookup = new Map();
     for (const entry of remainingPendingEntries) {
       remainingPendingByLookup.set(entry.key, entry);
@@ -3935,7 +3973,7 @@ export function partitionSidebarThreads({
       if (keepPendingCustomRootByKey.has(rootOwner.key) && !canNestUnderOwner(entry, rootOwner)) continue;
       const rootCid = parseCustomGroupId(normaliseSectionId(rootOwner.section));
       const asg = assignments[entry.key];
-      if (rootCid && keepPendingGroupIds.has(rootCid) && asg && validGroupIds.has(asg) && asg !== rootCid) continue;
+      if (rootCid && keepPendingGroupIds.has(rootCid) && asg && validGroupIds.has(asg) && asg !== rootCid && candidateByKey.has(entry.key)) continue;
       addDirectChild(directParent.key, entry);
       progressed = true;
     }

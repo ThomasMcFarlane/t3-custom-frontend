@@ -7049,5 +7049,69 @@ test("mo-8w8tx4 R2: Pass 3 respects explicit custom-group assignment under keepP
       true,
       "non-pending child of pending root must remain visible under its parent",
     );
+
+    // R3 F1: allThreads-only worker assigned to another group must NOT vanish (stays nested under Games orchestrator).
+    const allOnlyWorker = {
+      environmentId: "hq0",
+      id: "all-only-worker",
+      title: "AllThreads-only Worker",
+      projectId: "proj-aftermath",
+      lineage: { parentThreadId: "games-orch", parentEnvironmentId: "hq0", relationshipToParent: "subagent" },
+      updatedAt: 3500,
+    };
+    const allOnlyGrandkid = {
+      environmentId: "hq0",
+      id: "all-only-grandkid",
+      title: "AllThreads-only Grandchild",
+      projectId: "proj-aftermath",
+      lineage: { parentThreadId: "all-only-worker", parentEnvironmentId: "hq0", relationshipToParent: "subagent" },
+      updatedAt: 3400,
+    };
+    assignThreadToCustomGroup("hq0:all-only-worker", work.id);
+    const s2 = getSidebarState();
+    const partF1 = partitionSidebarThreads({
+      active: [gamesOrch],
+      working: [],
+      allThreads: [gamesOrch, allOnlyWorker, allOnlyGrandkid],
+      projects: [],
+      pendingKeys: new Set(),
+      sectionOrder: ["pending", customSectionId(games.id), customSectionId(work.id), "everything"],
+      customGroups: s2.customGroups,
+      pinnedGroups: s2.pinnedGroups,
+      pinnedThreads: s2.pinnedThreads,
+      threadOrder: s2.threadOrder,
+      sectionSortModes: s2.sectionSortModes,
+    });
+    const f1Kids = partF1.orchestratorGroupsByKey.get("hq0:games-orch")?.children ?? [];
+    const f1WorkerNode = f1Kids.find((c) => c.key === "hq0:all-only-worker");
+    assert.ok(f1WorkerNode, "allThreads-only worker assigned to Work must not vanish");
+    assert.equal((f1WorkerNode.children ?? []).some((c) => c.key === "hq0:all-only-grandkid"), true, "grandchild of allThreads-only worker stays visible");
+
+    // R3 F2: single pending root with an allThreads-only non-pending child must still build a group so the child is visible.
+    const singleRoot = { environmentId: "hq0", id: "single-pend-root", title: "Single Pending Root", projectId: "proj-single", updatedAt: 3000 };
+    const singleChild = {
+      environmentId: "hq0",
+      id: "single-pend-child",
+      title: "Single Pending Root Child",
+      projectId: "proj-single",
+      lineage: { parentThreadId: "single-pend-root", parentEnvironmentId: "hq0", relationshipToParent: "subagent" },
+      updatedAt: 2900,
+    };
+    const partF2 = partitionSidebarThreads({
+      active: [singleRoot],
+      working: [],
+      allThreads: [singleRoot, singleChild],
+      projects: [],
+      pendingKeys: new Set(["hq0:single-pend-root"]),
+      sectionOrder: ["pending", "everything"],
+      customGroups: s2.customGroups,
+      pinnedGroups: s2.pinnedGroups,
+      pinnedThreads: s2.pinnedThreads,
+      threadOrder: s2.threadOrder,
+      sectionSortModes: s2.sectionSortModes,
+    });
+    const singleRootGroup = partF2.orchestratorGroupsByKey.get("hq0:single-pend-root");
+    assert.ok(singleRootGroup, "single pending root with child must build an orchestrator group");
+    assert.equal((singleRootGroup.children ?? []).some((c) => c.key === "hq0:single-pend-child"), true, "child of single pending root must remain visible");
   });
 });
