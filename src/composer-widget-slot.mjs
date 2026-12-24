@@ -3414,6 +3414,49 @@ function PinnedWidgetCard({ jsx, widget, theme = "dark", onToggle, onUnpin }) {
 
 const INTERACTIVE_VOICE_TAGS = new Set(["BUTTON", "A", "INPUT", "TEXTAREA", "SELECT"]);
 
+// Module-level capture-phase Escape interceptor for open voice transcript popovers.
+// Installed eagerly on module load (before React mounts the upstream composer's own
+// window capture keydown handler) so pressing Escape closes the popover and prevents
+// upstream's handler from cancelling active dictation.
+const activeVoiceTranscriptCloseHandlers = new Set();
+let installedVoiceEscapeWin = null;
+
+function handleGlobalVoiceTranscriptEscape(event) {
+  if (event?.key !== "Escape" || activeVoiceTranscriptCloseHandlers.size === 0) return;
+  event.preventDefault?.();
+  event.stopImmediatePropagation?.();
+  event.stopPropagation?.();
+  for (const close of [...activeVoiceTranscriptCloseHandlers]) {
+    try {
+      close();
+    } catch {
+      // Ignore individual handler failures.
+    }
+  }
+}
+
+export function ensureVoiceTranscriptEscapeListener(win = globalThis.window) {
+  if (!win || typeof win.addEventListener !== "function") return false;
+  if (installedVoiceEscapeWin === win) return true;
+  if (installedVoiceEscapeWin && typeof installedVoiceEscapeWin.removeEventListener === "function") {
+    installedVoiceEscapeWin.removeEventListener("keydown", handleGlobalVoiceTranscriptEscape, true);
+  }
+  win.addEventListener("keydown", handleGlobalVoiceTranscriptEscape, true);
+  installedVoiceEscapeWin = win;
+  return true;
+}
+
+ensureVoiceTranscriptEscapeListener();
+
+export function registerVoiceTranscriptEscapeHandler(closeFn, win = globalThis.window) {
+  if (typeof closeFn !== "function") return () => {};
+  ensureVoiceTranscriptEscapeListener(win);
+  activeVoiceTranscriptCloseHandlers.add(closeFn);
+  return () => {
+    activeVoiceTranscriptCloseHandlers.delete(closeFn);
+  };
+}
+
 export function shouldToggleVoiceTranscriptClick(target, dockEl = null) {
   let node = target;
   while (node && node !== dockEl) {
@@ -3524,10 +3567,14 @@ export function VoiceTranscriptPopover({
         : lRect;
 
       let anchorTop = Number.POSITIVE_INFINITY;
+      let anchorRect = null;
       if (anchorEl && typeof anchorEl.getBoundingClientRect === "function") {
         const aRect = anchorEl.getBoundingClientRect();
         if (aRect.height > 0 && Number.isFinite(aRect.top)) {
           anchorTop = Math.min(anchorTop, aRect.top);
+        }
+        if (aRect.width > 0 && Number.isFinite(aRect.left)) {
+          anchorRect = aRect;
         }
       }
       const visibleOverlays = typeof layerEl.querySelectorAll === "function"
@@ -3546,8 +3593,11 @@ export function VoiceTranscriptPopover({
 
       const paneLeft = Math.round((hRect.left - lRect.left) * 100) / 100;
       const paneWidth = Math.max(0, Math.round(hRect.width * 100) / 100);
-      const centerX = Math.round((paneLeft + paneWidth / 2) * 100) / 100;
-      const maxWidth = Math.max(160, Math.min(440, Math.floor(paneWidth - 16)));
+      const colLeft = anchorRect ? Math.round((anchorRect.left - lRect.left) * 100) / 100 : paneLeft;
+      const colWidth = anchorRect ? Math.max(0, Math.round(anchorRect.width * 100) / 100) : paneWidth;
+      const effectiveWidth = colWidth > 0 ? Math.min(paneWidth, colWidth) : paneWidth;
+      const centerX = Math.round((colLeft + colWidth / 2) * 100) / 100;
+      const maxWidth = Math.max(160, Math.min(440, Math.floor(effectiveWidth - 16)));
       const gap = 8;
       const topMargin = 8;
       const availableAbove = Math.floor((anchorTop - gap) - (hRect.top + topMargin));
@@ -3610,7 +3660,21 @@ export function VoiceTranscriptPopover({
       const layerEl = layerRef.current;
       const containerEl = layerEl?.closest?.(".t3-split-root") ?? layerEl;
       if (containerEl) ro.observe(containerEl);
-      if (anchorEl) ro.observe(anchorEl);
+      if (anchorEl) {
+        ro.observe(anchorEl);
+        // Observe ancestors up to the pane root so composer growth (which moves
+        // the slot vertically without changing the slot's own dimensions) repositions
+        // the popover immediately.
+        let anc = anchorEl.parentElement ?? anchorEl.parentNode ?? null;
+        let depth = 0;
+        while (anc && anc !== containerEl && depth < 12) {
+          if (anc.nodeType === 1 || typeof anc.getBoundingClientRect === "function") {
+            ro.observe(anc);
+          }
+          anc = anc.parentElement ?? anc.parentNode ?? null;
+          depth += 1;
+        }
+      }
       if (typeof layerEl?.querySelectorAll === "function") {
         for (const itemEl of layerEl.querySelectorAll(".t3-warm-embed-item")) {
           ro.observe(itemEl);
@@ -3905,22 +3969,11 @@ export function ComposerWidgetSlot({
     };
   }, [voiceDockEl, voiceDockActive]);
 
-  // Close the transcript popover on Escape from anywhere on the page without
-  // letting Escape bubble into upstream dictation cancel handlers.
+  // Register with the module-level capture Escape interceptor so Escape closes
+  // the popover BEFORE upstream's composer-mount Escape listener can cancel dictation.
   useEffect(() => {
     if (!voiceDockActive || !transcriptOpen) return undefined;
-    const win = globalThis.window;
-    if (!win || typeof win.addEventListener !== "function") return undefined;
-    const onWindowKeyDown = (event) => {
-      if (event?.key !== "Escape") return;
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      setTranscriptOpen(false);
-    };
-    win.addEventListener("keydown", onWindowKeyDown, true);
-    return () => {
-      win.removeEventListener("keydown", onWindowKeyDown, true);
-    };
+    return registerVoiceTranscriptEscapeHandler(() => setTranscriptOpen(false));
   }, [voiceDockActive, transcriptOpen]);
 
   const handleVoiceDockKeyDown = useCallback((event) => {

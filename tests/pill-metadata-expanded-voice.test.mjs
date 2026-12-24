@@ -967,18 +967,36 @@ test("mo-g5vc42: clicking native voice dock toggles live transcript popover abov
     assert.equal(fakeBodyEl.scrollTop, 40, "respects manual scroll-up");
 
     // Global Escape closes popover from anywhere and stops propagation so dictation is not cancelled.
+    // Escape closes the popover BEFORE a competing capture listener registered after module load
+    // (simulating upstream's composer-mount Escape handler that would otherwise cancel dictation).
+    let upstreamCancelled = 0;
+    const upstreamCaptureEscape = (ev) => {
+      if (ev.defaultPrevented) return;
+      if (ev.key === "Escape") {
+        ev.stopImmediatePropagation?.();
+        upstreamCancelled += 1;
+      }
+    };
+    globalThis.window.addEventListener("keydown", upstreamCaptureEscape, true);
     let escPrevented = false;
     let escStopped = false;
-    assert.equal(windowKeyListeners.size, 1);
+    let escImmediateStopped = false;
     for (const fn of [...windowKeyListeners]) {
-      fn({
+      const ev = {
         key: "Escape",
+        get defaultPrevented() { return escPrevented; },
         preventDefault() { escPrevented = true; },
         stopPropagation() { escStopped = true; },
-      });
+        stopImmediatePropagation() { escImmediateStopped = true; },
+      };
+      fn(ev);
+      if (escImmediateStopped) break;
     }
     assert.equal(escPrevented, true);
     assert.equal(escStopped, true);
+    assert.equal(escImmediateStopped, true);
+    assert.equal(upstreamCancelled, 0, "competing upstream Escape handler must not cancel dictation");
+    globalThis.window.removeEventListener("keydown", upstreamCaptureEscape, true);
     tree = renderSlot();
     assert.equal(tree.props.children.length, 2);
 
