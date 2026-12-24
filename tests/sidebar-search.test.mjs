@@ -468,7 +468,42 @@ test("mo-vjkx3m R2/R3: filterSearchCandidatePool keeps delegated, subagent, and 
     ["t1", "thread:delegated-task:1", "t-arch-1"],
   );
 
-  // R3-S1: search option rows declare scroll-margin-top to clear sticky headers on ArrowUp.
+  // R3-S1 / R4: search option rows scope scroll-margin-top to #sidebar-thread-search-results
+  // and orderSidebarSections exposes stickyStyle so the <ul> inherits the live sticky stack vars.
   const css = readFileSync(new URL("../src/chat-splits.css", import.meta.url), "utf8");
-  assert.match(css, /li\[role="option"\]\s*\{[^}]*scroll-margin-top:/s);
+  assert.match(css, /#sidebar-thread-search-results\s+li\[role="option"\]\s*\{[^}]*scroll-margin-top:/s);
+  const buildAssetsSrc = readFileSync(new URL("../src/build-assets.py", import.meta.url), "utf8");
+  assert.match(buildAssetsSrc, /style:Et===null\?trialOrdered\.stickyStyle:\{\.\.\.trialOrdered\.stickyStyle,"--sidebar-drag-reach":`\$\{Et\.reach\}px`\},children:trialOrdered/);
+
+  const fakeReact = {
+    cloneElement: (el, extra) => ({ ...el, props: { ...el.props, ...extra } }),
+    createElement: (type, props) => ({ type, props }),
+  };
+  const header = (key) => ({ key, type: "li", props: { className: "h-8" } });
+  const row = (key) => ({ key, type: "li", props: {} });
+  const inbox = { key: "trial-inbox-row", type: "li", props: { "data-t3-inbox-row": "true", className: "t3-inbox-row" } };
+  const orderedWithPinsAndInbox = orderSidebarSections(
+    fakeReact,
+    [inbox, header("trial-pending-header"), row("r1"), header("custom-group-header:g1"), row("r2"), header("everything-else-header"), row("r3")],
+    ["pending", "custom:g1", "everything"],
+    ["pending", "custom:g1"],
+    [{ id: "g1", name: "Group 1" }],
+  );
+  assert.deepEqual(orderedWithPinsAndInbox.stickyStyle, {
+    "--t3-pinned-header-count": 2,
+    "--t3-inbox-offset": "var(--t3-inbox-height, 2.25rem)",
+    "--t3-multiselect-offset": "0px",
+  });
+  const orderedPlain = orderSidebarSections(
+    fakeReact,
+    [header("everything-else-header"), row("r3")],
+    ["everything"],
+    [],
+    [],
+  );
+  assert.deepEqual(orderedPlain.stickyStyle, {
+    "--t3-pinned-header-count": 0,
+    "--t3-inbox-offset": "0px",
+    "--t3-multiselect-offset": "0px",
+  });
 });

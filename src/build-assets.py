@@ -199,10 +199,10 @@ def main(argv=None):
     )
     # Every section header can be dragged to reorder the sections. Gn and qn are the
     # pinned and active rows, Vt is the route thread key and tr lists the sidebar threads.
-    replace_once('children:[(()=>{let e=Et===null||Ca?void 0:Ur.get(Et.activeKey)',
+    replace_once('style:Et===null?void 0:{"--sidebar-drag-reach":`${Et.reach}px`},children:[(()=>{let e=Et===null||Ca?void 0:Ur.get(Et.activeKey)',
                  'onPointerEnter:()=>setSidebarHoverFrozen(true),onPointerLeave:()=>setSidebarHoverFrozen(false),'
-                 'children:orderSidebarSections(Z,[(()=>{let e=Et===null||Ca?void 0:Ur.get(Et.activeKey)')
-    replace_once(':null]})})}):null,Is;', ':null],trialSections.order,trialSections.pinnedGroups,trialSections.customGroups.groups,trialSections.compactSections,trialSections.pinnedThreads,trialSections.hideWhenEmpty)})})}):null,Is;')
+                 '...(()=>{const trialOrdered=orderSidebarSections(Z,[(()=>{let e=Et===null||Ca?void 0:Ur.get(Et.activeKey)')
+    replace_once(':null]})})}):null,Is;', ':null],trialSections.order,trialSections.pinnedGroups,trialSections.customGroups.groups,trialSections.compactSections,trialSections.pinnedThreads,trialSections.hideWhenEmpty);return{style:Et===null?trialOrdered.stickyStyle:{...trialOrdered.stickyStyle,"--sidebar-drag-reach":`${Et.reach}px`},children:trialOrdered};})()})})}):null,Is;')
     # Render built-in grey line-art icons inside AX shelf headers and forward sticky style + data-t3-* props through AX -> DX -> li.
     replace_once('accessory:l,children:e.label})', 'accessory:l,children:sectionHeaderLabel(Q.jsx,n,e.label)})')
     replace_once(

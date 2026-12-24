@@ -6347,6 +6347,12 @@ export function orderSidebarSections(
       })
     : null;
 
+  const stickyVars = {
+    "--t3-pinned-header-count": pinnedHeaderCount,
+    "--t3-inbox-offset": styledInboxEl ? "var(--t3-inbox-height, 2.25rem)" : "0px",
+    "--t3-multiselect-offset": toolbarEl ? "var(--t3-multiselect-height, 2rem)" : "0px",
+  };
+
   const result = [];
   if (styledInboxEl) result.push(styledInboxEl);
   if (toolbarEl) result.push(toolbarEl);
@@ -6389,9 +6395,7 @@ export function orderSidebarSections(
     ].filter(Boolean).join(" ");
     const nextStyle = {
       ...(header.props.style ?? {}),
-      "--t3-pinned-header-count": pinnedHeaderCount,
-      "--t3-inbox-offset": styledInboxEl ? "var(--t3-inbox-height, 2.25rem)" : "0px",
-      "--t3-multiselect-offset": toolbarEl ? "var(--t3-multiselect-height, 2rem)" : "0px",
+      ...stickyVars,
     };
     if (isPinned) {
       nextStyle["--t3-sticky-top-index"] = stickyTopIndex;
@@ -6409,5 +6413,6 @@ export function orderSidebarSections(
     result.push(React.cloneElement(header, extraProps), ...wrappedRows);
   }
   result.push(...trail);
+  Object.defineProperty(result, "stickyStyle", { value: stickyVars, enumerable: false });
   return result;
 }

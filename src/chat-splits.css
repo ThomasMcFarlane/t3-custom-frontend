@@ -1094,7 +1094,7 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   margin-top: 4px;
 }
 
-li[role="option"] {
+#sidebar-thread-search-results li[role="option"] {
   scroll-margin-top: calc(
     var(--t3-inbox-offset, 0px) +
     var(--t3-multiselect-offset, 0px) +
