@@ -87,7 +87,7 @@ def main(argv=None):
         trialRouteKey=e.trialRouteThreadKey??l,
         trialActiveKey=resolveActiveHighlightKey(e.trialRouteThreadKey,l,{inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys,renderedThreadKeys:trialRenderedThreadKeys}),
         trialExpandOrch=thread=>{const grp=trialOrchestratorGroupsByKey.get(RX(thread));return grp?[thread,...grp.visibleChildren.map(c=>c.thread)]:[thread];},
-        trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,trialRouteKey)||Boolean(trialOrchestratorGroupsByKey.get(key)?.hasActiveDescendant))).flatMap(({thread})=>trialExpandOrch(thread));}),
+        trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return getVisibleCustomGroupEntries(entries,g,{routeKey:trialRouteKey,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,pendingKeys:trialPendingThreadKeys(trialPendingRequests)}).flatMap(({thread})=>trialExpandOrch(thread));}),
         _trialPruneSelected=(0,Z.useEffect)(()=>{pruneSelectedThreadKeys(trialRenderedThreadKeys);},[trialRenderedThreadKeys]),L;''',
     )
     replace_once('ne=[...M,...te===null?', 'ne=[...(trialInboxThread?[trialInboxThread]:[]),...trialCustomVisible,...M.flatMap(trialExpandOrch),...te===null?')
@@ -110,7 +110,7 @@ def main(argv=None):
     assert code.count('Gn.length+qn.length+Jn.length+Yn.length') == 2
     code = code.replace('Gn.length+qn.length+Jn.length+Yn.length', '(trialInboxThread?1:0)+trialCustomGroupThreads.size+Gn.length+qn.length+Jn.length+Yn.length')
     replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...trialVisibleChildKeys(g.visibleChildren)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.order),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),JSON.stringify(trialSections.sectionSortModes),...yo.slice(1)].join(`\\0`)')
-    replace_once('let Do=Eo.join(`:`)', 'let Do=[trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),JSON.stringify(trialSections.sectionSortModes),...Eo].join(`:`)')
+    replace_once('let Do=Eo.join(`:`)', 'let Do=[trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideWhenEmpty),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),JSON.stringify(trialSections.sectionSortModes),...Eo].join(`:`)')
     replace_once('s=r||!o?hY:gY,c;', 's=r==="all"?trialOrchestratorSortDisabled:r||!o?hY:gY,c;')
     # In xse, apply per-group "Hide 'Orchestrator' suffix" and widget_attention needs_input
     # pending indicator AFTER dg() resolves the live store thread so rows staying in a
@@ -192,7 +192,7 @@ def main(argv=None):
     replace_once('children:[(()=>{let e=Et===null||Ca?void 0:Ur.get(Et.activeKey)',
                  'onPointerEnter:()=>setSidebarHoverFrozen(true),onPointerLeave:()=>setSidebarHoverFrozen(false),'
                  'children:orderSidebarSections(Z,[(()=>{let e=Et===null||Ca?void 0:Ur.get(Et.activeKey)')
-    replace_once(':null]})})}):null,Is;', ':null],trialSections.order,trialSections.pinnedGroups,trialSections.customGroups.groups,trialSections.compactSections,trialSections.pinnedThreads)})})}):null,Is;')
+    replace_once(':null]})})}):null,Is;', ':null],trialSections.order,trialSections.pinnedGroups,trialSections.customGroups.groups,trialSections.compactSections,trialSections.pinnedThreads,trialSections.hideWhenEmpty)})})}):null,Is;')
     # Render built-in grey line-art icons inside AX shelf headers and forward sticky style + data-t3-* props through AX -> DX -> li.
     replace_once('accessory:l,children:e.label})', 'accessory:l,children:sectionHeaderLabel(Q.jsx,n,e.label)})')
     replace_once(
@@ -228,7 +228,7 @@ def main(argv=None):
     )
     replace_once('},`draft-sessions`)];for(let e of mo)', '''},`draft-sessions`)];
         const trialHeader=(id,key,label,count,expanded,onToggle)=>(0,Q.jsx)("li",{
-          "data-thread-selection-safe":true,className:"relative mx-0.5 h-8 list-none",
+          "data-thread-selection-safe":true,"data-t3-section-count":count,className:"relative mx-0.5 h-8 list-none",
           children:sectionDragWrap(Q.jsx,id,(0,Q.jsx)(sz,{"data-sidebar-row":"shelf:"+id,
             expanded,onClick:onToggle,
             accessory:(0,Q.jsx)("span",{className:"font-normal tabular-nums",children:count}),
@@ -302,18 +302,22 @@ def main(argv=None):
           const customLayout=customCompact?orchestratorCardLayout:void 0;
           a.push(trialHeader(customSecId,customHeaderKey(customGroup.id),
             customGroup.name,entries.length,expanded,()=>toggleCustomGroupExpanded(customGroup.id)));
-          const visibleEntries=expanded?entries:entries.filter(({key})=>shownInView(key,Vt)||Boolean(trialOrchestratorGroupsByKey.get(key)?.hasActiveDescendant));
-          for(const {key,thread,section} of visibleEntries){
+          const visibleEntries=getVisibleCustomGroupEntries(entries,customGroup,{
+            routeKey:Vt,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,pendingKeys:trialAllPendingKeys,
+          });
+          for(const entry of visibleEntries){
+            const {key,thread,section}=entry;
+            const orchGroup=trialOrchestratorGroupsByKey.get(key);
+            const rowIsPending=Boolean(customGroup.keepPendingInGroup&&(entry.isPending||trialAllPendingKeys.has(key)||orchGroup?.isPending||orchGroup?.hasPendingDescendant));
             if(isOrchestratorThread(thread)){
-              const orchGroup=trialOrchestratorGroupsByKey.get(key);
               const suppressParentPending=shouldSuppressSubagentPending(orchGroup,trialAllPendingKeys);
               a.push(orchestratorParentRow(Q.jsx,key,t(thread,section,undefined,customSecId,customLayout,suppressParentPending),{
-                expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:thread.title,customGroupId:customGroup.id,compact:customCompact,isActive:Boolean(orchGroup?.isActive),hasActiveDescendant:Boolean(orchGroup?.hasActiveDescendant),
+                expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:thread.title,customGroupId:customGroup.id,compact:customCompact,isActive:Boolean(orchGroup?.isActive),hasActiveDescendant:Boolean(orchGroup?.hasActiveDescendant),isPending:rowIsPending,
               }));
               const customTree=renderOrchestratorTree(Q.jsx,key,orchGroup,(child,pKey)=>t(child.thread,child.section,undefined,"custom-child:"+customGroup.id+":"+pKey,customCompact?nestedChildCardLayout:void 0,shouldSuppressSubagentPending(child,trialAllPendingKeys)),{compact:customCompact,pendingKeys:trialAllPendingKeys});
               if(customTree)a.push(customTree);
             }else{
-              a.push(customGroupThreadRow(Q.jsx,key,t(thread,section,undefined,customSecId,customLayout),customGroup.id,{compact:customCompact,originalTitle:thread.title}));
+              a.push(customGroupThreadRow(Q.jsx,key,t(thread,section,undefined,customSecId,customLayout),customGroup.id,{compact:customCompact,originalTitle:thread.title,isPending:rowIsPending}));
             }
           }
           if(expanded&&entries.length===0){

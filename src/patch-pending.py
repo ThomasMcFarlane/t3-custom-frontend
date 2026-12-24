@@ -55,7 +55,8 @@ def patch_pending(patch, add_module):
     'toggleThreadPinInGroup,autoSeedOrchestratorThreads,isMultiSelectMode,toggleThreadSelected,'
     'executeBulkContextMenuAction,pruneSelectedThreadKeys,'
     'getSectionForThread,setNativeThreadDropHandler,setSidebarHoverFrozen,notifySidebarUserAction,'
-    'freezeSidebarPendingGroups,buildPendingDisplayGroups,resolveActiveHighlightKey}'
+    'freezeSidebarPendingGroups,buildPendingDisplayGroups,resolveActiveHighlightKey,'
+    'getVisibleCustomGroupEntries}'
     ' from "./trial-sidebar-sections.js";\n')
 
     patch("ChatView", [
