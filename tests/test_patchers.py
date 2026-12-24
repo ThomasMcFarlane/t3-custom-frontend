@@ -1057,6 +1057,39 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('e.menuKey??e.label', patched_tabs)
         self.assertIn('function bn(e){let n=(0,Z.c)(181),', patched_tabs)
 
+    def test_mo_o57gki_multi_select_patchers_and_css(self):
+        patch_pending_src = (SRC / "patch-pending.py").read_text()
+        self.assertIn("isMultiSelectMode", patch_pending_src)
+        self.assertIn("toggleThreadSelected", patch_pending_src)
+        self.assertIn("executeBulkContextMenuAction", patch_pending_src)
+        self.assertIn("pruneSelectedThreadKeys", patch_pending_src)
+        self.assertIn('!e.startsWith(`trial:`)&&', patch_pending_src)
+        self.assertIn("VX(ths,isTriage,i)", patch_pending_src)
+        self.assertIn("await ts(ths,until)", patch_pending_src)
+        self.assertIn("coSettlingKeys:coKeys", patch_pending_src)
+        self.assertIn("!be(th.runtime)", patch_pending_src)
+        self.assertIn("res._tag===`Failure`", patch_pending_src)
+        self.assertIn("q.add(C_(", patch_pending_src)
+
+        build_assets_src = (SRC / "build-assets.py").read_text()
+        self.assertIn("trialSections.multiSelectMode", build_assets_src)
+        self.assertIn("trialSections.selectedThreadKeys", build_assets_src)
+        self.assertIn('inTrialShelf!=="inbox"&&isMultiSelectMode()', build_assets_src)
+        self.assertIn("pruneSelectedThreadKeys(trialRenderedThreadKeys)", build_assets_src)
+
+        css_src = (SRC / "chat-splits.css").read_text()
+        for selector in [
+            ".t3-multi-select-toolbar",
+            ".t3-multi-select-count",
+            ".t3-multi-select-clear-btn",
+            ".t3-thread-select-checkbox",
+            ".t3-thread-selected",
+            ".t3-multi-drag-badge",
+            "--t3-multiselect-offset",
+        ]:
+            self.assertIn(selector, css_src)
+        self.assertIn("overflow-x: clip;", css_src)
+
     def test_patch_chat_wires_direct_send_handler(self):
         chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_direct_send")
         sample_chat = (
