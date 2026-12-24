@@ -1013,6 +1013,62 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('e.menuKey??e.label', patched_tabs)
         self.assertIn('function bn(e){let n=(0,Z.c)(181),', patched_tabs)
 
+    def test_patch_collapsed_links_registers_module_and_transforms_summary_span(self):
+        ns = runpy.run_path(str(SRC / "patch-collapsed-links.py"))
+        modules = []
+        bundles = []
+
+        def fake_patch(name, replacements, *, prefix=""):
+            bundles.append((name, replacements, prefix))
+
+        def fake_add_module(source, target):
+            modules.append((source, target))
+            self.assertTrue((SRC / source).is_file(), f"Missing module {source}")
+
+        ns["patch_collapsed_links"](fake_patch, fake_add_module)
+        self.assertEqual(
+            modules,
+            [("collapsed-snippet-links.mjs", "trial-collapsed-snippet-links.mjs")],
+        )
+        self.assertEqual(len(bundles), 1)
+        bundle_name, replacements, prefix = bundles[0]
+        self.assertEqual(bundle_name, "ReadOnlyThreadTimeline")
+        self.assertIn("renderCollapsedSummaryChildren", prefix)
+        self.assertIn("./trial-collapsed-snippet-links.mjs", prefix)
+        self.assertEqual(len(replacements), 1)
+
+        transform = ns["transform_collapsed_summary_links"]
+        sample_timeline = (
+            'function M0(e){let t=(0,Z.c)(22);'
+            'let l;t[7]===e.summary?l=t[8]:(l=e.summary.normalize(`NFC`),t[7]=e.summary,t[8]=l);'
+            'let u;t[9]===l?u=t[10]:(u=(0,$.jsx)(`span`,{className:`min-w-0 flex-1 truncate`,children:l}),t[9]=l,t[10]=u);'
+            'return u}'
+        )
+        patched = transform(sample_timeline)
+        self.assertIn(
+            'className:`min-w-0 flex-1 truncate`,children:renderCollapsedSummaryChildren($,l)}',
+            patched,
+        )
+        self.assertNotIn('children:l}', patched)
+
+        # Also works with different minifier variable names and quote styles
+        alt_timeline = (
+            'function Header(p){let c=(0,R.c)(22);'
+            'let s;c[3]===p.summary?s=c[4]:(s=p.summary.normalize("NFC"),c[3]=p.summary,c[4]=s);'
+            'let sp;c[5]===s?sp=c[6]:(sp=(0,J.jsx)("span",{className:"min-w-0 flex-1 truncate",children:s}),c[5]=s,c[6]=sp);'
+            'return sp}'
+        )
+        patched_alt = transform(alt_timeline)
+        self.assertIn('children:renderCollapsedSummaryChildren(J,s)}', patched_alt)
+
+        with self.assertRaises(ValueError):
+            transform("function M0(e){return null}")
+        with self.assertRaises(ValueError):
+            transform(sample_timeline + sample_timeline)
+
+        build_assets = (SRC / "build-assets.py").read_text()
+        self.assertIn('"collapsed-links"', build_assets)
+
 
 if __name__ == "__main__":
     unittest.main()
