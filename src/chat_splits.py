@@ -1,7 +1,22 @@
 """Connect the split workspace to the pinned T3 production client."""
 
+import re
 import shutil
 from pathlib import Path
+
+PIERRE_IMPORT_RE = re.compile(r'import\{([^}]+)\}from"(\./PierreEntryIcon-[^"]+)"')
+OWNER_IMPORT_RE = re.compile(r'import\{([^}]+)\}from"(\./ownerWindow-[^"]+)"')
+
+
+def _inject_named_import(code: str, pattern: re.Pattern[str], symbol: str, alias: str, label: str) -> str:
+    match = pattern.search(code)
+    if not match:
+        raise ValueError(f"Unable to locate {label} import in ChatView bundle")
+    existing = match.group(1)
+    if re.search(rf'\b{re.escape(symbol)} as {re.escape(alias)}\b', existing):
+        return code
+    updated = f'import{{{existing},{symbol} as {alias}}}from"{match.group(2)}"'
+    return code[: match.start()] + updated + code[match.end() :]
 
 
 def replace_once(text: str, old: str, new: str) -> str:
@@ -241,6 +256,12 @@ def patch_right_panel_tabs(code: str) -> str:
 
 
 def patch_chat(code: str) -> str:
+    # Expose projectsAtom and project-favicon helpers to ComposerWidgetSlot so
+    # bottom-pill widgets receive live human-readable thread titles and project icons.
+    code = _inject_named_import(code, PIERRE_IMPORT_RE, "db", "trialSlotProjects", "PierreEntryIcon")
+    code = _inject_named_import(code, PIERRE_IMPORT_RE, "Mb", "trialSlotThreads", "PierreEntryIcon")
+    code = _inject_named_import(code, OWNER_IMPORT_RE, "qa", "trialSlotFaviconCache", "ownerWindow")
+    code = _inject_named_import(code, OWNER_IMPORT_RE, "Zr", "trialSlotFaviconAtom", "ownerWindow")
     # fC is ThreadRouteView. Workspace views let the workspace own navigation.
     code = replace_once(code, '{target:n,background:r}=e', '{target:n,background:r,split}=e')
     code = replace_once(
@@ -327,7 +348,10 @@ def patch_chat(code: str) -> str:
         '(0,$.jsx)(ComposerWidgetSlot,{React:Z,jsx:$.jsx,chatKey:O,environmentId:a,threadId:o,'
         'workspacePath:ys??qr?.worktreePath??po?.workspaceRoot??null,'
         'projectKey:po?.repositoryIdentity?.nameWithOwner??po?.repositoryIdentity?.slug??null,'
-        'projectName:po?.title??null,threadTitle:qr?.title??null}),Mv,qv,Yv]}),'
+        'projectName:po?.title??null,threadTitle:qr?.title??null,'
+        'activeProject:po??null,projectsAtom:trialSlotProjects.projectsAtom,'
+        'threadShellsAtom:trialSlotThreads.threadShellsAtom,useAtomValue:hu,'
+        'faviconCache:trialSlotFaviconCache,faviconAtomFamily:trialSlotFaviconAtom,atomRegistry:Sa}),Mv,qv,Yv]}),'
         't[779]=Tu,t[780]=jv,t[781]=Mv,t[782]=qv,'
         't[901]=O,t[902]=a,t[903]=o,t[904]=ys,t[905]=po,t[906]=qr,t[783]=Xv):Xv=t[783]',
     )

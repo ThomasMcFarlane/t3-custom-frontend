@@ -121,9 +121,15 @@ whenever chat metadata, theme, or `expanded` state changes, the host sends:
   workspacePath,
   projectKey,
   projectName,
+  projectIconUrl, // optional safe data:image/* or https:// icon URL for the active project
   threadTitle,
-  theme,    // "dark" | "light"
-  expanded, // boolean
+  threadTitles,   // default widgets only: Record<chatKey | threadId, humanTitle> (raw IDs omitted)
+  projectIcons,   // default widgets only: Record<projectKey | projectName, safeIconUrl>
+  theme,          // "dark" | "light"
+  expanded,       // boolean
+  voiceDockActive,// boolean
+  voiceJoined,    // boolean (true when voiceJoinMode !== "none")
+  voiceJoinMode,  // "none" | "side" (collapsed desktop) | "bottom" (expanded pill footer)
 }
 ```
 

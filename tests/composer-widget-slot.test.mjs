@@ -170,6 +170,7 @@ test("buildWidgetContextMessage emits full t3.widget.v1 payload including scope 
       expanded: true,
       voiceDockActive: false,
       voiceJoined: false,
+      voiceJoinMode: "none",
       capabilities: { voice: true },
     },
   );
@@ -3622,7 +3623,15 @@ test("mo-pbelg5 R2 #2: WarmComposerEmbedLayer repositions pill when terminal dra
     assert.strictEqual(observedMutations[0].target, paneHost);
     assert.equal(observedMutations[0].opts.childList, true);
     assert.equal(observedMutations[0].opts.subtree, true);
-    assert.deepEqual(observedMutations[0].opts.attributeFilter, ["style", "class", "hidden", "data-state", "data-voice-dock-active"]);
+    assert.deepEqual(observedMutations[0].opts.attributeFilter, [
+      "style",
+      "class",
+      "hidden",
+      "data-state",
+      "data-voice-dock-active",
+      "data-voice-joined",
+      "data-voice-join-mode",
+    ]);
 
     // Simulate terminal drawer opening below composer: placeholder moves up to top=220
     // without resizing placeholderEl or paneHost. MutationObserver fires -> rAF -> repositioned!
