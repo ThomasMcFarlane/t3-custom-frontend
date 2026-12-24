@@ -42,6 +42,7 @@ export const DEFAULT_PINNED_HEIGHT = 160;
 export const MAX_PERSISTED_ENTRY_BYTES = 128 * 1024;
 export const MAX_PROCESSED_DIRECTIVES = 500;
 export const MAX_EMBED_STATE_CACHE_ENTRIES = 200;
+export const DEFAULT_UNTAGGED_STATE_GRACE_MS = 1500;
 export const HOST_THEME_CSS_VARS = Object.freeze([
   "--card",
   "--surface-2",
@@ -955,6 +956,13 @@ export function createEmbedWidgetStateCache({ maxEntries = MAX_EMBED_STATE_CACHE
     ? Math.floor(Number(maxEntries))
     : MAX_EMBED_STATE_CACHE_ENTRIES;
   const entries = new Map();
+  const listeners = new Set();
+  let version = 0;
+
+  function notify() {
+    version += 1;
+    for (const listener of listeners) listener();
+  }
 
   function cacheKeyFor(chatKey, widgetId) {
     if (typeof chatKey !== "string" || !chatKey || typeof widgetId !== "string" || !widgetId) return null;
@@ -985,6 +993,14 @@ export function createEmbedWidgetStateCache({ maxEntries = MAX_EMBED_STATE_CACHE
       badge: typeof state.badge === "string" && state.badge.trim() ? state.badge.trim() : null,
       iconUrl: typeof state.iconUrl === "string" && state.iconUrl.trim() ? state.iconUrl.trim() : null,
     });
+    const prev = entries.get(key) ?? null;
+    const changed = !prev
+      || prev.visible !== snapshot.visible
+      || prev.height !== snapshot.height
+      || prev.expanded !== snapshot.expanded
+      || prev.title !== snapshot.title
+      || prev.badge !== snapshot.badge
+      || prev.iconUrl !== snapshot.iconUrl;
     if (entries.has(key)) entries.delete(key);
     entries.set(key, snapshot);
     while (entries.size > limit) {
@@ -992,21 +1008,37 @@ export function createEmbedWidgetStateCache({ maxEntries = MAX_EMBED_STATE_CACHE
       if (oldestKey === undefined) break;
       entries.delete(oldestKey);
     }
+    if (changed) notify();
     return snapshot;
   }
 
   function remove(chatKey, widgetId) {
     const key = cacheKeyFor(chatKey, widgetId);
     if (!key) return false;
-    return entries.delete(key);
+    const removed = entries.delete(key);
+    if (removed) notify();
+    return removed;
   }
 
   function clear() {
+    if (entries.size === 0) return;
     entries.clear();
+    notify();
   }
 
   function size() {
     return entries.size;
+  }
+
+  function subscribe(listener) {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  function getVersion() {
+    return version;
   }
 
   return {
@@ -1015,6 +1047,8 @@ export function createEmbedWidgetStateCache({ maxEntries = MAX_EMBED_STATE_CACHE
     delete: remove,
     clear,
     size,
+    subscribe,
+    getVersion,
   };
 }
 
@@ -1024,6 +1058,119 @@ export function getEmbedWidgetStateCache() {
     sharedEmbedStateCache = createEmbedWidgetStateCache();
   }
   return sharedEmbedStateCache;
+}
+
+export function createWarmEmbedHostRegistry() {
+  const chatToPane = new Map();
+  const slotByPane = new Map();
+  const listeners = new Set();
+  let version = 0;
+
+  function notify() {
+    version += 1;
+    for (const listener of listeners) listener();
+  }
+
+  function syncPanes(paneEntries) {
+    chatToPane.clear();
+    const activePaneIds = new Set();
+    if (Array.isArray(paneEntries)) {
+      for (const entry of paneEntries) {
+        if (!entry || typeof entry.paneId !== "string" || !entry.paneId) continue;
+        activePaneIds.add(entry.paneId);
+        if (Array.isArray(entry.chatKeys)) {
+          for (const key of entry.chatKeys) {
+            if (typeof key === "string" && key) {
+              chatToPane.set(key, entry.paneId);
+            }
+          }
+        }
+      }
+    }
+    for (const paneId of slotByPane.keys()) {
+      if (!activePaneIds.has(paneId)) {
+        slotByPane.delete(paneId);
+      }
+    }
+  }
+
+  function getPaneIdForChat(chatKey) {
+    if (typeof chatKey !== "string" || !chatKey) return null;
+    return chatToPane.get(chatKey) ?? null;
+  }
+
+  function registerSlot(paneId, { chatKey, context, widgets, openThread, placeholders } = {}) {
+    if (!paneId) return;
+    const prev = slotByPane.get(paneId);
+    const nextPlaceholders = placeholders instanceof Map
+      ? new Map(placeholders)
+      : (prev?.chatKey === chatKey && prev?.placeholders ? prev.placeholders : new Map());
+    slotByPane.set(paneId, {
+      chatKey: chatKey ?? null,
+      context: context ?? null,
+      widgets: Array.isArray(widgets) ? widgets : EMPTY_LIST,
+      openThread,
+      placeholders: nextPlaceholders,
+    });
+    notify();
+  }
+
+  function unregisterSlot(paneId, chatKey) {
+    if (!paneId) return;
+    const current = slotByPane.get(paneId);
+    if (!current || current.chatKey !== chatKey) return;
+    slotByPane.delete(paneId);
+    notify();
+  }
+
+  function setPlaceholder(paneId, chatKey, widgetId, element) {
+    if (!paneId || !widgetId) return;
+    const current = slotByPane.get(paneId);
+    if (!current || current.chatKey !== chatKey) return;
+    const prevEl = current.placeholders.get(widgetId) ?? null;
+    if (element) {
+      if (prevEl === element) return;
+      current.placeholders.set(widgetId, element);
+      notify();
+    } else if (prevEl) {
+      current.placeholders.delete(widgetId);
+      notify();
+    }
+  }
+
+  function getSlot(paneId) {
+    return slotByPane.get(paneId) ?? null;
+  }
+
+  function subscribe(listener) {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  function getVersion() {
+    return version;
+  }
+
+  return {
+    syncPanes,
+    getPaneIdForChat,
+    registerSlot,
+    unregisterSlot,
+    setPlaceholder,
+    getSlot,
+    subscribe,
+    getVersion,
+  };
+}
+
+let sharedWarmEmbedHostRegistry = null;
+export function getWarmEmbedHostRegistry() {
+  if (!sharedWarmEmbedHostRegistry) {
+    sharedWarmEmbedHostRegistry = createWarmEmbedHostRegistry();
+  }
+  return sharedWarmEmbedHostRegistry;
 }
 
 export function mergeDefaultAndPinnedWidgets(defaultWidgets, pinnedWidgets, context = {}) {
@@ -1257,6 +1404,10 @@ function EmbedWidgetFrame({
   onUnpin,
   openThread,
   embedStateCache = getEmbedWidgetStateCache(),
+  forceHidden = false,
+  suspendContext = false,
+  now = () => Date.now(),
+  untaggedStateGraceMs = DEFAULT_UNTAGGED_STATE_GRACE_MS,
 }) {
   const { useCallback, useEffect, useRef, useState } = React;
   const iframeRef = useRef(null);
@@ -1285,7 +1436,11 @@ function EmbedWidgetFrame({
     });
   }, [stateKey]);
 
-  const frameBaseKey = widget.isDefault ? getStableEmbedBaseUrl(widget.url) : widget.url;
+  const frameBaseKey = widget.isDefault
+    ? (typeof widget.urlTemplate === "string" && widget.urlTemplate.trim()
+        ? widget.urlTemplate.trim()
+        : getStableEmbedBaseUrl(widget.url))
+    : widget.url;
   const frameIdentityKey = widget.isDefault
     ? "default"
     : `${context.chatKey ?? ""}|${context.threadId ?? ""}|${context.scope ?? ""}|${context.projectKey ?? ""}`;
@@ -1306,6 +1461,19 @@ function EmbedWidgetFrame({
     widget.url,
   ]);
 
+  const nowRef = useRef(now);
+  nowRef.current = now;
+  const lastChatKeyRef = useRef(context.chatKey ?? null);
+  const lastSwitchedAtRef = useRef(null);
+  const hasSeenTaggedStateRef = useRef(false);
+
+  if (widget.isDefault && context.chatKey && lastChatKeyRef.current && context.chatKey !== lastChatKeyRef.current) {
+    lastSwitchedAtRef.current = nowRef.current();
+    lastChatKeyRef.current = context.chatKey;
+  } else if (context.chatKey && !lastChatKeyRef.current) {
+    lastChatKeyRef.current = context.chatKey;
+  }
+
   const hostCssVars = readHostThemeCssVars();
   const explicitUrlScope = resolveExplicitUrlScope(widget);
   const contextPayload = {
@@ -1318,8 +1486,11 @@ function EmbedWidgetFrame({
   };
   const latestPayloadRef = useRef(contextPayload);
   latestPayloadRef.current = contextPayload;
+  const suspendContextRef = useRef(suspendContext);
+  suspendContextRef.current = suspendContext;
 
   const postContext = useCallback(() => {
+    if (suspendContextRef.current) return;
     const target = iframeRef.current?.contentWindow;
     if (!target || target.closed || typeof target.postMessage !== "function") return;
     try {
@@ -1330,9 +1501,11 @@ function EmbedWidgetFrame({
   }, [widget.origin]);
 
   useEffect(() => {
+    if (suspendContext) return;
     postContext();
   }, [
     postContext,
+    suspendContext,
     context.chatKey,
     context.threadId,
     context.environmentId,
@@ -1346,22 +1519,40 @@ function EmbedWidgetFrame({
   ]);
 
   useEffect(() => {
-    onVisibilityChange(widget.widgetId, state.visible, context.chatKey);
+    onVisibilityChange?.(widget.widgetId, state.visible, context.chatKey);
     return () => {
       if (!widget.isDefault) {
-        onVisibilityChange(widget.widgetId, false, context.chatKey);
+        onVisibilityChange?.(widget.widgetId, false, context.chatKey);
       }
     };
   }, [widget.widgetId, widget.isDefault, state.visible, context.chatKey, onVisibilityChange]);
 
   const openThreadRef = useRef(openThread);
   openThreadRef.current = openThread;
-  const activeContextRef = useRef({ chatKey: context.chatKey, stateKey, widget, embedStateCache });
-  activeContextRef.current = { chatKey: context.chatKey, stateKey, widget, embedStateCache };
+  const activeContextRef = useRef({
+    chatKey: context.chatKey,
+    stateKey,
+    widget,
+    embedStateCache,
+    untaggedStateGraceMs,
+  });
+  activeContextRef.current = {
+    chatKey: context.chatKey,
+    stateKey,
+    widget,
+    embedStateCache,
+    untaggedStateGraceMs,
+  };
 
   useEffect(() => {
     const onMessage = (event) => {
-      const { chatKey: activeChatKey, stateKey: activeStateKey, widget: activeWidget, embedStateCache: cache } = activeContextRef.current;
+      const {
+        chatKey: activeChatKey,
+        stateKey: activeStateKey,
+        widget: activeWidget,
+        embedStateCache: cache,
+        untaggedStateGraceMs: graceMs,
+      } = activeContextRef.current;
       handleEmbedWidgetMessage(event, {
         iframeWindow: iframeRef.current?.contentWindow ?? null,
         widgetOrigin: activeWidget.origin,
@@ -1372,13 +1563,26 @@ function EmbedWidgetFrame({
           const messageChatKey = typeof data?.chatKey === "string" && data.chatKey.trim()
             ? data.chatKey.trim()
             : null;
-          if (activeWidget.isDefault && messageChatKey && activeChatKey && messageChatKey !== activeChatKey) {
-            const cachedPrev = cache?.get?.(messageChatKey, activeWidget.widgetId) ?? buildDefaultEmbedState(activeWidget);
-            const nextOther = parseWidgetStateMessage(data, cachedPrev);
-            if (nextOther) {
-              cache?.set?.(messageChatKey, activeWidget.widgetId, nextOther);
+          if (messageChatKey) {
+            hasSeenTaggedStateRef.current = true;
+            if (activeChatKey && messageChatKey !== activeChatKey) {
+              if (activeWidget.isDefault) {
+                const cachedPrev = cache?.get?.(messageChatKey, activeWidget.widgetId) ?? buildDefaultEmbedState(activeWidget);
+                const nextOther = parseWidgetStateMessage(data, cachedPrev);
+                if (nextOther) {
+                  cache?.set?.(messageChatKey, activeWidget.widgetId, nextOther);
+                }
+              }
+              return;
             }
-            return;
+          } else if (activeWidget.isDefault && lastSwitchedAtRef.current !== null) {
+            if (hasSeenTaggedStateRef.current) {
+              return;
+            }
+            const elapsed = nowRef.current() - lastSwitchedAtRef.current;
+            if (elapsed < graceMs) {
+              return;
+            }
           }
           setStateRecord((prev) => {
             const base = prev.key === activeStateKey
@@ -1406,6 +1610,7 @@ function EmbedWidgetFrame({
     return () => window.removeEventListener("message", onMessage);
   }, [widget.origin, widget.widgetId, postContext]);
 
+  const effectiveVisible = !forceHidden && state.visible;
   const accessibleTitle = state.title ?? widget.title ?? widget.widgetId;
   const canUnpin = !widget.isDefault && typeof onUnpin === "function";
   const colorScheme = context.theme === "light" ? "light" : "dark";
@@ -1413,9 +1618,9 @@ function EmbedWidgetFrame({
   return jsx("div", {
     className: "t3-composer-embed-item",
     "data-t3-composer-embed-id": widget.widgetId,
-    "data-visible": state.visible ? "true" : "false",
-    "aria-hidden": !state.visible || undefined,
-    inert: !state.visible || undefined,
+    "data-visible": effectiveVisible ? "true" : "false",
+    "aria-hidden": !effectiveVisible || undefined,
+    inert: !effectiveVisible || undefined,
     children: [
       jsx("iframe", {
         ref: iframeRef,
@@ -1427,7 +1632,7 @@ function EmbedWidgetFrame({
         "data-t3-composer-embed-origin": widget.origin,
         onLoad: postContext,
         style: {
-          height: state.visible ? `${Math.max(MIN_WIDGET_HEIGHT, state.height)}px` : "0px",
+          height: effectiveVisible ? `${Math.max(MIN_WIDGET_HEIGHT, state.height)}px` : "0px",
           colorScheme,
           backgroundColor: "transparent",
         },
@@ -1441,6 +1646,275 @@ function EmbedWidgetFrame({
         children: "×",
       }, "unpin"),
     ],
+  });
+}
+
+function buildFallbackDefaultWidget(def, context) {
+  if (!def || typeof def !== "object" || !def.widgetId) return null;
+  const expandedUrl = expandWidgetUrlTemplate(def.url, {
+    ...context,
+    scope: context?.scope ?? "thread",
+    project: context?.projectKey || context?.projectName || "",
+  });
+  const normalised = normalisePinnedWidget({
+    widgetId: def.widgetId,
+    kind: "url",
+    title: def.title,
+    url: expandedUrl,
+    height: def.height,
+    collapsed: Boolean(def.defaultCollapsed),
+    updatedAt: 1,
+  });
+  if (!normalised) return null;
+  return Object.freeze({
+    ...normalised,
+    isDefault: true,
+    urlTemplate: def.url,
+    defaultCollapsed: Boolean(def.defaultCollapsed),
+    attentionFeed: def.attentionFeed ?? null,
+    scopes: def.scopes ?? null,
+  });
+}
+
+function WarmEmbedOverlayItem({
+  React,
+  jsx,
+  widget,
+  context,
+  layerRef,
+  placeholderEl,
+  forceHidden,
+  suspendContext,
+  openThread,
+  embedStateCache,
+  now,
+  untaggedStateGraceMs,
+  box,
+}) {
+  const { useCallback, useEffect, useState } = React;
+  const useLayoutEffectHook = React.useLayoutEffect ?? useEffect;
+  const [rect, setRect] = useState(null);
+  const [reportedVisible, setReportedVisible] = useState(() => {
+    const cached = embedStateCache?.get?.(context.chatKey, widget.widgetId);
+    return Boolean(cached?.visible);
+  });
+
+  const handleVisibilityChange = useCallback((_widgetId, visible) => {
+    setReportedVisible(Boolean(visible));
+  }, []);
+
+  const cachedState = embedStateCache?.get?.(context.chatKey, widget.widgetId) ?? null;
+  const itemVisible = !forceHidden && (cachedState ? cachedState.visible : reportedVisible);
+
+  useLayoutEffectHook(() => {
+    const measureRect = () => {
+      const layerEl = layerRef.current;
+      if (
+        !placeholderEl
+        || !layerEl
+        || typeof placeholderEl.getBoundingClientRect !== "function"
+        || typeof layerEl.getBoundingClientRect !== "function"
+      ) {
+        return;
+      }
+      const pRect = placeholderEl.getBoundingClientRect();
+      const lRect = layerEl.getBoundingClientRect();
+      const next = {
+        left: Math.round((pRect.left - lRect.left) * 100) / 100,
+        top: Math.round((pRect.top - lRect.top) * 100) / 100,
+        width: Math.max(0, Math.round(pRect.width * 100) / 100),
+        height: Math.max(0, Math.round(pRect.height * 100) / 100),
+      };
+      setRect((prev) => (
+        prev
+        && prev.left === next.left
+        && prev.top === next.top
+        && prev.width === next.width
+        && prev.height === next.height
+          ? prev
+          : next
+      ));
+    };
+
+    measureRect();
+
+    let resizeObserver = null;
+    const ResizeObserverCtor = globalThis.window?.ResizeObserver ?? globalThis.ResizeObserver;
+    if (typeof ResizeObserverCtor === "function") {
+      resizeObserver = new ResizeObserverCtor(measureRect);
+      if (placeholderEl) resizeObserver.observe(placeholderEl);
+      const composerStack = placeholderEl?.closest?.(".t3-composer-widget-slot")?.parentElement ?? null;
+      if (composerStack && composerStack !== placeholderEl) {
+        resizeObserver.observe(composerStack);
+      }
+      if (layerRef.current) resizeObserver.observe(layerRef.current);
+    }
+
+    const win = globalThis.window;
+    win?.addEventListener?.("resize", measureRect);
+    return () => {
+      resizeObserver?.disconnect?.();
+      win?.removeEventListener?.("resize", measureRect);
+    };
+  }, [
+    placeholderEl,
+    layerRef,
+    context.chatKey,
+    itemVisible,
+    cachedState?.height,
+    box?.x,
+    box?.y,
+    box?.width,
+    box?.height,
+  ]);
+
+  const overlayStyle = rect && rect.width > 0
+    ? {
+        left: `${rect.left}px`,
+        top: `${rect.top}px`,
+        width: `${rect.width}px`,
+      }
+    : {
+        left: "0px",
+        top: "0px",
+        width: "100%",
+      };
+
+  return jsx("div", {
+    className: "t3-warm-embed-item",
+    "data-t3-warm-embed-widget": widget.widgetId,
+    "data-visible": itemVisible ? "true" : "false",
+    style: overlayStyle,
+    children: jsx(EmbedWidgetFrame, {
+      React,
+      jsx,
+      widget,
+      context,
+      onVisibilityChange: handleVisibilityChange,
+      onUnpin: null,
+      openThread,
+      embedStateCache,
+      forceHidden,
+      suspendContext,
+      now,
+      untaggedStateGraceMs,
+    }, "frame"),
+  });
+}
+
+export function WarmComposerEmbedLayer({
+  React,
+  jsx,
+  paneId,
+  chatKey = null,
+  paneVisible = true,
+  modalOpen = false,
+  box = null,
+  warmEmbedRegistry = getWarmEmbedHostRegistry(),
+  runtimeConfigStore = getRuntimeConfigStore(),
+  themeStore = getThemeStore(),
+  embedStateCache = getEmbedWidgetStateCache(),
+  now = () => Date.now(),
+  untaggedStateGraceMs = DEFAULT_UNTAGGED_STATE_GRACE_MS,
+}) {
+  const { useCallback, useRef, useSyncExternalStore } = React;
+  const layerRef = useRef(null);
+
+  const subscribeConfig = useCallback((listener) => runtimeConfigStore.subscribe(listener), [runtimeConfigStore]);
+  const getConfigSnapshot = useCallback(() => runtimeConfigStore.getSnapshot(), [runtimeConfigStore]);
+  const defaultWidgets = useSyncExternalStore(subscribeConfig, getConfigSnapshot, getConfigSnapshot);
+
+  const subscribeTheme = useCallback((listener) => themeStore.subscribe(listener), [themeStore]);
+  const getThemeSnapshot = useCallback(() => themeStore.getSnapshot(), [themeStore]);
+  const theme = useSyncExternalStore(subscribeTheme, getThemeSnapshot, getThemeSnapshot);
+
+  const subscribeRegistry = useCallback(
+    (listener) => (warmEmbedRegistry?.subscribe ? warmEmbedRegistry.subscribe(listener) : () => {}),
+    [warmEmbedRegistry],
+  );
+  const getRegistryVersion = useCallback(
+    () => (warmEmbedRegistry?.getVersion ? warmEmbedRegistry.getVersion() : 0),
+    [warmEmbedRegistry],
+  );
+  useSyncExternalStore(subscribeRegistry, getRegistryVersion, getRegistryVersion);
+
+  const subscribeCache = useCallback(
+    (listener) => (embedStateCache?.subscribe ? embedStateCache.subscribe(listener) : () => {}),
+    [embedStateCache],
+  );
+  const getCacheVersion = useCallback(
+    () => (embedStateCache?.getVersion ? embedStateCache.getVersion() : 0),
+    [embedStateCache],
+  );
+  useSyncExternalStore(subscribeCache, getCacheVersion, getCacheVersion);
+
+  if (!Array.isArray(defaultWidgets) || defaultWidgets.length === 0) {
+    return null;
+  }
+
+  const slot = warmEmbedRegistry?.getSlot?.(paneId) ?? null;
+  const slotMatchesChat = Boolean(slot && slot.chatKey === chatKey);
+  const separator = typeof chatKey === "string" ? chatKey.indexOf(":") : -1;
+  const fallbackEnvironmentId = separator > 0 ? chatKey.slice(0, separator) : null;
+  const fallbackThreadId = separator > 0 && separator < chatKey.length - 1 ? chatKey.slice(separator + 1) : null;
+  const fallbackContext = {
+    chatKey,
+    threadId: fallbackThreadId,
+    environmentId: fallbackEnvironmentId,
+    workspacePath: null,
+    projectKey: null,
+    projectName: null,
+    threadTitle: null,
+    scope: "thread",
+    theme,
+  };
+
+  const layerStyle = box
+    ? {
+        left: `${box.x}%`,
+        top: `${box.y}%`,
+        width: `${box.width}%`,
+        height: `${box.height}%`,
+      }
+    : undefined;
+
+  const isPaneActive = Boolean(paneVisible && !modalOpen);
+
+  return jsx("div", {
+    ref: layerRef,
+    className: "t3-warm-embed-pane",
+    "data-t3-warm-embed-pane": paneId,
+    "data-t3-warm-embed-chat": chatKey ?? undefined,
+    "data-pane-visible": isPaneActive ? "true" : "false",
+    "aria-hidden": !isPaneActive || undefined,
+    inert: !isPaneActive || undefined,
+    style: layerStyle,
+    children: defaultWidgets.map((def) => {
+      const activeWidget = slotMatchesChat
+        ? (slot.widgets.find((item) => item?.widgetId === def.widgetId && item?.isDefault) ?? null)
+        : null;
+      const effectiveContext = slotMatchesChat && slot.context ? slot.context : fallbackContext;
+      const widget = activeWidget ?? buildFallbackDefaultWidget(def, effectiveContext);
+      if (!widget) return null;
+      const placeholderEl = slotMatchesChat ? (slot.placeholders?.get?.(def.widgetId) ?? null) : null;
+      const forceHidden = !isPaneActive || !activeWidget;
+      const suspendContext = !slotMatchesChat || !activeWidget;
+      return jsx(WarmEmbedOverlayItem, {
+        React,
+        jsx,
+        widget,
+        context: effectiveContext,
+        layerRef,
+        placeholderEl,
+        forceHidden,
+        suspendContext,
+        openThread: slot?.openThread,
+        embedStateCache,
+        now,
+        untaggedStateGraceMs,
+        box,
+      }, `embed:default:${def.widgetId}`);
+    }),
   });
 }
 
@@ -1534,9 +2008,13 @@ export function ComposerWidgetSlot({
   pinnedStore = getPinnedWidgetStore(),
   runtimeConfigStore = getRuntimeConfigStore(),
   embedStateCache = getEmbedWidgetStateCache(),
+  warmEmbedRegistry = getWarmEmbedHostRegistry(),
   openThread = undefined,
+  now = () => Date.now(),
+  untaggedStateGraceMs = DEFAULT_UNTAGGED_STATE_GRACE_MS,
 }) {
-  const { useCallback, useState, useSyncExternalStore } = React;
+  const { useCallback, useEffect, useRef, useState, useSyncExternalStore } = React;
+  const useLayoutEffectHook = React.useLayoutEffect ?? useEffect;
 
   const subscribeTheme = useCallback((listener) => themeStore.subscribe(listener), [themeStore]);
   const getThemeSnapshot = useCallback(() => themeStore.getSnapshot(), [themeStore]);
@@ -1550,6 +2028,16 @@ export function ComposerWidgetSlot({
   const getConfigSnapshot = useCallback(() => runtimeConfigStore.getSnapshot(), [runtimeConfigStore]);
   const defaultWidgets = useSyncExternalStore(subscribeConfig, getConfigSnapshot, getConfigSnapshot);
 
+  const subscribeCache = useCallback(
+    (listener) => (embedStateCache?.subscribe ? embedStateCache.subscribe(listener) : () => {}),
+    [embedStateCache],
+  );
+  const getCacheVersion = useCallback(
+    () => (embedStateCache?.getVersion ? embedStateCache.getVersion() : 0),
+    [embedStateCache],
+  );
+  useSyncExternalStore(subscribeCache, getCacheVersion, getCacheVersion);
+
   const [embedVisibility, setEmbedVisibility] = useState(() => ({}));
   const handleVisibilityChange = useCallback((widgetId, visible, targetChatKey = chatKey) => {
     const visKey = `${targetChatKey ?? ""}\0${widgetId}`;
@@ -1559,6 +2047,9 @@ export function ComposerWidgetSlot({
       return { ...prev, [visKey]: next };
     });
   }, [chatKey]);
+
+  const placeholderRefs = useRef(new Map());
+  const hostedPaneId = warmEmbedRegistry?.getPaneIdForChat?.(chatKey) ?? null;
 
   const resolvedProjectKey = deriveProjectKey(projectKey, workspacePath);
   const scope = deriveWidgetScope({ threadTitle });
@@ -1575,6 +2066,45 @@ export function ComposerWidgetSlot({
   };
 
   const slotWidgets = mergeDefaultAndPinnedWidgets(defaultWidgets, pinnedWidgets, context);
+  const hostedDefaultWidgets = hostedPaneId
+    ? slotWidgets.filter((widget) => widget.kind === "url" && widget.isDefault)
+    : EMPTY_LIST;
+  const hostedWidgetSignature = hostedDefaultWidgets
+    .map((widget) => `${widget.widgetId}:${widget.urlTemplate ?? widget.url}`)
+    .join("\n");
+
+  useLayoutEffectHook(() => {
+    if (!hostedPaneId || !warmEmbedRegistry) return;
+    return () => {
+      warmEmbedRegistry.unregisterSlot(hostedPaneId, chatKey);
+    };
+  }, [hostedPaneId, warmEmbedRegistry, chatKey]);
+
+  useLayoutEffectHook(() => {
+    if (!hostedPaneId || !warmEmbedRegistry) return;
+    warmEmbedRegistry.registerSlot(hostedPaneId, {
+      chatKey,
+      context,
+      widgets: hostedDefaultWidgets,
+      openThread,
+      placeholders: new Map(placeholderRefs.current),
+    });
+  }, [
+    hostedPaneId,
+    warmEmbedRegistry,
+    chatKey,
+    threadId,
+    environmentId,
+    workspacePath,
+    resolvedProjectKey,
+    projectName,
+    threadTitle,
+    scope,
+    theme,
+    openThread,
+    hostedWidgetSignature,
+  ]);
+
   if (slotWidgets.length === 0) {
     return null;
   }
@@ -1594,25 +2124,51 @@ export function ComposerWidgetSlot({
     className: "t3-composer-widget-slot",
     "data-t3-composer-widget-slot": "true",
     "data-has-visible": hasVisible ? "true" : "false",
-    children: slotWidgets.map((widget) => (
-      widget.kind === "url"
-        ? jsx(EmbedWidgetFrame, {
-            React,
-            jsx,
-            widget,
-            context,
-            onVisibilityChange: handleVisibilityChange,
-            onUnpin: widget.isDefault ? null : () => pinnedStore.unpin(chatKey, widget.widgetId),
-            openThread,
-            embedStateCache,
-          }, widget.isDefault ? `embed:default:${widget.widgetId}` : `embed:${chatKey}:${widget.widgetId}`)
-        : jsx(PinnedWidgetCard, {
-            jsx,
-            widget,
-            theme,
-            onToggle: () => pinnedStore.toggleCollapsed(chatKey, widget.widgetId),
-            onUnpin: () => pinnedStore.unpin(chatKey, widget.widgetId),
-          }, `pinned:${widget.widgetId}`)
-    )),
+    children: slotWidgets.map((widget) => {
+      if (widget.kind === "url" && widget.isDefault && hostedPaneId) {
+        const cached = embedStateCache?.get?.(chatKey, widget.widgetId) ?? null;
+        const isVisible = Boolean(cached?.visible);
+        const reservedHeight = isVisible ? Math.max(MIN_WIDGET_HEIGHT, cached.height) : 0;
+        return jsx("div", {
+          ref: (el) => {
+            if (el) {
+              placeholderRefs.current.set(widget.widgetId, el);
+            } else {
+              placeholderRefs.current.delete(widget.widgetId);
+            }
+            warmEmbedRegistry?.setPlaceholder?.(hostedPaneId, chatKey, widget.widgetId, el);
+          },
+          className: "t3-composer-embed-placeholder",
+          "data-t3-composer-embed-placeholder": widget.widgetId,
+          "data-t3-composer-embed-id": widget.widgetId,
+          "data-visible": isVisible ? "true" : "false",
+          "aria-hidden": true,
+          style: {
+            height: `${reservedHeight}px`,
+          },
+        }, `embed-placeholder:${widget.widgetId}`);
+      }
+      if (widget.kind === "url") {
+        return jsx(EmbedWidgetFrame, {
+          React,
+          jsx,
+          widget,
+          context,
+          onVisibilityChange: handleVisibilityChange,
+          onUnpin: widget.isDefault ? null : () => pinnedStore.unpin(chatKey, widget.widgetId),
+          openThread,
+          embedStateCache,
+          now,
+          untaggedStateGraceMs,
+        }, widget.isDefault ? `embed:default:${widget.widgetId}` : `embed:${chatKey}:${widget.widgetId}`);
+      }
+      return jsx(PinnedWidgetCard, {
+        jsx,
+        widget,
+        theme,
+        onToggle: () => pinnedStore.toggleCollapsed(chatKey, widget.widgetId),
+        onUnpin: () => pinnedStore.unpin(chatKey, widget.widgetId),
+      }, `pinned:${widget.widgetId}`);
+    }),
   });
 }
