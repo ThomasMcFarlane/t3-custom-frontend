@@ -1087,3 +1087,76 @@ test("mo-57zakb + mo-qehps7 R1 fixes: dark-to-true-black theme switch posts upda
     globalThis.window = prevWin;
   }
 });
+
+test("mo-9lgv8c: isChunkLoadError and RightPanelErrorBoundary isolate lazy panel failures with Retry/Reload/Close", async () => {
+  const { isChunkLoadError, RightPanelErrorBoundary } = await import("../src/right-panel-slot.mjs");
+
+  assert.equal(isChunkLoadError(new Error("Failed to fetch dynamically imported module: https://t3.dynacom.dev/assets/DiffPanel-abc.js")), true);
+  assert.equal(isChunkLoadError(new TypeError("Cannot read properties of undefined (reading 'default')")), true);
+  assert.equal(isChunkLoadError(new Error("Importing a module script failed.")), true);
+  assert.equal(isChunkLoadError(new Error("Regular logic error")), false);
+  assert.equal(isChunkLoadError(null), false);
+
+  class FakeComponent {
+    constructor(props) {
+      this.props = props;
+      this.state = null;
+    }
+    setState(updater) {
+      const patch = typeof updater === "function" ? updater(this.state, this.props) : updater;
+      this.state = { ...(this.state ?? {}), ...(patch ?? {}) };
+    }
+  }
+  const FakeReact = { Component: FakeComponent };
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
+  const jsxs = (type, props, key) => ({ type, props: props ?? {}, key });
+  const LazyPanel = function LazyPanel() {};
+  let closeCalls = 0;
+
+  const wrapper = RightPanelErrorBoundary({
+    React: FakeReact,
+    jsx,
+    jsxs,
+    Component: LazyPanel,
+    surface: { id: "diff", kind: "diff", title: "Changes" },
+    resetKey: "diff:1",
+    onCloseSurface: () => { closeCalls += 1; },
+    extraProp: "ok",
+  });
+  const BoundaryClass = wrapper.type;
+  assert.equal(typeof BoundaryClass, "function");
+  assert.equal(typeof BoundaryClass.getDerivedStateFromError, "function");
+
+  const inst = new BoundaryClass(wrapper.props);
+  // Healthy render delegates to LazyPanel with forwarded props.
+  const okTree = inst.render();
+  assert.equal(okTree.type, LazyPanel);
+  assert.equal(okTree.props.extraProp, "ok");
+
+  // Simulate lazy chunk failure caught by boundary.
+  const errState = BoundaryClass.getDerivedStateFromError(
+    new Error("Failed to fetch dynamically imported module: DiffPanel-old.js"),
+  );
+  inst.state = { ...inst.state, ...errState };
+  const fallbackTree = inst.render();
+  assert.equal(fallbackTree.props["data-t3-right-panel-error"], "chunk");
+
+  // Clicking Retry clears error state.
+  const cardNode = fallbackTree.props.children;
+  const actionsNode = cardNode.props.children.find((c) => c?.props?.className === "t3-right-panel-error-actions");
+  assert.ok(actionsNode, "Expected error actions row");
+  const buttons = actionsNode.props.children.filter(Boolean);
+  assert.equal(buttons.length, 3, "Expected Retry, Reload app, and Close panel buttons");
+  buttons[0].props.onClick();
+  assert.equal(inst.state.error, null);
+
+  // Clicking Close invokes onCloseSurface.
+  buttons[2].props.onClick();
+  assert.equal(closeCalls, 1);
+
+  // Changing resetKey resets an active error state.
+  inst.state = { ...inst.state, error: new Error("chunk failed") };
+  inst.props = { ...inst.props, resetKey: "git:2" };
+  inst.componentDidUpdate({ resetKey: "diff:1" });
+  assert.equal(inst.state.error, null);
+});

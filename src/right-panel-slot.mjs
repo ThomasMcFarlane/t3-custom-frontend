@@ -632,3 +632,163 @@ export function RightPanelSurfaceFrame({
     }),
   });
 }
+
+const CHUNK_LOAD_ERROR_PATTERNS = [
+  "Failed to fetch dynamically imported module",
+  "error loading dynamically imported module",
+  "Importing a module script failed",
+  "Unable to preload CSS",
+  "Loading chunk",
+  "ChunkLoadError",
+  "reading 'default'",
+];
+
+export function isChunkLoadError(error) {
+  if (!error) return false;
+  const name = typeof error?.name === "string" ? error.name : "";
+  const message = typeof error?.message === "string" ? error.message : String(error);
+  return CHUNK_LOAD_ERROR_PATTERNS.some((pattern) => name.includes(pattern) || message.includes(pattern));
+}
+
+const cachedErrorBoundaryClasses = new WeakMap();
+
+function getRightPanelErrorBoundaryClass(React) {
+  const BaseComponent = React?.Component;
+  if (typeof BaseComponent !== "function") return null;
+  let BoundaryClass = cachedErrorBoundaryClasses.get(BaseComponent);
+  if (!BoundaryClass) {
+    BoundaryClass = class RightPanelSurfaceErrorBoundary extends BaseComponent {
+      constructor(props) {
+        super(props);
+        this.state = { error: null };
+      }
+
+      static getDerivedStateFromError(error) {
+        return { error: error ?? new Error("Panel failed to render") };
+      }
+
+      componentDidCatch(error, info) {
+        try {
+          console.error("[t3-infinity] Right panel surface error:", error, info?.componentStack ?? "");
+        } catch {
+          // Ignore logging failures.
+        }
+      }
+
+      componentDidUpdate(prevProps) {
+        if (this.state.error !== null && prevProps.resetKey !== this.props.resetKey) {
+          this.setState({ error: null });
+        }
+      }
+
+      render() {
+        const { error } = this.state;
+        const { jsx, jsxs, Component, componentProps, children, surface, onCloseSurface, onReload } = this.props;
+        if (!error) {
+          return Component ? jsx(Component, componentProps) : (children ?? null);
+        }
+        const renderMulti = jsxs ?? jsx;
+        const isChunkErr = isChunkLoadError(error);
+        const surfaceLabel = typeof surface?.title === "string" && surface.title.trim()
+          ? surface.title.trim()
+          : typeof surface?.kind === "string" && surface.kind.trim()
+            ? surface.kind.trim()
+            : "Panel";
+        const heading = isChunkErr
+          ? `Update needed for ${surfaceLabel}`
+          : `${surfaceLabel} failed to load`;
+        const detail = isChunkErr
+          ? "A newer T3 frontend was deployed while this tab stayed open. Your chat and draft are safe."
+          : "This side panel hit an error. Your chat and draft are safe.";
+        const actions = [
+          jsx("button", {
+            key: "retry",
+            type: "button",
+            className: "t3-right-panel-error-btn",
+            onClick: () => this.setState({ error: null }),
+            children: "Retry",
+          }),
+          jsx("button", {
+            key: "reload",
+            type: "button",
+            className: "t3-right-panel-error-btn t3-right-panel-error-btn-primary",
+            onClick: () => {
+              if (typeof onReload === "function") {
+                onReload();
+              } else {
+                globalThis.window?.location?.reload?.();
+              }
+            },
+            children: "Reload app",
+          }),
+        ];
+        if (typeof onCloseSurface === "function") {
+          actions.push(
+            jsx("button", {
+              key: "close",
+              type: "button",
+              className: "t3-right-panel-error-btn",
+              onClick: () => onCloseSurface(),
+              children: "Close panel",
+            }),
+          );
+        }
+        return jsx("div", {
+          className: "t3-right-panel-surface t3-right-panel-error",
+          role: "alert",
+          "data-t3-right-panel-error": isChunkErr ? "chunk" : "runtime",
+          children: renderMulti("div", {
+            className: "t3-right-panel-error-card",
+            children: [
+              jsx("div", {
+                key: "title",
+                className: "t3-right-panel-error-title",
+                children: heading,
+              }),
+              jsx("p", {
+                key: "detail",
+                className: "t3-right-panel-error-detail",
+                children: detail,
+              }),
+              renderMulti("div", {
+                key: "actions",
+                className: "t3-right-panel-error-actions",
+                children: actions,
+              }),
+            ],
+          }),
+        });
+      }
+    };
+    cachedErrorBoundaryClasses.set(BaseComponent, BoundaryClass);
+  }
+  return BoundaryClass;
+}
+
+export function RightPanelErrorBoundary({
+  React,
+  jsx,
+  jsxs = null,
+  Component = null,
+  children = null,
+  resetKey = null,
+  onReload = null,
+  ...restProps
+} = {}) {
+  const BoundaryClass = getRightPanelErrorBoundaryClass(React);
+  const derivedResetKey = resetKey ?? `${restProps.customPanelContext?.chatKey ?? ""}:${restProps.threadRef?.environmentId ?? ""}:${restProps.threadRef?.threadId ?? ""}:${restProps.surface?.id ?? ""}:${restProps.surface?.kind ?? ""}`;
+  if (!BoundaryClass) {
+    return Component ? jsx(Component, restProps) : (children ?? null);
+  }
+  return jsx(BoundaryClass, {
+    jsx,
+    jsxs,
+    Component,
+    componentProps: restProps,
+    surface: restProps.surface ?? null,
+    onCloseSurface: restProps.onCloseSurface ?? null,
+    onReload,
+    resetKey: derivedResetKey,
+    children,
+  });
+}

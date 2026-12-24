@@ -18,7 +18,41 @@ function defaultIsVoiceActive() {
 export const DEFAULT_TYPING_GRACE_MS = 10_000;
 export const DEFAULT_IDLE_RELOAD_DELAY_MS = 2_000;
 export const DEFAULT_POLL_INTERVAL_MS = 1_000;
+export const DEFAULT_CHUNK_RELOAD_COOLDOWN_MS = 15_000;
 export const RELOAD_BANNER_ID = "t3-reload-guard-banner";
+
+export function allowChunkReload(
+  getStorage = () => globalThis.window?.sessionStorage,
+  triggerReload = () => globalThis.window?.location?.reload?.(),
+  storageKey = "t3code:chunk-load-reloaded",
+  { cooldownMs = DEFAULT_CHUNK_RELOAD_COOLDOWN_MS, now = () => Date.now() } = {},
+) {
+  let storage;
+  try {
+    storage = typeof getStorage === "function" ? getStorage() : getStorage;
+    if (!storage || typeof storage.getItem !== "function" || typeof storage.setItem !== "function") {
+      return false;
+    }
+    const currentTime = now();
+    const raw = storage.getItem(storageKey);
+    const lastTs = raw !== null && raw !== "" ? Number(raw) : NaN;
+    if (
+      Number.isFinite(lastTs) &&
+      lastTs > 0 &&
+      currentTime >= lastTs &&
+      currentTime - lastTs < cooldownMs
+    ) {
+      return false;
+    }
+    storage.setItem(storageKey, String(currentTime));
+  } catch {
+    return false;
+  }
+  if (typeof triggerReload === "function") {
+    triggerReload();
+  }
+  return true;
+}
 
 export const COMPOSER_EDITOR_SELECTORS = Object.freeze([
   '[data-testid="composer-editor"] [contenteditable="true"]',

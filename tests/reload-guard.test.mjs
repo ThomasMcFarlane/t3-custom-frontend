@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import {
+  DEFAULT_CHUNK_RELOAD_COOLDOWN_MS,
   RELOAD_BANNER_ID,
+  allowChunkReload,
   createReloadGuard,
   hasActiveVoiceDomIndicator,
   hasUnsentComposerText,
@@ -556,4 +558,54 @@ test("manual Reload now falls back to window.location.reload when deferred run()
   assert.equal(windowImpl.reloadCount, 1);
   assert.equal(body.children.length, 0);
   guard.uninstall();
+});
+
+test("mo-9lgv8c: allowChunkReload enforces cooldown across repeated rollouts and ignores legacy static version strings", () => {
+  const store = new Map();
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  let reloads = 0;
+  let clock = 100_000;
+
+  // Legacy static version string from upstream 0.1.17 must NOT permanently block future rollouts.
+  storage.setItem("t3code:chunk-load-reloaded", "0.1.17-static");
+  assert.equal(
+    allowChunkReload(() => storage, () => { reloads += 1; }, "t3code:chunk-load-reloaded", {
+      cooldownMs: DEFAULT_CHUNK_RELOAD_COOLDOWN_MS,
+      now: () => clock,
+    }),
+    true,
+  );
+  assert.equal(reloads, 1);
+
+  // Within cooldown window -> suppressed to prevent reload loops.
+  clock += 5_000;
+  assert.equal(
+    allowChunkReload(() => storage, () => { reloads += 1; }, "t3code:chunk-load-reloaded", {
+      cooldownMs: DEFAULT_CHUNK_RELOAD_COOLDOWN_MS,
+      now: () => clock,
+    }),
+    false,
+  );
+  assert.equal(reloads, 1);
+
+  // After cooldown window expires -> allows recovery on a later frontend deploy.
+  clock += DEFAULT_CHUNK_RELOAD_COOLDOWN_MS;
+  assert.equal(
+    allowChunkReload(() => storage, () => { reloads += 1; }, "t3code:chunk-load-reloaded", {
+      cooldownMs: DEFAULT_CHUNK_RELOAD_COOLDOWN_MS,
+      now: () => clock,
+    }),
+    true,
+  );
+  assert.equal(reloads, 2);
+
+  // Storage error fails closed without throwing.
+  assert.equal(
+    allowChunkReload(() => { throw new Error("quota"); }, () => { reloads += 1; }),
+    false,
+  );
+  assert.equal(reloads, 2);
 });
