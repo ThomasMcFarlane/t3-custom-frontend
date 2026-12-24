@@ -1027,9 +1027,11 @@ export function handleEmbedWidgetMessage(event, {
   widgetOrigin,
   widgetId = null,
   chatKey = null,
+  hasAttentionFeed = false,
   onReady = null,
   onState = null,
   attentionStore = null,
+  attentionFeedRegistry = null,
   resolveThreadId = null,
   composerBridge = null,
   documentImpl = globalThis.document ?? null,
@@ -1053,7 +1055,26 @@ export function handleEmbedWidgetMessage(event, {
 
   if (data.type === "t3:widget_attention") {
     const store = attentionStore ?? getWidgetAttentionStore();
-    store?.applyMessage?.(widgetId ?? "embed-widget", data, {
+    const sourceId = widgetId ?? "embed-widget";
+    const registry = attentionFeedRegistry ?? getAttentionFeedRegistry();
+    const backedByGlobalFeed = Boolean(hasAttentionFeed) || Boolean(
+      widgetId && registry?.getFeeds?.().some((feed) => feed?.id === widgetId),
+    );
+    let effectiveData = data;
+    if (backedByGlobalFeed && Array.isArray(data.items)) {
+      const mode = data.mode === undefined || data.mode === null ? "replace" : data.mode;
+      if (mode === "replace") {
+        // Thread/project-scoped embeds must never wipe cross-project entries
+        // owned by the global background AttentionFeedFrame. Convert replace
+        // snapshots into additive needs_input patches (and ignore empty ones).
+        const needsInputItems = data.items.filter(
+          (item) => item && typeof item === "object" && item.state === "needs_input",
+        );
+        if (needsInputItems.length === 0) return true;
+        effectiveData = { ...data, mode: "patch", items: needsInputItems };
+      }
+    }
+    store?.applyMessage?.(sourceId, effectiveData, {
       defaultChatKey: chatKey,
       resolveThreadId: resolveThreadId ?? getHostThreadIdResolver(),
     });
@@ -1214,6 +1235,7 @@ function EmbedWidgetFrame({
         widgetOrigin: widget.origin,
         widgetId: widget.widgetId,
         chatKey: context.chatKey,
+        hasAttentionFeed: Boolean(widget.attentionFeed),
         onReady: postContext,
         onState: (data) => setState((prev) => parseWidgetStateMessage(data, prev) ?? prev),
         openThread: openThreadRef.current,
@@ -1221,7 +1243,7 @@ function EmbedWidgetFrame({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [widget.origin, widget.widgetId, context.chatKey, postContext]);
+  }, [widget.origin, widget.widgetId, widget.attentionFeed, context.chatKey, postContext]);
 
   const accessibleTitle = state.title ?? widget.title ?? widget.widgetId;
   const canUnpin = !widget.isDefault && typeof onUnpin === "function";
