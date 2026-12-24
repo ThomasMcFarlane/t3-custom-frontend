@@ -4934,7 +4934,7 @@ test("mo-tinmpa: t3-warm-embed-host, pane, and unmeasured/collapsed warm overlay
   assert.match(css, /\.t3-warm-embed-pane\s*\{[^}]*position:\s*static;[^}]*width:\s*0;[^}]*height:\s*0;[^}]*pointer-events:\s*none\s*!important;/s);
   assert.match(css, /\.t3-warm-embed-item\s*\{[^}]*pointer-events:\s*none;/s);
   assert.match(css, /\.t3-warm-embed-item\[data-visible="true"\]\s*\{[^}]*pointer-events:\s*auto;/s);
-  assert.match(css, /\.t3-warm-embed-item\[data-visible="false"\]\s*\{[^}]*width:\s*0;[^}]*height:\s*0;[^}]*pointer-events:\s*none\s*!important;/s);
+  assert.match(css, /\.t3-warm-embed-item\[data-visible="false"\]\s*\{[^}]*height:\s*0;[^}]*visibility:\s*hidden;[^}]*pointer-events:\s*none\s*!important;/s);
   assert.match(css, /\.t3-warm-embed-pane\[data-pane-visible="false"\]\s+\.t3-warm-embed-item\s*\{[^}]*pointer-events:\s*none\s*!important;/s);
   // Inline defense in depth on t3-warm-embed-host in chat-splits.mjs.
   assert.match(splitsSrc, /className:\s*"t3-warm-embed-host",\s*style:\s*\{\s*pointerEvents:\s*"none"\s*\}/);
@@ -5020,7 +5020,7 @@ test("mo-tinmpa: t3-warm-embed-host, pane, and unmeasured/collapsed warm overlay
     return { paneTree, itemTree };
   }
 
-  // 1. Null placeholder -> fail-closed 0x0, pointerEvents: "none", data-visible="false", inert: true.
+  // 1. Null placeholder -> fail-closed 0px height, pointerEvents: "none", data-visible="false", inert: true.
   const nullCase = renderLayer(null);
   assert.equal(nullCase.paneTree.props.style.pointerEvents, "none");
   assert.equal(nullCase.itemTree.props["data-visible"], "false");
@@ -5028,12 +5028,12 @@ test("mo-tinmpa: t3-warm-embed-host, pane, and unmeasured/collapsed warm overlay
   assert.deepEqual(nullCase.itemTree.props.style, {
     left: "0px",
     top: "0px",
-    width: "0px",
+    width: "100%",
     height: "0px",
     pointerEvents: "none",
   });
 
-  // 2. Collapsed 0-height placeholder -> still fail-closed 0x0, pointerEvents: "none".
+  // 2. Collapsed 0-height placeholder -> still fail-closed 0px height, preserves measured width, pointerEvents: "none".
   const collapsedPlaceholder = {
     isConnected: true,
     getBoundingClientRect: () => ({ left: 40, top: 460, width: 720, height: 0 }),
@@ -5042,7 +5042,7 @@ test("mo-tinmpa: t3-warm-embed-host, pane, and unmeasured/collapsed warm overlay
   assert.equal(collapsedCase.itemTree.props["data-visible"], "false");
   assert.equal(collapsedCase.itemTree.props.inert, true);
   assert.equal(collapsedCase.itemTree.props.style.pointerEvents, "none");
-  assert.equal(collapsedCase.itemTree.props.style.width, "0px");
+  assert.equal(collapsedCase.itemTree.props.style.width, "720px");
   assert.equal(collapsedCase.itemTree.props.style.height, "0px");
 
   // 3. Visible measured placeholder -> strictly bounded to placeholder rect above composer.
@@ -5061,7 +5061,7 @@ test("mo-tinmpa: t3-warm-embed-host, pane, and unmeasured/collapsed warm overlay
     pointerEvents: "auto",
   });
 
-  // 4. Placeholder detaches -> stale rect is cleared, returns immediately to 0x0 pointerEvents: "none".
+  // 4. Placeholder detaches -> stale rect is cleared, returns immediately to 0px height pointerEvents: "none" (keeps last width).
   const detachedPlaceholder = {
     isConnected: false,
     getBoundingClientRect: () => ({ left: 40, top: 420, width: 720, height: 120 }),
@@ -5070,5 +5070,136 @@ test("mo-tinmpa: t3-warm-embed-host, pane, and unmeasured/collapsed warm overlay
   assert.equal(detachedCase.itemTree.props["data-visible"], "false");
   assert.equal(detachedCase.itemTree.props.inert, true);
   assert.equal(detachedCase.itemTree.props.style.pointerEvents, "none");
+  assert.equal(detachedCase.itemTree.props.style.width, "720px");
   assert.equal(detachedCase.itemTree.props.style.height, "0px");
+});
+
+test("mo-tinmpa R1: warm overlay uses .t3-split-root coordinates, clips to paneHost via clip-path, and fails closed on empty intersection", () => {
+  const defaultDef = {
+    widgetId: "momento-questions",
+    url: "https://momento.example.test/embed/pinned-feed?scope={scope}",
+    title: "Questions",
+    height: 317,
+    scopes: ["thread"],
+  };
+  const runtimeConfigStore = {
+    subscribe: () => () => {},
+    getSnapshot: () => [defaultDef],
+  };
+  const themeStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+  const embedStateCache = createEmbedWidgetStateCache();
+  embedStateCache.set("hq0:t-lower", "momento-questions", { visible: true, height: 317, expanded: false });
+  const warmEmbedRegistry = createWarmEmbedHostRegistry();
+  warmEmbedRegistry.syncPanes([{ paneId: "lower-pane", chatKeys: ["hq0:t-lower"] }]);
+  warmEmbedRegistry.flushPaneMapping();
+
+  const stateSlots = [];
+  let hookIdx = 0;
+  let pendingLayoutEffects = [];
+  const fakeReact = {
+    useState(init) {
+      const idx = hookIdx++;
+      if (!(idx in stateSlots)) stateSlots[idx] = typeof init === "function" ? init() : init;
+      return [stateSlots[idx], (v) => { stateSlots[idx] = typeof v === "function" ? v(stateSlots[idx]) : v; }];
+    },
+    useRef(init) {
+      const idx = hookIdx++;
+      if (!(idx in stateSlots)) stateSlots[idx] = { current: init };
+      return stateSlots[idx];
+    },
+    useCallback(fn) { return fn; },
+    useEffect() {},
+    useLayoutEffect(fn) { pendingLayoutEffects.push(fn); },
+    useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+  };
+  const jsx = (type, props, key) => ({ type, props, key });
+
+  // Non-zero .t3-split-root offset (e.g. sidebar 260px, topbar 48px).
+  const splitRootEl = {
+    getBoundingClientRect: () => ({ left: 260, top: 48, right: 1260, bottom: 848, width: 1000, height: 800 }),
+  };
+  const layerEl = {
+    closest: (sel) => (sel === ".t3-split-root" ? splitRootEl : null),
+    getBoundingClientRect: () => ({ left: 260, top: 48, right: 260, bottom: 48, width: 0, height: 0 }),
+  };
+  // Lower stacked split pane card (400px tall starting at y=448).
+  const lowerPaneHost = {
+    getBoundingClientRect: () => ({ left: 260, top: 448, right: 1260, bottom: 848, width: 1000, height: 400 }),
+  };
+
+  function renderWithPlaceholder(placeholderRect) {
+    const placeholderEl = {
+      isConnected: true,
+      closest: (sel) => (sel === "[data-t3-split-chat]" ? lowerPaneHost : sel === ".t3-split-root" ? splitRootEl : null),
+      getBoundingClientRect: () => placeholderRect,
+    };
+    const placeholders = new Map([["momento-questions", placeholderEl]]);
+    warmEmbedRegistry.registerSlot("lower-pane", {
+      chatKey: "hq0:t-lower",
+      context: { chatKey: "hq0:t-lower", threadId: "t-lower", environmentId: "hq0", scope: "thread", theme: "dark" },
+      widgets: [{ ...defaultDef, kind: "url", isDefault: true, origin: "https://momento.example.test" }],
+      placeholders,
+    });
+    let itemTree;
+    for (let pass = 0; pass < 3; pass++) {
+      hookIdx = 0;
+      pendingLayoutEffects = [];
+      const paneTree = WarmComposerEmbedLayer({
+        React: fakeReact,
+        jsx,
+        paneId: "lower-pane",
+        chatKey: "hq0:t-lower",
+        paneVisible: true,
+        modalOpen: false,
+        box: { x: 0, y: 50, width: 100, height: 50 },
+        warmEmbedRegistry,
+        runtimeConfigStore,
+        themeStore,
+        embedStateCache,
+      });
+      if (paneTree.props.ref) paneTree.props.ref.current = layerEl;
+      const child = paneTree.props.children[0];
+      itemTree = child.type(child.props);
+      for (const eff of pendingLayoutEffects) eff();
+    }
+    return itemTree;
+  }
+
+  // 1. Tall lower-pane widget spills 62px above lowerPaneHost.top (448) -> clipped via clipPath, coords relative to .t3-split-root (260, 48).
+  const spilled = renderWithPlaceholder({
+    left: 300,
+    top: 386,
+    right: 1220,
+    bottom: 703,
+    width: 920,
+    height: 317,
+  });
+  assert.equal(spilled.props["data-visible"], "true");
+  assert.deepEqual(spilled.props.style, {
+    left: "40px",
+    top: "338px",
+    width: "920px",
+    height: "317px",
+    clipPath: "inset(62px 0px 0px 0px)",
+    pointerEvents: "auto",
+  });
+
+  // 2. Placeholder completely outside lowerPaneHost (empty intersection) -> fails closed, preserves last width (920px).
+  const outside = renderWithPlaceholder({
+    left: 300,
+    top: 100,
+    right: 1220,
+    bottom: 400,
+    width: 920,
+    height: 300,
+  });
+  assert.equal(outside.props["data-visible"], "false");
+  assert.equal(outside.props.inert, true);
+  assert.deepEqual(outside.props.style, {
+    left: "0px",
+    top: "0px",
+    width: "920px",
+    height: "0px",
+    pointerEvents: "none",
+  });
 });
