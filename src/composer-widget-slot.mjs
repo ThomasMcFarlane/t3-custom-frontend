@@ -1064,15 +1064,35 @@ export function createWarmEmbedHostRegistry() {
   const chatToPane = new Map();
   const slotByPane = new Map();
   const listeners = new Set();
+  const paneMappingListeners = new Set();
   let version = 0;
+  let paneMappingDirty = false;
+  let paneMappingMicrotaskScheduled = false;
 
   function notify() {
     version += 1;
     for (const listener of listeners) listener();
   }
 
+  function flushPaneMapping() {
+    if (!paneMappingDirty) return false;
+    paneMappingDirty = false;
+    for (const listener of [...paneMappingListeners]) listener();
+    return true;
+  }
+
+  function schedulePaneMappingNotification() {
+    paneMappingDirty = true;
+    if (paneMappingMicrotaskScheduled) return;
+    paneMappingMicrotaskScheduled = true;
+    queueMicrotask(() => {
+      paneMappingMicrotaskScheduled = false;
+      flushPaneMapping();
+    });
+  }
+
   function syncPanes(paneEntries) {
-    chatToPane.clear();
+    const nextChatToPane = new Map();
     const activePaneIds = new Set();
     if (Array.isArray(paneEntries)) {
       for (const entry of paneEntries) {
@@ -1081,16 +1101,38 @@ export function createWarmEmbedHostRegistry() {
         if (Array.isArray(entry.chatKeys)) {
           for (const key of entry.chatKeys) {
             if (typeof key === "string" && key) {
-              chatToPane.set(key, entry.paneId);
+              nextChatToPane.set(key, entry.paneId);
             }
           }
         }
       }
     }
-    for (const paneId of slotByPane.keys()) {
-      if (!activePaneIds.has(paneId)) {
-        slotByPane.delete(paneId);
+
+    let mappingChanged = nextChatToPane.size !== chatToPane.size;
+    if (!mappingChanged) {
+      for (const [key, paneId] of nextChatToPane) {
+        if (chatToPane.get(key) !== paneId) {
+          mappingChanged = true;
+          break;
+        }
       }
+    }
+
+    chatToPane.clear();
+    for (const [key, paneId] of nextChatToPane) {
+      chatToPane.set(key, paneId);
+    }
+
+    let prunedSlot = false;
+    for (const [paneId, slot] of [...slotByPane.entries()]) {
+      if (!activePaneIds.has(paneId) || (slot?.chatKey && nextChatToPane.get(slot.chatKey) !== paneId)) {
+        slotByPane.delete(paneId);
+        prunedSlot = true;
+      }
+    }
+
+    if (mappingChanged || prunedSlot) {
+      schedulePaneMappingNotification();
     }
   }
 
@@ -1149,18 +1191,27 @@ export function createWarmEmbedHostRegistry() {
     };
   }
 
+  function subscribePaneMapping(listener) {
+    paneMappingListeners.add(listener);
+    return () => {
+      paneMappingListeners.delete(listener);
+    };
+  }
+
   function getVersion() {
     return version;
   }
 
   return {
     syncPanes,
+    flushPaneMapping,
     getPaneIdForChat,
     registerSlot,
     unregisterSlot,
     setPlaceholder,
     getSlot,
     subscribe,
+    subscribePaneMapping,
     getVersion,
   };
 }
@@ -1430,6 +1481,8 @@ function EmbedWidgetFrame({
   const state = stateRecord.key === stateKey
     ? stateRecord.state
     : resolveThreadState(context.chatKey);
+  const stateRecordRef = useRef(null);
+  stateRecordRef.current = { key: stateKey, state };
 
   useEffect(() => {
     setStateRecord((prev) => {
@@ -1468,6 +1521,16 @@ function EmbedWidgetFrame({
   const lastChatKeyRef = useRef(context.chatKey ?? null);
   const lastSwitchedAtRef = useRef(null);
   const hasSeenTaggedStateRef = useRef(false);
+  const pendingUntaggedRef = useRef(null);
+
+  const clearPendingUntagged = () => {
+    const pending = pendingUntaggedRef.current;
+    if (!pending) return;
+    pendingUntaggedRef.current = null;
+    if (pending.timerId !== null && pending.timerId !== undefined) {
+      clearTimeout(pending.timerId);
+    }
+  };
 
   if (widget.isDefault && context.chatKey && lastChatKeyRef.current && context.chatKey !== lastChatKeyRef.current) {
     lastSwitchedAtRef.current = nowRef.current();
@@ -1475,6 +1538,10 @@ function EmbedWidgetFrame({
   } else if (context.chatKey && !lastChatKeyRef.current) {
     lastChatKeyRef.current = context.chatKey;
   }
+
+  useEffect(() => () => {
+    clearPendingUntagged();
+  }, [context.chatKey]);
 
   const hostCssVars = readHostThemeCssVars();
   const explicitUrlScope = resolveExplicitUrlScope(widget);
@@ -1547,6 +1614,25 @@ function EmbedWidgetFrame({
   };
 
   useEffect(() => {
+    const applyWidgetState = (data, { activeChatKey, activeStateKey, activeWidget, cache }) => {
+      const prev = stateRecordRef.current;
+      const base = prev && prev.key === activeStateKey
+        ? prev.state
+        : (activeWidget.isDefault && activeChatKey
+          ? (cache?.get?.(activeChatKey, activeWidget.widgetId) ?? buildDefaultEmbedState(activeWidget))
+          : buildDefaultEmbedState(activeWidget));
+      const next = parseWidgetStateMessage(data, base);
+      if (!next) return;
+      const nextRecord = { key: activeStateKey, state: next };
+      stateRecordRef.current = nextRecord;
+      if (next !== base || !prev || prev.key !== activeStateKey) {
+        setStateRecord(nextRecord);
+      }
+      if (activeWidget.isDefault && activeChatKey) {
+        cache?.set?.(activeChatKey, activeWidget.widgetId, next);
+      }
+    };
+
     const onMessage = (event) => {
       const {
         chatKey: activeChatKey,
@@ -1567,6 +1653,7 @@ function EmbedWidgetFrame({
             : null;
           if (messageChatKey) {
             hasSeenTaggedStateRef.current = true;
+            clearPendingUntagged();
             if (activeChatKey && messageChatKey !== activeChatKey) {
               if (activeWidget.isDefault) {
                 const cachedPrev = cache?.get?.(messageChatKey, activeWidget.widgetId) ?? buildDefaultEmbedState(activeWidget);
@@ -1579,38 +1666,49 @@ function EmbedWidgetFrame({
             }
           } else if (activeWidget.isDefault && lastSwitchedAtRef.current !== null) {
             if (hasSeenTaggedStateRef.current) {
+              clearPendingUntagged();
               return;
             }
             const elapsed = nowRef.current() - lastSwitchedAtRef.current;
             if (elapsed < graceMs) {
+              clearPendingUntagged();
+              const remainingMs = Math.max(0, graceMs - elapsed);
+              const expectedChatKey = activeChatKey;
+              const expectedStateKey = activeStateKey;
+              const timerId = setTimeout(() => {
+                pendingUntaggedRef.current = null;
+                if (hasSeenTaggedStateRef.current) return;
+                const latest = activeContextRef.current;
+                if (latest.chatKey !== expectedChatKey || latest.stateKey !== expectedStateKey) {
+                  return;
+                }
+                applyWidgetState(data, {
+                  activeChatKey: latest.chatKey,
+                  activeStateKey: latest.stateKey,
+                  activeWidget: latest.widget,
+                  cache: latest.embedStateCache,
+                });
+              }, remainingMs);
+              pendingUntaggedRef.current = {
+                chatKey: expectedChatKey,
+                stateKey: expectedStateKey,
+                data,
+                timerId,
+              };
               return;
             }
+            clearPendingUntagged();
           }
-          setStateRecord((prev) => {
-            const base = prev.key === activeStateKey
-              ? prev.state
-              : (activeWidget.isDefault && activeChatKey
-                ? (cache?.get?.(activeChatKey, activeWidget.widgetId) ?? buildDefaultEmbedState(activeWidget))
-                : buildDefaultEmbedState(activeWidget));
-            const next = parseWidgetStateMessage(data, base);
-            if (!next || next === base) {
-              if (activeWidget.isDefault && activeChatKey && next) {
-                cache?.set?.(activeChatKey, activeWidget.widgetId, next);
-              }
-              return prev.key === activeStateKey ? prev : { key: activeStateKey, state: base };
-            }
-            if (activeWidget.isDefault && activeChatKey) {
-              cache?.set?.(activeChatKey, activeWidget.widgetId, next);
-            }
-            return { key: activeStateKey, state: next };
-          });
+          applyWidgetState(data, { activeChatKey, activeStateKey, activeWidget, cache });
         },
         openThread: openThreadRef.current,
         allowSilentCrossThread: Boolean(activeWidget.isDefault),
       });
     };
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("message", onMessage);
+    };
   }, [widget.origin, widget.widgetId, postContext]);
 
   const effectiveVisible = !forceHidden && state.visible;
@@ -1741,23 +1839,79 @@ function WarmEmbedOverlayItem({
 
     measureRect();
 
+    let rafId = null;
+    const win = globalThis.window;
+    const raf = win?.requestAnimationFrame ?? globalThis.requestAnimationFrame;
+    const caf = win?.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
+    const scheduleMeasure = () => {
+      if (typeof raf !== "function") {
+        measureRect();
+        return;
+      }
+      if (rafId !== null) return;
+      rafId = raf(() => {
+        rafId = null;
+        measureRect();
+      });
+    };
+
+    const paneHost = placeholderEl?.closest?.("[data-t3-split-chat]")
+      ?? placeholderEl?.closest?.(".t3-split-root")
+      ?? null;
+
     let resizeObserver = null;
-    const ResizeObserverCtor = globalThis.window?.ResizeObserver ?? globalThis.ResizeObserver;
+    const ResizeObserverCtor = win?.ResizeObserver ?? globalThis.ResizeObserver;
     if (typeof ResizeObserverCtor === "function") {
-      resizeObserver = new ResizeObserverCtor(measureRect);
-      if (placeholderEl) resizeObserver.observe(placeholderEl);
-      const composerStack = placeholderEl?.closest?.(".t3-composer-widget-slot")?.parentElement ?? null;
-      if (composerStack && composerStack !== placeholderEl) {
-        resizeObserver.observe(composerStack);
+      resizeObserver = new ResizeObserverCtor(scheduleMeasure);
+      if (placeholderEl) {
+        let cur = placeholderEl;
+        let depth = 0;
+        while (cur && depth < 32) {
+          resizeObserver.observe(cur);
+          if (paneHost && cur === paneHost) break;
+          const parent = cur.parentElement ?? null;
+          if (!parent || parent === globalThis.document?.documentElement) break;
+          cur = parent;
+          depth += 1;
+        }
       }
       if (layerRef.current) resizeObserver.observe(layerRef.current);
     }
 
-    const win = globalThis.window;
-    win?.addEventListener?.("resize", measureRect);
+    const mutationTarget = paneHost ?? placeholderEl?.parentElement ?? null;
+    let mutationObserver = null;
+    const MutationObserverCtor = win?.MutationObserver ?? globalThis.MutationObserver;
+    if (mutationTarget && typeof MutationObserverCtor === "function") {
+      mutationObserver = new MutationObserverCtor((records) => {
+        const layerEl = layerRef.current;
+        if (layerEl && Array.isArray(records) && records.length > 0) {
+          const hasExternalMutation = records.some((record) => !layerEl.contains?.(record?.target));
+          if (!hasExternalMutation) return;
+        }
+        scheduleMeasure();
+      });
+      mutationObserver.observe(mutationTarget, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["style", "class", "hidden", "data-state"],
+      });
+    }
+
+    const eventTarget = mutationTarget;
+    eventTarget?.addEventListener?.("scroll", scheduleMeasure, { capture: true, passive: true });
+    eventTarget?.addEventListener?.("transitionend", scheduleMeasure, { capture: true, passive: true });
+    win?.addEventListener?.("resize", scheduleMeasure);
     return () => {
+      if (rafId !== null && typeof caf === "function") {
+        caf(rafId);
+        rafId = null;
+      }
       resizeObserver?.disconnect?.();
-      win?.removeEventListener?.("resize", measureRect);
+      mutationObserver?.disconnect?.();
+      eventTarget?.removeEventListener?.("scroll", scheduleMeasure, { capture: true });
+      eventTarget?.removeEventListener?.("transitionend", scheduleMeasure, { capture: true });
+      win?.removeEventListener?.("resize", scheduleMeasure);
     };
   }, [
     placeholderEl,
@@ -2052,7 +2206,15 @@ export function ComposerWidgetSlot({
   }, [chatKey]);
 
   const placeholderRefs = useRef(new Map());
-  const hostedPaneId = warmEmbedRegistry?.getPaneIdForChat?.(chatKey) ?? null;
+  const subscribePaneId = useCallback(
+    (listener) => (warmEmbedRegistry?.subscribePaneMapping ? warmEmbedRegistry.subscribePaneMapping(listener) : () => {}),
+    [warmEmbedRegistry],
+  );
+  const getPaneIdSnapshot = useCallback(
+    () => warmEmbedRegistry?.getPaneIdForChat?.(chatKey) ?? null,
+    [warmEmbedRegistry, chatKey],
+  );
+  const hostedPaneId = useSyncExternalStore(subscribePaneId, getPaneIdSnapshot, getPaneIdSnapshot);
 
   const resolvedProjectKey = deriveProjectKey(projectKey, workspacePath);
   const scope = deriveWidgetScope({ threadTitle });

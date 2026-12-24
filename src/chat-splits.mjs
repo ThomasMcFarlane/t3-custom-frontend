@@ -692,19 +692,27 @@ export function createSplitWorkspace({
       jsx,
     }, "attention-feed-host");
 
-    if (!layout.tree) {
-      warmEmbedRegistry?.syncPanes?.([]);
-      return [attentionFeedHost, fallback];
-    }
-
     // Keep chats as flat, keyed siblings so moving a pane preserves its mounted view.
     const leaves = [];
     const dividers = [];
-    measure(layout.tree, full, leaves, dividers);
-    warmEmbedRegistry?.syncPanes?.(leaves.map(({ node, paneId }) => ({
+    if (layout.tree) {
+      measure(layout.tree, full, leaves, dividers);
+    }
+    const paneEntries = leaves.map(({ node, paneId }) => ({
       paneId,
       chatKeys: node.tabs,
-    })));
+    }));
+    const paneMappingKey = paneEntries
+      .map(({ paneId, chatKeys: keys }) => `${paneId}=${keys.join(",")}`)
+      .join("|");
+    warmEmbedRegistry?.syncPanes?.(paneEntries);
+    useLayoutEffect(() => {
+      warmEmbedRegistry?.flushPaneMapping?.();
+    }, [warmEmbedRegistry, paneMappingKey]);
+
+    if (!layout.tree) {
+      return [attentionFeedHost, fallback];
+    }
     const hoveredSegment = hovered && dividers.find((segment) => segment.id === hovered.id);
     const highlighted = resizing ?? new Set(hoveredSegment
       ? (modHeld ? linkedSegments(dividers, hoveredSegment) : [hoveredSegment]).map((segment) => segment.id)

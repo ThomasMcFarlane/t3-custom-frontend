@@ -2735,6 +2735,1167 @@ test("mo-pbelg5 R1: reconciling React + DOM mount of createSplitWorkspace keeps 
   }
 });
 
+test("mo-pbelg5 R2 #1: memoised ThreadRouteView keeps pills registered and visible across split, close, and 2x2 grid transpose", () => {
+  // Reconciling harness that honours element-reference bailout (simulating React Compiler
+  // memoisation of ComposerWidgetSlot inside ChatView) while still re-rendering fibers whose
+  // own useSyncExternalStore subscription fires.
+  const windowListeners = new Map();
+  const storageMap = new Map();
+
+  class FakeElement {
+    constructor(tagName) {
+      this.tagName = tagName.toUpperCase();
+      this.props = {};
+      this.style = {};
+      this.dataset = {};
+      this.children = [];
+      this.parentNode = null;
+      this.parentElement = null;
+      this.isConnected = false;
+      this._rect = { left: 0, top: 0, width: 640, height: 480 };
+      if (this.tagName === "IFRAME") {
+        this.postedMessages = [];
+        this.contentWindow = {
+          closed: false,
+          postMessage: (message, targetOrigin) => {
+            this.postedMessages.push({ message, targetOrigin });
+          },
+        };
+      }
+    }
+    get className() { return this.props.className ?? ""; }
+    get classList() {
+      const parts = () => String(this.className).split(/\s+/).filter(Boolean);
+      return { contains: (cls) => parts().includes(cls) };
+    }
+    getAttribute(name) {
+      return name in this.props ? (this.props[name] == null ? null : String(this.props[name])) : null;
+    }
+    setAttribute(name, val) {
+      this.props[name] = String(val);
+      if (name.startsWith("data-")) {
+        const camel = name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        this.dataset[camel] = String(val);
+      }
+    }
+    removeAttribute(name) { delete this.props[name]; }
+    getBoundingClientRect() { return { ...this._rect }; }
+    closest(selector) {
+      let cur = this;
+      while (cur) {
+        if (matchesSel(cur, selector)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    contains(node) {
+      let cur = node;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    querySelectorAll(selector) {
+      const out = [];
+      const walk = (node) => {
+        for (const child of node.children) {
+          if (matchesSel(child, selector)) out.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+    _setConnected(connected) {
+      this.isConnected = connected;
+      for (const child of this.children) child._setConnected(connected);
+    }
+    appendChild(child) {
+      if (child.parentNode) {
+        const idx = child.parentNode.children.indexOf(child);
+        if (idx >= 0) child.parentNode.children.splice(idx, 1);
+      }
+      child.parentNode = this;
+      child.parentElement = this;
+      this.children.push(child);
+      child._setConnected(this.isConnected);
+      return child;
+    }
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) this.children.splice(idx, 1);
+      child.parentNode = null;
+      child.parentElement = null;
+      child._setConnected(false);
+      return child;
+    }
+    addEventListener() {}
+    removeEventListener() {}
+  }
+
+  function matchesSel(el, selector) {
+    if (!el || !(el instanceof FakeElement)) return false;
+    if (selector.startsWith(".")) return el.classList.contains(selector.slice(1));
+    const attrMatch = selector.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+    if (attrMatch) {
+      const val = el.getAttribute(attrMatch[1]);
+      return attrMatch[2] === undefined ? val !== null : val === attrMatch[2];
+    }
+    return el.tagName.toLowerCase() === selector.toLowerCase();
+  }
+
+  const rootContainer = new FakeElement("div");
+  rootContainer.isConnected = true;
+  const documentElement = new FakeElement("html");
+  documentElement.isConnected = true;
+
+  const doc = {
+    documentElement,
+    createElement: (tag) => new FakeElement(tag),
+    querySelector: (sel) => rootContainer.querySelector(sel),
+    querySelectorAll: (sel) => rootContainer.querySelectorAll(sel),
+    elementsFromPoint: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const win = {
+    location: { origin: "https://t3.example.com", pathname: "/" },
+    document: doc,
+    localStorage: {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, String(v)),
+      removeItem: (k) => storageMap.delete(k),
+    },
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    addEventListener(type, fn) {
+      if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+      windowListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      windowListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(event) {
+      const set = windowListeners.get(event.type);
+      if (set) {
+        for (const fn of [...set]) fn(event);
+      }
+      return true;
+    },
+  };
+
+  let currentFiber = null;
+  let hookIndex = 0;
+  let rootFiber = null;
+  let rootElement = null;
+  let rendering = false;
+  let dirty = false;
+  const pendingLayoutEffects = [];
+  const pendingEffects = [];
+
+  const jsx = (type, props, key) => ({
+    $$typeof: "react.element",
+    type,
+    props: props ?? {},
+    key: key !== undefined ? String(key) : null,
+  });
+
+  function flattenChildren(raw) {
+    const out = [];
+    const visit = (item) => {
+      if (item == null || typeof item === "boolean" || typeof item === "string" || typeof item === "number") return;
+      if (Array.isArray(item)) { for (const sub of item) visit(sub); return; }
+      if (typeof item === "object" && item.$$typeof === "react.element") out.push(item);
+    };
+    visit(raw);
+    return out;
+  }
+
+  function applyHostProps(dom, props) {
+    dom.props = {};
+    dom.dataset = {};
+    for (const [k, v] of Object.entries(props)) {
+      if (k === "children" || k === "ref" || k === "key") continue;
+      if (k === "style" && v && typeof v === "object") { dom.style = { ...v }; continue; }
+      dom.props[k] = v;
+      if (k.startsWith("data-") && v !== undefined && v !== null) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        dom.dataset[camel] = String(v);
+      }
+    }
+    if (props.ref) {
+      if (typeof props.ref === "function") props.ref(dom);
+      else if (typeof props.ref === "object") props.ref.current = dom;
+    }
+  }
+
+  function unmountFiber(fiber) {
+    if (!fiber) return;
+    for (const child of fiber.children ?? []) unmountFiber(child);
+    if (fiber.hooks) {
+      for (const h of fiber.hooks) {
+        if ((h?.kind === "effect" || h?.kind === "layoutEffect") && typeof h.cleanup === "function") {
+          h.cleanup();
+          h.cleanup = null;
+        }
+        if (h?.kind === "syncStore" && typeof h.unsubscribe === "function") {
+          h.unsubscribe();
+          h.unsubscribe = null;
+        }
+      }
+    }
+    if (fiber.dom) {
+      if (typeof fiber.prevRef === "function") fiber.prevRef(null);
+      else if (fiber.prevRef && typeof fiber.prevRef === "object") fiber.prevRef.current = null;
+      if (fiber.dom.parentNode) fiber.dom.parentNode.removeChild(fiber.dom);
+    }
+  }
+
+  function hasDirtyDescendant(fiber) {
+    if (!fiber) return false;
+    if (fiber.selfDirty) return true;
+    for (const child of fiber.children ?? []) {
+      if (hasDirtyDescendant(child)) return true;
+    }
+    return false;
+  }
+
+  function scheduleRerender() {
+    if (rendering) { dirty = true; return; }
+    flushRender();
+  }
+
+  function reconcileChildren(parentDom, oldChildren, newElements, contextValues) {
+    const oldByKey = new Map();
+    const oldByIndex = [];
+    for (let i = 0; i < oldChildren.length; i += 1) {
+      const f = oldChildren[i];
+      if (f.key !== null) oldByKey.set(f.key, f);
+      else oldByIndex[i] = f;
+    }
+    const used = new Set();
+    const nextFibers = [];
+    for (let i = 0; i < newElements.length; i += 1) {
+      const el = newElements[i];
+      const candidate = el.key !== null ? oldByKey.get(el.key) : oldByIndex[i];
+      const reusable = candidate && candidate.type === el.type && !used.has(candidate) ? candidate : null;
+      if (reusable) used.add(reusable);
+      nextFibers.push(reconcileNode(parentDom, reusable, el, contextValues));
+    }
+    for (const old of oldChildren) {
+      if (!used.has(old)) unmountFiber(old);
+    }
+    return nextFibers;
+  }
+
+  function reconcileNode(parentDom, oldFiber, el, contextValues) {
+    if (typeof el.type === "object" && el.type?.$$context) {
+      const nextCtx = new Map(contextValues);
+      nextCtx.set(el.type, el.props.value);
+      const fiber = oldFiber ?? { type: el.type, key: el.key, children: [] };
+      fiber.children = reconcileChildren(parentDom, fiber.children, flattenChildren(el.props.children), nextCtx);
+      return fiber;
+    }
+    if (typeof el.type === "string") {
+      const fiber = oldFiber ?? {
+        type: el.type, key: el.key, dom: doc.createElement(el.type), children: [], prevRef: null,
+      };
+      if (fiber.dom.parentNode !== parentDom) parentDom.appendChild(fiber.dom);
+      fiber.prevRef = el.props.ref ?? null;
+      applyHostProps(fiber.dom, el.props);
+      fiber.children = reconcileChildren(fiber.dom, fiber.children, flattenChildren(el.props.children), contextValues);
+      return fiber;
+    }
+    // Function component with React.memo-style bailout: if oldFiber exists, its own
+    // props haven't changed (via custom $$areEqual or element ===), and it isn't selfDirty,
+    // skip calling el.type(el.props) and only recurse if a descendant is selfDirty.
+    if (oldFiber && !oldFiber.selfDirty) {
+      const canBail = oldFiber.lastEl === el
+        || (typeof el.type.$$areEqual === "function" && el.type.$$areEqual(oldFiber.lastProps, el.props));
+      if (canBail) {
+        if (hasDirtyDescendant(oldFiber)) {
+          oldFiber.children = reconcileChildren(parentDom, oldFiber.children, oldFiber.lastRenderedChildren, contextValues);
+        }
+        return oldFiber;
+      }
+    }
+    const fiber = oldFiber ?? {
+      type: el.type, key: el.key, hooks: [], children: [], contextValues, selfDirty: false,
+    };
+    fiber.selfDirty = false;
+    fiber.lastEl = el;
+    fiber.lastProps = el.props;
+    fiber.contextValues = contextValues;
+    currentFiber = fiber;
+    hookIndex = 0;
+    const rendered = el.type(el.props);
+    currentFiber = null;
+    const flat = flattenChildren(rendered);
+    fiber.lastRenderedChildren = flat;
+    fiber.children = reconcileChildren(parentDom, fiber.children, flat, contextValues);
+    return fiber;
+  }
+
+  function runEffects(queue) {
+    const items = queue.splice(0, queue.length);
+    for (const hook of items) {
+      if (!hook.dirty) continue;
+      hook.dirty = false;
+      if (typeof hook.cleanup === "function") hook.cleanup();
+      hook.cleanup = hook.fn() ?? null;
+    }
+  }
+
+  function flushRender() {
+    let guard = 0;
+    do {
+      dirty = false;
+      rendering = true;
+      try {
+        rootFiber = reconcileNode(rootContainer, rootFiber, rootElement, new Map());
+      } finally {
+        rendering = false;
+      }
+      runEffects(pendingLayoutEffects);
+      runEffects(pendingEffects);
+      guard += 1;
+      if (guard > 30) throw new Error("Too many re-renders");
+    } while (dirty);
+  }
+
+  const React = {
+    use(ctx) { return currentFiber.contextValues.get(ctx) ?? ctx._defaultValue; },
+    useState(init) {
+      const fiber = currentFiber;
+      const i = hookIndex++;
+      if (i >= fiber.hooks.length) {
+        fiber.hooks.push({ kind: "state", value: typeof init === "function" ? init() : init });
+      }
+      const hook = fiber.hooks[i];
+      const setState = (next) => {
+        const nextVal = typeof next === "function" ? next(hook.value) : next;
+        if (!Object.is(nextVal, hook.value)) {
+          hook.value = nextVal;
+          fiber.selfDirty = true;
+          scheduleRerender();
+        }
+      };
+      return [hook.value, setState];
+    },
+    useRef(init) {
+      const fiber = currentFiber;
+      const i = hookIndex++;
+      if (i >= fiber.hooks.length) fiber.hooks.push({ kind: "ref", value: { current: init } });
+      return fiber.hooks[i].value;
+    },
+    useCallback(fn, deps) {
+      const fiber = currentFiber;
+      const i = hookIndex++;
+      const prev = fiber.hooks[i];
+      const changed = !prev || !deps || !prev.deps
+        || deps.length !== prev.deps.length
+        || deps.some((d, j) => !Object.is(d, prev.deps[j]));
+      if (changed) fiber.hooks[i] = { kind: "callback", fn, deps };
+      return fiber.hooks[i].fn;
+    },
+    useEffect(fn, deps) {
+      const fiber = currentFiber;
+      const i = hookIndex++;
+      const prev = fiber.hooks[i];
+      const changed = !prev || !deps || !prev.deps
+        || deps.length !== prev.deps.length
+        || deps.some((d, j) => !Object.is(d, prev.deps[j]));
+      if (!prev) {
+        const hook = { kind: "effect", fn, deps, cleanup: null, dirty: true };
+        fiber.hooks[i] = hook;
+        pendingEffects.push(hook);
+      } else if (changed) {
+        prev.fn = fn;
+        prev.deps = deps;
+        prev.dirty = true;
+        pendingEffects.push(prev);
+      }
+    },
+    useLayoutEffect(fn, deps) {
+      const fiber = currentFiber;
+      const i = hookIndex++;
+      const prev = fiber.hooks[i];
+      const changed = !prev || !deps || !prev.deps
+        || deps.length !== prev.deps.length
+        || deps.some((d, j) => !Object.is(d, prev.deps[j]));
+      if (!prev) {
+        const hook = { kind: "layoutEffect", fn, deps, cleanup: null, dirty: true };
+        fiber.hooks[i] = hook;
+        pendingLayoutEffects.push(hook);
+      } else if (changed) {
+        prev.fn = fn;
+        prev.deps = deps;
+        prev.dirty = true;
+        pendingLayoutEffects.push(prev);
+      }
+    },
+    useSyncExternalStore(subscribe, getSnapshot) {
+      const fiber = currentFiber;
+      const i = hookIndex++;
+      const snap = getSnapshot();
+      const onChange = () => {
+        const nextSnap = hook.getSnapshot();
+        if (!Object.is(nextSnap, hook.value)) {
+          fiber.selfDirty = true;
+          scheduleRerender();
+        }
+      };
+      let hook;
+      if (i >= fiber.hooks.length) {
+        hook = { kind: "syncStore", subscribe, getSnapshot, value: snap, unsubscribe: null };
+        hook.unsubscribe = subscribe(onChange);
+        fiber.hooks.push(hook);
+      } else {
+        hook = fiber.hooks[i];
+        hook.getSnapshot = getSnapshot;
+        if (hook.subscribe !== subscribe) {
+          hook.unsubscribe?.();
+          hook.subscribe = subscribe;
+          hook.unsubscribe = subscribe(onChange);
+        }
+        hook.value = snap;
+      }
+      return snap;
+    },
+  };
+
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevLocalStorage = globalThis.localStorage;
+  const prevLocation = globalThis.location;
+  const prevCustomEvent = globalThis.CustomEvent;
+  const prevEvent = globalThis.Event;
+  globalThis.window = win;
+  globalThis.document = doc;
+  globalThis.localStorage = win.localStorage;
+  globalThis.location = win.location;
+  if (typeof globalThis.CustomEvent !== "function") {
+    globalThis.CustomEvent = class CustomEvent {
+      constructor(type, init = {}) { this.type = type; this.detail = init.detail; }
+    };
+  }
+  if (typeof globalThis.Event !== "function") {
+    globalThis.Event = class Event {
+      constructor(type) { this.type = type; }
+    };
+  }
+
+  try {
+    const warmEmbedRegistry = createWarmEmbedHostRegistry();
+    const embedStateCache = createEmbedWidgetStateCache();
+    const themeStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+    const pinnedStore = { subscribe: () => () => {}, getForChat: () => [], unpin() {}, toggleCollapsed() {} };
+    const runtimeConfigStore = {
+      load: () => Promise.resolve([]),
+      subscribe: () => () => {},
+      getSnapshot: () => [{
+        widgetId: "momento-dock",
+        kind: "url",
+        title: "Momento",
+        url: "https://momento.example.com/embed/pinned-feed?scope={scope}&thread={thread}",
+      }],
+    };
+
+    const routeRenderCounts = new Map();
+    const ThreadRouteView = ({ target }) => {
+      const chatKey = `${target.threadRef.environmentId}:${target.threadRef.threadId}`;
+      routeRenderCounts.set(chatKey, (routeRenderCounts.get(chatKey) ?? 0) + 1);
+      return jsx("div", {
+        className: "t3-test-chat-view",
+        children: jsx(ComposerWidgetSlot, {
+          React,
+          jsx,
+          chatKey,
+          environmentId: target.threadRef.environmentId,
+          threadId: target.threadRef.threadId,
+          workspacePath: `/work/Org/${target.threadRef.threadId}`,
+          projectKey: "Org/Repo",
+          threadTitle: target.threadRef.threadId,
+          themeStore,
+          pinnedStore,
+          runtimeConfigStore,
+          embedStateCache,
+          warmEmbedRegistry,
+        }),
+      });
+    };
+    // Memoise ThreadRouteView strictly on target identity (never re-renders on split changes).
+    ThreadRouteView.$$areEqual = (prevProps, nextProps) => prevProps?.target === nextProps?.target;
+
+    const ComposerContext = { $$context: true, _defaultValue: { current: null } };
+    const SidebarInset = ({ children, ...rest }) => jsx("main", { ...rest, children });
+    const SplitWorkspace = createSplitWorkspace({
+      React,
+      jsx,
+      SidebarInset,
+      ThreadRouteView,
+      useNavigate: () => () => {},
+      ComposerContext,
+      warmEmbedRegistry,
+      runtimeConfigStore,
+      themeStore,
+      embedStateCache,
+    });
+
+    const renderRoot = (threadId) => {
+      rootElement = jsx(SplitWorkspace, {
+        target: { kind: "server", threadRef: { environmentId: "hq0", threadId } },
+        modalOpen: false,
+        fallback: null,
+      });
+      flushRender();
+    };
+
+    const emitVisibleForPane = (paneId, chatKey, height) => {
+      const paneEl = rootContainer.querySelector(`[data-t3-warm-embed-pane="${paneId}"]`);
+      assert.ok(paneEl, `Expected warm pane ${paneId}`);
+      const iframe = paneEl.querySelector("iframe");
+      assert.ok(iframe, `Expected iframe inside pane ${paneId}`);
+      win.dispatchEvent({
+        type: "message",
+        source: iframe.contentWindow,
+        origin: "https://momento.example.com",
+        data: { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", chatKey, visible: true, height },
+      });
+    };
+
+    const getPaneWidgetVisible = (paneId) => {
+      const paneEl = rootContainer.querySelector(`[data-t3-warm-embed-pane="${paneId}"]`);
+      const widgetEl = paneEl?.querySelector('[data-t3-warm-embed-widget="momento-dock"]');
+      return widgetEl?.getAttribute("data-visible") ?? null;
+    };
+
+    // 1. Mount thread A at paneId "root" and show its pill.
+    renderRoot("thread-A");
+    assert.equal(routeRenderCounts.get("hq0:thread-A"), 1);
+    emitVisibleForPane("root", "hq0:thread-A", 52);
+    assert.equal(warmEmbedRegistry.getSlot("root")?.chatKey, "hq0:thread-A");
+    assert.equal(getPaneWidgetVisible("root"), "true");
+
+    // 2. Split pane A by adding thread-C on the right: A moves "root" -> "first", C is "second".
+    win.dispatchEvent(new CustomEvent("t3-split-add-chat", {
+      detail: { key: "hq0:thread-C", zone: "right" },
+    }));
+    // ThreadRouteView for A did NOT re-render (memoised!), yet A's slot re-registered under "first"!
+    assert.equal(routeRenderCounts.get("hq0:thread-A"), 1, "Memoised ThreadRouteView(A) must not re-render on split");
+    assert.equal(warmEmbedRegistry.getPaneIdForChat("hq0:thread-A"), "first");
+    assert.equal(warmEmbedRegistry.getSlot("first")?.chatKey, "hq0:thread-A");
+    assert.equal(
+      getPaneWidgetVisible("first"),
+      "true",
+      "A's pill must stay visible after splitting A -> first",
+    );
+    assert.equal(warmEmbedRegistry.getPaneIdForChat("hq0:thread-C"), "second");
+    assert.equal(warmEmbedRegistry.getSlot("second")?.chatKey, "hq0:thread-C");
+    emitVisibleForPane("second", "hq0:thread-C", 60);
+    assert.equal(getPaneWidgetVisible("second"), "true");
+
+    // 3. Close pane A: C moves "second" -> "root" without ThreadRouteView(C) re-rendering!
+    win.dispatchEvent(new CustomEvent("t3-split-pane-command", {
+      detail: { action: "close", key: "hq0:thread-A" },
+    }));
+    assert.equal(routeRenderCounts.get("hq0:thread-C"), 1, "Memoised ThreadRouteView(C) must not re-render when pane A closes");
+    assert.equal(warmEmbedRegistry.getPaneIdForChat("hq0:thread-C"), "root");
+    assert.equal(warmEmbedRegistry.getSlot("root")?.chatKey, "hq0:thread-C");
+    assert.ok(warmEmbedRegistry.getSlot("root")?.placeholders?.get("momento-dock"), "C's placeholder must stay registered");
+    assert.equal(
+      getPaneWidgetVisible("root"),
+      "true",
+      "C's pill must stay visible after closing pane A",
+    );
+
+    // 4. Build a 2x2 grid (C, D on left/right, then split bottom on each -> 4 panes) and drag a
+    //    half-divider to trigger transposeSplit (swapping first.second <-> second.first).
+    win.dispatchEvent(new CustomEvent("t3-split-add-chat", {
+      detail: { key: "hq0:thread-D", zone: "right" },
+    }));
+    win.dispatchEvent(new CustomEvent("t3-split-add-chat", {
+      detail: { key: "hq0:thread-E", zone: "bottom" },
+    }));
+    // Activate C ("first") and split bottom with F so we have an aligned 2x2 grid:
+    // first.first=C, first.second=F, second.first=D, second.second=E.
+    win.dispatchEvent(new CustomEvent("t3-split-add-chat", {
+      detail: { key: "hq0:thread-C", zone: "centre" },
+    }));
+    win.dispatchEvent(new CustomEvent("t3-split-add-chat", {
+      detail: { key: "hq0:thread-F", zone: "bottom" },
+    }));
+    assert.equal(warmEmbedRegistry.getPaneIdForChat("hq0:thread-C"), "first.first");
+    assert.equal(warmEmbedRegistry.getPaneIdForChat("hq0:thread-F"), "first.second");
+    assert.equal(warmEmbedRegistry.getPaneIdForChat("hq0:thread-D"), "second.first");
+    assert.equal(warmEmbedRegistry.getPaneIdForChat("hq0:thread-E"), "second.second");
+    emitVisibleForPane("first.second", "hq0:thread-F", 48);
+    emitVisibleForPane("second.first", "hq0:thread-D", 56);
+
+    // Trigger pointerdown on the first vertical 2x2 divider segment (triggers transposeSplit!).
+    const verticalDivider = rootContainer.querySelectorAll(".t3-split-divider")
+      .find((el) => el.getAttribute("aria-orientation") === "vertical");
+    assert.ok(verticalDivider, "Expected vertical 2x2 divider segment");
+    verticalDivider.props.onPointerDown({ button: 0, preventDefault() {}, ctrlKey: false, metaKey: false });
+    win.dispatchEvent({ type: "pointerup" });
+
+    // After transposeSplit, F and D swapped paneIds: D -> first.second, F -> second.first!
+    assert.equal(warmEmbedRegistry.getPaneIdForChat("hq0:thread-D"), "first.second");
+    assert.equal(warmEmbedRegistry.getPaneIdForChat("hq0:thread-F"), "second.first");
+    assert.equal(routeRenderCounts.get("hq0:thread-D"), 1, "Memoised ThreadRouteView(D) must not re-render on 2x2 transpose");
+    assert.equal(routeRenderCounts.get("hq0:thread-F"), 1, "Memoised ThreadRouteView(F) must not re-render on 2x2 transpose");
+    assert.equal(warmEmbedRegistry.getSlot("first.second")?.chatKey, "hq0:thread-D");
+    assert.equal(warmEmbedRegistry.getSlot("second.first")?.chatKey, "hq0:thread-F");
+    assert.equal(
+      getPaneWidgetVisible("first.second"),
+      "true",
+      "D's pill must stay visible after 2x2 transpose",
+    );
+    assert.equal(
+      getPaneWidgetVisible("second.first"),
+      "true",
+      "F's pill must stay visible after 2x2 transpose",
+    );
+
+    unmountFiber(rootFiber);
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.localStorage = prevLocalStorage;
+    globalThis.location = prevLocation;
+    globalThis.CustomEvent = prevCustomEvent;
+    globalThis.Event = prevEvent;
+  }
+});
+
+test("mo-pbelg5 R2 #2: WarmComposerEmbedLayer repositions pill when terminal drawer shifts composer without resizing placeholder", () => {
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const observedResizeTargets = [];
+  const resizeCallbacks = [];
+  const observedMutations = [];
+  const mutationCallbacks = [];
+  const rafQueue = [];
+
+  const makeNode = (tag, attrs = {}, rect = { left: 0, top: 0, width: 600, height: 500 }) => {
+    const listeners = new Map();
+    const node = {
+      tagName: tag.toUpperCase(),
+      attrs,
+      parentElement: null,
+      _rect: { ...rect },
+      getBoundingClientRect: () => ({ ...node._rect }),
+      getAttribute: (k) => (k in node.attrs ? node.attrs[k] : null),
+      closest(sel) {
+        let cur = node;
+        while (cur) {
+          if (sel === "[data-t3-split-chat]" && cur.attrs["data-t3-split-chat"]) return cur;
+          if (sel === ".t3-split-root" && cur.attrs.className?.includes("t3-split-root")) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === node) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatch(type) {
+        for (const fn of [...(listeners.get(type) ?? [])]) fn({ type, target: node });
+      },
+    };
+    return node;
+  };
+
+  const paneHost = makeNode("section", { "data-t3-split-chat": "hq0:t-1" }, { left: 0, top: 0, width: 600, height: 500 });
+  const chatBody = makeNode("div", { className: "chat-body" }, { left: 0, top: 0, width: 600, height: 500 });
+  const composerWrap = makeNode("div", { className: "composer-wrap" }, { left: 20, top: 380, width: 560, height: 100 });
+  const placeholderEl = makeNode("div", { className: "t3-composer-embed-placeholder" }, { left: 20, top: 400, width: 560, height: 48 });
+  const layerEl = makeNode("div", { className: "t3-warm-embed-pane" }, { left: 0, top: 0, width: 600, height: 500 });
+  chatBody.parentElement = paneHost;
+  composerWrap.parentElement = chatBody;
+  placeholderEl.parentElement = composerWrap;
+
+  globalThis.document = { documentElement: makeNode("html") };
+  globalThis.window = {
+    location: { origin: "https://t3.example.com" },
+    addEventListener() {},
+    removeEventListener() {},
+    requestAnimationFrame(cb) {
+      const id = rafQueue.length + 1;
+      rafQueue.push({ id, cb, cancelled: false });
+      return id;
+    },
+    cancelAnimationFrame(id) {
+      const entry = rafQueue.find((item) => item.id === id);
+      if (entry) entry.cancelled = true;
+    },
+    ResizeObserver: class FakeResizeObserver {
+      constructor(cb) { resizeCallbacks.push(cb); }
+      observe(el) { observedResizeTargets.push(el); }
+      disconnect() {}
+    },
+    MutationObserver: class FakeMutationObserver {
+      constructor(cb) { mutationCallbacks.push(cb); }
+      observe(target, opts) { observedMutations.push({ target, opts }); }
+      disconnect() {}
+    },
+  };
+
+  try {
+    const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
+    const warmEmbedRegistry = createWarmEmbedHostRegistry();
+    const embedStateCache = createEmbedWidgetStateCache();
+    embedStateCache.set("hq0:t-1", "momento-dock", { visible: true, height: 48, expanded: false });
+    warmEmbedRegistry.syncPanes([{ paneId: "root", chatKeys: ["hq0:t-1"] }]);
+    const widget = {
+      widgetId: "momento-dock",
+      kind: "url",
+      title: "Momento",
+      url: "https://momento.example.com/embed/pinned-feed?scope=thread",
+      origin: "https://momento.example.com",
+      urlTemplate: "https://momento.example.com/embed/pinned-feed?scope={scope}",
+      isDefault: true,
+      height: 48,
+      collapsed: false,
+    };
+    warmEmbedRegistry.registerSlot("root", {
+      chatKey: "hq0:t-1",
+      context: { chatKey: "hq0:t-1", threadId: "t-1", environmentId: "hq0", scope: "thread", theme: "dark" },
+      widgets: [widget],
+      placeholders: new Map([["momento-dock", placeholderEl]]),
+    });
+
+    const themeStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+    const runtimeConfigStore = {
+      subscribe: () => () => {},
+      getSnapshot: () => [{
+        widgetId: "momento-dock",
+        kind: "url",
+        title: "Momento",
+        url: "https://momento.example.com/embed/pinned-feed?scope={scope}",
+      }],
+    };
+
+    const makeHookHost = () => {
+      const slots = [];
+      const effects = [];
+      let idx = 0;
+      let effIdx = 0;
+      const React = {
+        useState(init) {
+          const i = idx++;
+          if (i >= slots.length) slots.push(typeof init === "function" ? init() : init);
+          return [slots[i], (next) => { slots[i] = typeof next === "function" ? next(slots[i]) : next; }];
+        },
+        useRef(init) {
+          const i = idx++;
+          if (i >= slots.length) slots.push({ current: init });
+          return slots[i];
+        },
+        useCallback(fn) { return fn; },
+        useEffect(fn, deps) {
+          const ei = effIdx++;
+          const prev = effects[ei];
+          const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length
+            || deps.some((d, j) => !Object.is(d, prev.deps[j]));
+          effects[ei] = { fn, deps, cleanup: prev?.cleanup ?? null, dirty: changed };
+        },
+        useLayoutEffect(fn, deps) { return React.useEffect(fn, deps); },
+        useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+      };
+      return {
+        React,
+        reset() { idx = 0; effIdx = 0; },
+        flushEffects() {
+          for (const entry of effects) {
+            if (!entry.dirty) continue;
+            entry.dirty = false;
+            if (typeof entry.cleanup === "function") entry.cleanup();
+            entry.cleanup = entry.fn() ?? null;
+          }
+        },
+        cleanupAll() {
+          for (const entry of effects) {
+            if (typeof entry.cleanup === "function") entry.cleanup();
+            entry.cleanup = null;
+          }
+        },
+      };
+    };
+
+    const layerHost = makeHookHost();
+    const itemHost = makeHookHost();
+    const renderLayer = () => {
+      layerHost.reset();
+      const layerTree = WarmComposerEmbedLayer({
+        React: layerHost.React,
+        jsx,
+        paneId: "root",
+        chatKey: "hq0:t-1",
+        paneVisible: true,
+        modalOpen: false,
+        warmEmbedRegistry,
+        runtimeConfigStore,
+        themeStore,
+        embedStateCache,
+      });
+      layerTree.props.ref.current = layerEl;
+      const itemEl = layerTree.props.children[0];
+      itemHost.reset();
+      const itemTree = itemEl.type({ ...itemEl.props, React: itemHost.React, jsx });
+      itemHost.flushEffects();
+      return itemTree;
+    };
+
+    // Initial render measures top=400px and attaches observers.
+    renderLayer();
+    const initialTree = renderLayer();
+    assert.equal(initialTree.props.style.top, "400px");
+
+    // ResizeObserver must observe placeholder AND all ancestors up to paneHost.
+    assert.ok(observedResizeTargets.includes(placeholderEl), "Must observe placeholderEl");
+    assert.ok(observedResizeTargets.includes(composerWrap), "Must observe composerWrap ancestor");
+    assert.ok(observedResizeTargets.includes(chatBody), "Must observe chatBody ancestor");
+    assert.ok(observedResizeTargets.includes(paneHost), "Must observe paneHost");
+
+    // MutationObserver must observe paneHost for childList/subtree/style/class/hidden/data-state.
+    assert.equal(observedMutations.length, 1);
+    assert.strictEqual(observedMutations[0].target, paneHost);
+    assert.equal(observedMutations[0].opts.childList, true);
+    assert.equal(observedMutations[0].opts.subtree, true);
+    assert.deepEqual(observedMutations[0].opts.attributeFilter, ["style", "class", "hidden", "data-state"]);
+
+    // Simulate terminal drawer opening below composer: placeholder moves up to top=220
+    // without resizing placeholderEl or paneHost. MutationObserver fires -> rAF -> repositioned!
+    placeholderEl._rect = { left: 20, top: 220, width: 560, height: 48 };
+    mutationCallbacks[0]([{ target: chatBody }]);
+    assert.equal(rafQueue.length, 1, "Mutation should schedule one rAF measurement");
+    rafQueue[0].cb();
+    const afterDrawerTree = renderLayer();
+    assert.equal(afterDrawerTree.props.style.top, "220px", "Overlay must move up when terminal drawer opens");
+
+    // Simulate transitionend after drawer animation finishes at top=180.
+    placeholderEl._rect = { left: 20, top: 180, width: 560, height: 48 };
+    paneHost.dispatch("transitionend");
+    rafQueue.at(-1).cb();
+    const afterTransitionTree = renderLayer();
+    assert.equal(afterTransitionTree.props.style.top, "180px", "Overlay must follow transitionend shifts");
+
+    itemHost.cleanupAll();
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+  }
+});
+
+test("mo-pbelg5 R2 #3: pre-PR#452 untagged embed state is held during grace window and applied on expiry, while tagged embeds strictly reject untagged reports", async () => {
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
+  const prevWindow = globalThis.window;
+  const messageListeners = new Set();
+  globalThis.window = {
+    location: { origin: "https://t3.example.com" },
+    addEventListener(type, fn) { if (type === "message") messageListeners.add(fn); },
+    removeEventListener(type, fn) { messageListeners.delete(fn); },
+  };
+
+  try {
+    let clock = 100_000;
+    const now = () => clock;
+    const embedStateCache = createEmbedWidgetStateCache();
+    const themeStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+    const pinnedStore = { subscribe: () => () => {}, getForChat: () => [], unpin() {}, toggleCollapsed() {} };
+    const runtimeConfigStore = {
+      subscribe: () => () => {},
+      getSnapshot: () => [{
+        widgetId: "legacy-dock",
+        kind: "url",
+        title: "Legacy",
+        url: "https://widgets.example.com/dock?scope={scope}",
+      }],
+    };
+
+    const makeHookHost = () => {
+      const slots = [];
+      const effects = [];
+      let idx = 0;
+      let effIdx = 0;
+      const React = {
+        useState(init) {
+          const i = idx++;
+          if (i >= slots.length) slots.push(typeof init === "function" ? init() : init);
+          return [slots[i], (next) => { slots[i] = typeof next === "function" ? next(slots[i]) : next; }];
+        },
+        useRef(init) {
+          const i = idx++;
+          if (i >= slots.length) slots.push({ current: init });
+          return slots[i];
+        },
+        useCallback(fn) { return fn; },
+        useEffect(fn, deps) {
+          const ei = effIdx++;
+          const prev = effects[ei];
+          const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length
+            || deps.some((d, j) => !Object.is(d, prev.deps[j]));
+          effects[ei] = { fn, deps, cleanup: prev?.cleanup ?? null, dirty: changed };
+        },
+        useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+      };
+      return {
+        React,
+        slots,
+        reset() { idx = 0; effIdx = 0; },
+        flushEffects() {
+          for (const entry of effects) {
+            if (!entry.dirty) continue;
+            entry.dirty = false;
+            if (typeof entry.cleanup === "function") entry.cleanup();
+            entry.cleanup = entry.fn() ?? null;
+          }
+        },
+        cleanupAll() {
+          for (const entry of effects) {
+            if (typeof entry.cleanup === "function") entry.cleanup();
+            entry.cleanup = null;
+          }
+        },
+      };
+    };
+
+    const slotHost = makeHookHost();
+    const frameHost = makeHookHost();
+    const iframeWindow = { closed: false, postMessage() {} };
+    const render = (chatKey, threadId) => {
+      slotHost.reset();
+      const slotEl = ComposerWidgetSlot({
+        React: slotHost.React,
+        jsx,
+        chatKey,
+        threadId,
+        environmentId: "hq0",
+        themeStore,
+        pinnedStore,
+        runtimeConfigStore,
+        embedStateCache,
+        warmEmbedRegistry: null,
+        now,
+        untaggedStateGraceMs: 40,
+      });
+      const child = slotEl.props.children[0];
+      frameHost.reset();
+      const tree = child.type({ ...child.props, React: frameHost.React, jsx });
+      frameHost.slots[0].current = { contentWindow: iframeWindow };
+      frameHost.flushEffects();
+      return tree;
+    };
+
+    // 1. Mount thread A and switch to thread B.
+    render("hq0:t-A", "t-A");
+    const [onMessage] = [...messageListeners];
+    clock += 100;
+    render("hq0:t-B", "t-B");
+
+    // 2. Pre-PR#452 untagged embed sends stale report (48px) then fresh report (60px) during grace window.
+    clock += 5;
+    onMessage({
+      source: iframeWindow,
+      origin: "https://widgets.example.com",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", visible: true, height: 48 },
+    });
+    clock += 5;
+    onMessage({
+      source: iframeWindow,
+      origin: "https://widgets.example.com",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", visible: true, height: 60 },
+    });
+    // Still hidden during grace window.
+    assert.equal(render("hq0:t-B", "t-B").props["data-visible"], "false");
+    assert.equal(embedStateCache.get("hq0:t-B", "legacy-dock"), null);
+
+    // After grace timer expires, the latest held untagged report (60px) is applied automatically!
+    await new Promise((resolve) => setTimeout(resolve, 65));
+    assert.equal(render("hq0:t-B", "t-B").props["data-visible"], "true");
+    assert.equal(embedStateCache.get("hq0:t-B", "legacy-dock")?.height, 60);
+
+    // 3. Another switch before grace expires cancels the held untagged state.
+    clock += 100;
+    render("hq0:t-C", "t-C");
+    clock += 5;
+    onMessage({
+      source: iframeWindow,
+      origin: "https://widgets.example.com",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", visible: true, height: 74 },
+    });
+    clock += 5;
+    render("hq0:t-D", "t-D");
+    await new Promise((resolve) => setTimeout(resolve, 65));
+    assert.equal(embedStateCache.get("hq0:t-C", "legacy-dock"), null);
+    assert.equal(embedStateCache.get("hq0:t-D", "legacy-dock"), null);
+
+    // 4. Once the embed sends a tagged chatKey report, untagged reports are strictly rejected (never held).
+    onMessage({
+      source: iframeWindow,
+      origin: "https://widgets.example.com",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", chatKey: "hq0:t-D", visible: true, height: 55 },
+    });
+    assert.equal(embedStateCache.get("hq0:t-D", "legacy-dock")?.height, 55);
+
+    clock += 100;
+    render("hq0:t-E", "t-E");
+    clock += 5;
+    onMessage({
+      source: iframeWindow,
+      origin: "https://widgets.example.com",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", visible: true, height: 88 },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 65));
+    assert.equal(render("hq0:t-E", "t-E").props["data-visible"], "false");
+    assert.equal(embedStateCache.get("hq0:t-E", "legacy-dock"), null);
+
+    frameHost.cleanupAll();
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});
+
+test("mo-pbelg5 R2 #4: embedStateCache.set is never invoked inside a React setState updater", () => {
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
+  const prevWindow = globalThis.window;
+  const messageListeners = new Set();
+  globalThis.window = {
+    location: { origin: "https://t3.example.com" },
+    addEventListener(type, fn) { if (type === "message") messageListeners.add(fn); },
+    removeEventListener(type, fn) { messageListeners.delete(fn); },
+  };
+
+  try {
+    let insideStateUpdater = false;
+    let cacheNotifiedInsideUpdater = false;
+    const embedStateCache = createEmbedWidgetStateCache();
+    embedStateCache.subscribe(() => {
+      if (insideStateUpdater) cacheNotifiedInsideUpdater = true;
+    });
+
+    const themeStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+    const pinnedStore = { subscribe: () => () => {}, getForChat: () => [], unpin() {}, toggleCollapsed() {} };
+    const runtimeConfigStore = {
+      subscribe: () => () => {},
+      getSnapshot: () => [{
+        widgetId: "momento-dock",
+        kind: "url",
+        title: "Momento",
+        url: "https://widgets.example.com/dock?scope={scope}",
+      }],
+    };
+
+    const makeHookHost = () => {
+      const slots = [];
+      const effects = [];
+      let idx = 0;
+      let effIdx = 0;
+      const React = {
+        useState(init) {
+          const i = idx++;
+          if (i >= slots.length) slots.push(typeof init === "function" ? init() : init);
+          return [slots[i], (next) => {
+            if (typeof next === "function") {
+              insideStateUpdater = true;
+              try {
+                slots[i] = next(slots[i]);
+              } finally {
+                insideStateUpdater = false;
+              }
+            } else {
+              slots[i] = next;
+            }
+          }];
+        },
+        useRef(init) {
+          const i = idx++;
+          if (i >= slots.length) slots.push({ current: init });
+          return slots[i];
+        },
+        useCallback(fn) { return fn; },
+        useEffect(fn, deps) {
+          const ei = effIdx++;
+          const prev = effects[ei];
+          const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length
+            || deps.some((d, j) => !Object.is(d, prev.deps[j]));
+          effects[ei] = { fn, deps, cleanup: prev?.cleanup ?? null, dirty: changed };
+        },
+        useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+      };
+      return {
+        React,
+        slots,
+        reset() { idx = 0; effIdx = 0; },
+        flushEffects() {
+          for (const entry of effects) {
+            if (!entry.dirty) continue;
+            entry.dirty = false;
+            if (typeof entry.cleanup === "function") entry.cleanup();
+            entry.cleanup = entry.fn() ?? null;
+          }
+        },
+        cleanupAll() {
+          for (const entry of effects) {
+            if (typeof entry.cleanup === "function") entry.cleanup();
+            entry.cleanup = null;
+          }
+        },
+      };
+    };
+
+    const slotHost = makeHookHost();
+    const frameHost = makeHookHost();
+    const iframeWindow = { closed: false, postMessage() {} };
+    slotHost.reset();
+    const slotEl = ComposerWidgetSlot({
+      React: slotHost.React,
+      jsx,
+      chatKey: "hq0:t-1",
+      threadId: "t-1",
+      environmentId: "hq0",
+      themeStore,
+      pinnedStore,
+      runtimeConfigStore,
+      embedStateCache,
+      warmEmbedRegistry: null,
+    });
+    const child = slotEl.props.children[0];
+    frameHost.reset();
+    child.type({ ...child.props, React: frameHost.React, jsx });
+    frameHost.slots[0].current = { contentWindow: iframeWindow };
+    frameHost.flushEffects();
+
+    const [onMessage] = [...messageListeners];
+    onMessage({
+      source: iframeWindow,
+      origin: "https://widgets.example.com",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", chatKey: "hq0:t-1", visible: true, height: 54 },
+    });
+    assert.equal(embedStateCache.get("hq0:t-1", "momento-dock")?.height, 54);
+    assert.equal(cacheNotifiedInsideUpdater, false, "cache.set must never fire inside a setState updater");
+
+    frameHost.cleanupAll();
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});
+
 test("mo-ohew5g: handleEmbedWidgetMessage delivers t3:composer_submit and acks with t3.widget.v1 protocol", async () => {
   const posted = [];
   const iframeWindow = {
