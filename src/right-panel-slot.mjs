@@ -95,11 +95,22 @@ export function resolveRightPanelUrl(panel, context = {}) {
   const cleanOrigin = typeof hostOrigin === "string" && hostOrigin.trim() && hostOrigin !== "null"
     ? hostOrigin.trim()
     : null;
-  if (cleanOrigin) {
+  const deepLink = typeof context.deepLink === "string" && context.deepLink.startsWith("/")
+    ? context.deepLink
+    : null;
+  if (cleanOrigin || deepLink) {
     try {
       const urlObj = new URL(parsedAllowed.url);
-      if (!urlObj.searchParams.has("parentOrigin")) {
+      let mutated = false;
+      if (cleanOrigin && !urlObj.searchParams.has("parentOrigin")) {
         urlObj.searchParams.set("parentOrigin", cleanOrigin);
+        mutated = true;
+      }
+      if (deepLink) {
+        urlObj.searchParams.set("deep_link", deepLink);
+        mutated = true;
+      }
+      if (mutated) {
         return { url: urlObj.href, origin: parsedAllowed.origin };
       }
     } catch {
@@ -107,6 +118,186 @@ export function resolveRightPanelUrl(panel, context = {}) {
     }
   }
   return parsedAllowed;
+}
+
+const EXCLUDED_DEEP_LINK_PATH_PREFIXES = [
+  "/api/",
+  "/auth/",
+  "/oauth/",
+  "/login",
+  "/logout",
+  "/embed/",
+];
+
+export function buildWidgetNavigateMessage({ path, url = null } = {}) {
+  if (typeof path !== "string" || !path.startsWith("/")) return null;
+  const payload = {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_navigate",
+    path,
+  };
+  if (typeof url === "string" && url.trim()) {
+    payload.url = url.trim();
+  }
+  return payload;
+}
+
+export function matchRightPanelDeepLink(href, panels = null) {
+  if (typeof href !== "string" || !href.trim()) return null;
+  const parsed = parseAllowedWidgetUrl(href.trim());
+  if (!parsed) return null;
+  let linkUrl;
+  try {
+    linkUrl = new URL(parsed.url);
+  } catch {
+    return null;
+  }
+  const lowerPath = linkUrl.pathname.toLowerCase();
+  if (EXCLUDED_DEEP_LINK_PATH_PREFIXES.some((prefix) => lowerPath === prefix || lowerPath.startsWith(prefix))) {
+    return null;
+  }
+  const panelList = Array.isArray(panels) && panels.length > 0
+    ? panels
+    : mergeRightPanelLists(cachedRemotePanels ?? [], loadRightPanelsFromGlobals());
+  for (const panel of panelList) {
+    if (!panel || typeof panel.url !== "string") continue;
+    const panelParsed = parseAllowedWidgetUrl(panel.url);
+    if (!panelParsed) continue;
+    if (panelParsed.origin === parsed.origin) {
+      return {
+        panel,
+        path: `${linkUrl.pathname}${linkUrl.search}${linkUrl.hash}`,
+        url: linkUrl.href,
+        origin: parsed.origin,
+      };
+    }
+  }
+  return null;
+}
+
+const rightPanelOpenersByChat = new Map();
+const warmRightPanelFrames = new Map();
+const pendingRightPanelDeepLinks = new Map();
+let linkInterceptorDoc = null;
+let linkInterceptorListener = null;
+
+function panelFrameKey(chatKey, panelId) {
+  return `${chatKey ?? ""}\0${panelId ?? ""}`;
+}
+
+export function openRightPanelDeepLink({
+  chatKey = null,
+  href,
+  panels = null,
+} = {}) {
+  const match = matchRightPanelDeepLink(href, panels);
+  if (!match) return false;
+
+  let targetChatKey = typeof chatKey === "string" && chatKey ? chatKey : null;
+  let opener = targetChatKey ? rightPanelOpenersByChat.get(targetChatKey) ?? null : null;
+  if (!opener && !targetChatKey && rightPanelOpenersByChat.size === 1) {
+    const [onlyKey, onlyOpener] = rightPanelOpenersByChat.entries().next().value;
+    targetChatKey = onlyKey;
+    opener = onlyOpener;
+  }
+  if (!opener || !targetChatKey) return false;
+
+  const key = panelFrameKey(targetChatKey, match.panel.id);
+  const frameEntry = warmRightPanelFrames.get(key) ?? null;
+  const navPayload = buildWidgetNavigateMessage({ path: match.path, url: match.url });
+  if (!navPayload) return false;
+
+  try {
+    opener(match.panel);
+  } catch {
+    return false;
+  }
+
+  if (frameEntry && frameEntry.isLoaded()) {
+    const win = frameEntry.getWindow();
+    const origin = frameEntry.getOrigin();
+    if (win && !win.closed && origin === match.origin) {
+      pendingRightPanelDeepLinks.delete(key);
+      postToPanel(win, origin, navPayload);
+      return true;
+    }
+  }
+
+  pendingRightPanelDeepLinks.set(key, {
+    path: match.path,
+    url: match.url,
+    origin: match.origin,
+    appliedToSrc: false,
+  });
+  return true;
+}
+
+export function handleRightPanelDocumentClick(event, { panels = null } = {}) {
+  if (!event || event.defaultPrevented) return false;
+  if (typeof event.button === "number" && event.button !== 0) return false;
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
+  const target = event.target;
+  const anchor = target && typeof target.closest === "function" ? target.closest("a[href]") : null;
+  if (!anchor) return false;
+  if (typeof anchor.hasAttribute === "function" && anchor.hasAttribute("download")) return false;
+  if (typeof anchor.closest === "function" && anchor.closest(".t3-right-panel-surface")) return false;
+  const href = typeof anchor.href === "string" && anchor.href
+    ? anchor.href
+    : typeof anchor.getAttribute === "function"
+      ? anchor.getAttribute("href")
+      : null;
+  if (!href) return false;
+  const paneEl = typeof anchor.closest === "function" ? anchor.closest("[data-t3-split-chat]") : null;
+  const chatKey = paneEl?.dataset?.t3SplitChat
+    ?? (typeof paneEl?.getAttribute === "function" ? paneEl.getAttribute("data-t3-split-chat") : null)
+    ?? null;
+  const handled = openRightPanelDeepLink({ chatKey, href, panels });
+  if (handled) {
+    event.preventDefault?.();
+    event.stopPropagation?.();
+  }
+  return handled;
+}
+
+function syncLinkInterceptor(documentImpl = globalThis.document ?? null) {
+  if (rightPanelOpenersByChat.size > 0) {
+    if (!linkInterceptorListener && documentImpl && typeof documentImpl.addEventListener === "function") {
+      linkInterceptorListener = (event) => {
+        handleRightPanelDocumentClick(event);
+      };
+      linkInterceptorDoc = documentImpl;
+      documentImpl.addEventListener("click", linkInterceptorListener, true);
+    }
+  } else if (linkInterceptorListener) {
+    try {
+      linkInterceptorDoc?.removeEventListener?.("click", linkInterceptorListener, true);
+    } catch {
+      // Ignore detach errors.
+    }
+    linkInterceptorDoc = null;
+    linkInterceptorListener = null;
+  }
+}
+
+export function registerRightPanelOpener(chatKey, opener, { documentImpl = globalThis.document ?? null } = {}) {
+  if (typeof chatKey !== "string" || !chatKey || typeof opener !== "function") {
+    return () => {};
+  }
+  rightPanelOpenersByChat.set(chatKey, opener);
+  syncLinkInterceptor(documentImpl);
+  return () => {
+    if (rightPanelOpenersByChat.get(chatKey) === opener) {
+      rightPanelOpenersByChat.delete(chatKey);
+      syncLinkInterceptor(documentImpl);
+    }
+  };
+}
+
+export function resetRightPanelDeepLinksForTests() {
+  rightPanelOpenersByChat.clear();
+  warmRightPanelFrames.clear();
+  pendingRightPanelDeepLinks.clear();
+  syncLinkInterceptor(null);
 }
 
 export function buildRightPanelContextMessage({
@@ -516,6 +707,7 @@ export function RightPanelSurfaceFrame({
     };
   const mountUrlRef = React.useRef(new Map());
   const activeOriginRef = React.useRef(null);
+  const frameLoadedRef = React.useRef(false);
 
   const scope = deriveWidgetScope({ threadTitle });
   const effectiveProjectKey = deriveProjectKey(projectKey, workspacePath) ?? projectName ?? null;
@@ -537,6 +729,8 @@ export function RightPanelSurfaceFrame({
 
   const resolvedPanel = React.useMemo(() => {
     if (!activePanel) return null;
+    const frameKey = panelFrameKey(chatKey, activePanel.id);
+    const pending = pendingRightPanelDeepLinks.get(frameKey) ?? null;
     const parsed = resolveRightPanelUrl(activePanel, {
       scope,
       projectKey: effectiveProjectKey,
@@ -545,11 +739,15 @@ export function RightPanelSurfaceFrame({
       environmentId,
       chatKey,
       theme: effectiveTheme,
+      deepLink: pending ? pending.path : null,
     });
     if (!parsed) return null;
     const cacheKey = `${activePanel.id}\0${activePanel.url}`;
     if (!mountUrlRef.current.has(cacheKey)) {
       mountUrlRef.current.set(cacheKey, parsed.url);
+      if (pending && pending.origin === parsed.origin) {
+        pending.appliedToSrc = true;
+      }
     }
     return {
       url: mountUrlRef.current.get(cacheKey),
@@ -558,6 +756,23 @@ export function RightPanelSurfaceFrame({
   }, [activePanel?.id, activePanel?.url]);
 
   activeOriginRef.current = resolvedPanel?.origin ?? null;
+
+  React.useEffect(() => {
+    if (!activePanel || !chatKey) return;
+    const key = panelFrameKey(chatKey, activePanel.id);
+    const entry = {
+      getWindow: () => iframeRef.current?.contentWindow ?? iframeWindowRef.current ?? null,
+      getOrigin: () => activeOriginRef.current,
+      isLoaded: () => frameLoadedRef.current,
+    };
+    warmRightPanelFrames.set(key, entry);
+    return () => {
+      if (warmRightPanelFrames.get(key) === entry) {
+        warmRightPanelFrames.delete(key);
+      }
+      frameLoadedRef.current = false;
+    };
+  }, [chatKey, activePanel?.id]);
 
   React.useEffect(() => {
     if (!visible || !activePanel || !resolvedPanel) return;
@@ -621,11 +836,25 @@ export function RightPanelSurfaceFrame({
         backgroundColor: "transparent",
       },
       onLoad: () => {
+        frameLoadedRef.current = true;
         const frame = iframeRef.current;
         if (frame?.contentWindow) {
           iframeWindowRef.current = frame.contentWindow;
           if (activeOriginRef.current) {
             postToPanel(frame.contentWindow, activeOriginRef.current, currentContext);
+            if (chatKey && activePanel?.id) {
+              const key = panelFrameKey(chatKey, activePanel.id);
+              const pending = pendingRightPanelDeepLinks.get(key) ?? null;
+              if (pending) {
+                pendingRightPanelDeepLinks.delete(key);
+                if (!pending.appliedToSrc && pending.origin === activeOriginRef.current) {
+                  const navPayload = buildWidgetNavigateMessage({ path: pending.path, url: pending.url });
+                  if (navPayload) {
+                    postToPanel(frame.contentWindow, activeOriginRef.current, navPayload);
+                  }
+                }
+              }
+            }
           }
         }
       },
