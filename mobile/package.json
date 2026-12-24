@@ -1,0 +1,20 @@
+{
+  "name": "@t3infinity/mobile-workspace",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vp run -r test",
+    "test:mobile": "vp run --filter @t3tools/mobile test",
+    "config:prod": "pnpm --filter @t3tools/mobile run config:prod",
+    "prebuild:android": "APP_VARIANT=production EXPO_NO_GIT_STATUS=1 pnpm --filter @t3tools/mobile exec expo prebuild --clean --platform android"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.76.2",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "packageManager": "pnpm@12.26.0"
+}

@@ -1,0 +1,16 @@
+node_modules/
+apps/mobile/android/
+apps/mobile/ios/
+apps/mobile/.expo/
+apps/mobile/.generated/
+apps/mobile/dist/
+packages/*/dist/
+.vite-plus/
+apps/*/.vite-plus/
+packages/*/.vite-plus/
+*.apk
+*.aab
+*.keystore
+*.jks
+.env
+.env.local

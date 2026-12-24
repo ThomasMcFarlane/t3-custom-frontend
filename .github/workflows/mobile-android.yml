@@ -1,0 +1,157 @@
+name: Mobile Android APK
+
+on:
+  pull_request:
+    paths:
+      - "mobile/**"
+      - ".github/workflows/mobile-android.yml"
+  push:
+    tags:
+      - "mobile-v*"
+  workflow_dispatch:
+    inputs:
+      architectures:
+        description: "Android ABIs to bundle (comma-separated)"
+        required: false
+        default: "arm64-v8a"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mobile-android-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Mobile unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: mobile/pnpm-lock.yaml
+      - name: Install mobile workspace dependencies
+        working-directory: mobile
+        run: pnpm install --frozen-lockfile --filter @t3tools/mobile...
+      - name: Run mobile unit tests
+        working-directory: mobile
+        run: pnpm --filter @t3tools/mobile exec vp test run app.config.test.ts
+
+  build-apk:
+    name: Build Android APK
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+      APP_VARIANT: production
+      EXPO_NO_GIT_STATUS: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: mobile/pnpm-lock.yaml
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install mobile workspace dependencies
+        working-directory: mobile
+        run: pnpm install --frozen-lockfile --filter @t3tools/mobile...
+
+      - name: Expo prebuild (Android)
+        working-directory: mobile
+        run: pnpm --filter @t3tools/mobile exec expo prebuild --clean --platform android
+
+      - name: Decode release keystore
+        id: signing
+        if: github.event_name != 'pull_request'
+        env:
+          KEYSTORE_B64: ${{ secrets.T3INFINITY_ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.T3INFINITY_ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.T3INFINITY_ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.T3INFINITY_ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/t3infinity-release.keystore"
+            chmod 600 "$RUNNER_TEMP/t3infinity-release.keystore"
+            echo "keystore_path=$RUNNER_TEMP/t3infinity-release.keystore" >> "$GITHUB_OUTPUT"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Missing T3INFINITY_ANDROID_* release signing secrets on non-PR build"
+            exit 1
+          fi
+
+      - name: Build Android release APK
+        working-directory: mobile/apps/mobile/android
+        env:
+          T3INFINITY_ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          T3INFINITY_ANDROID_STORE_PASSWORD: ${{ secrets.T3INFINITY_ANDROID_STORE_PASSWORD }}
+          T3INFINITY_ANDROID_KEY_ALIAS: ${{ secrets.T3INFINITY_ANDROID_KEY_ALIAS }}
+          T3INFINITY_ANDROID_KEY_PASSWORD: ${{ secrets.T3INFINITY_ANDROID_KEY_PASSWORD }}
+          T3INFINITY_REQUIRE_RELEASE_SIGNING: ${{ steps.signing.outputs.signed == 'true' && '1' || '0' }}
+          ARCHS: ${{ inputs.architectures || (github.event_name == 'pull_request' && 'arm64-v8a' || 'arm64-v8a,armeabi-v7a,x86_64') }}
+        run: |
+          ./gradlew assembleRelease \
+            -PreactNativeArchitectures="$ARCHS" \
+            --no-daemon \
+            --stacktrace
+
+      - name: Verify APK signature
+        if: steps.signing.outputs.signed == 'true'
+        env:
+          EXPECTED_SHA256: ${{ secrets.T3INFINITY_ANDROID_CERT_SHA256 }}
+        run: |
+          APK="mobile/apps/mobile/android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK"
+          APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner | sort -V | tail -n 1)"
+          OUT="$("$APKSIGNER" verify --print-certs "$APK")"
+          echo "$OUT"
+          if [ -n "$EXPECTED_SHA256" ]; then
+            NORM_EXPECTED="$(echo "$EXPECTED_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+            echo "$OUT" | tr -d ':' | tr '[:upper:]' '[:lower:]' | grep -q "$NORM_EXPECTED"
+          fi
+
+      - name: Cleanup keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/t3infinity-release.keystore"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: t3-infinity-android-apk
+          path: mobile/apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release on mobile-v* tag
+        if: startsWith(github.ref, 'refs/tags/mobile-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          APK="mobile/apps/mobile/android/app/build/outputs/apk/release/app-release.apk"
+          OUT_APK="$RUNNER_TEMP/t3-infinity-${TAG}.apk"
+          cp "$APK" "$OUT_APK"
+          gh release create "$TAG" "$OUT_APK" \
+            --title "T3 Infinity Mobile ${TAG}" \
+            --notes "Signed Android release APK for T3 Infinity (${TAG}), forked from upstream T3 Code Expo/React Native mobile app."
