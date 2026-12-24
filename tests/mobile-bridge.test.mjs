@@ -432,4 +432,19 @@ test("mo-f03ml7 M2 R3: staggered multi-env connections, reruns before second env
   assert.equal(s4.render({ threads: new Map(), pendingRequests: [], connectedEnvironments: ["hq0"] }).length, 0);
   assert.equal(s4.render({ threads: new Map(), pendingRequests: [], connectedEnvironments: ["hq0"], customGroups: [{ id: "g1", name: "G" }] }).length, 0);
   assert.equal(s4.render({ threads: new Map([["hq0:a", tA]]), pendingRequests: [reqA], connectedEnvironments: ["hq0"] }).length, 0);
+
+  // 4. Reload with persisted secondary request arriving after seed (detail projection) + extra rerun in between -> 0 alerts
+  storage.clear();
+  const reqA1 = { id: "req-a1", ref: { environmentId: "hq0", threadId: "a" }, kind: "question" };
+  const reqA2 = { id: "req-a2", ref: { environmentId: "hq0", threadId: "a" }, kind: "approval" };
+  const s5 = makeSession();
+  // First start: reqA1 seeds, then reqA2 arrives and alerts once (and gets persisted)
+  assert.equal(s5.render({ threads: new Map([["hq0:a", tA]]), pendingRequests: [reqA1], connectedEnvironments: ["hq0"] }).length, 0);
+  assert.equal(s5.render({ threads: new Map([["hq0:a", tA]]), pendingRequests: [reqA1, reqA2], connectedEnvironments: ["hq0"] }).length, 1);
+
+  // Reload: shell snapshot only has reqA1, extra dep rerun happens, then detail projection adds reqA2 -> 0 alerts
+  const s6 = makeSession();
+  assert.equal(s6.render({ threads: new Map([["hq0:a", tA]]), pendingRequests: [reqA1], connectedEnvironments: ["hq0"] }).length, 0);
+  assert.equal(s6.render({ threads: new Map([["hq0:a", tA]]), pendingRequests: [reqA1], connectedEnvironments: ["hq0"], customGroups: [{ id: "g1", name: "G" }] }).length, 0);
+  assert.equal(s6.render({ threads: new Map([["hq0:a", tA]]), pendingRequests: [reqA1, reqA2], connectedEnvironments: ["hq0"] }).length, 0);
 });

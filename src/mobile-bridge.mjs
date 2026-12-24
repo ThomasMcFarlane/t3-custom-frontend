@@ -300,6 +300,8 @@ export function useAndroidShellBridge(
   openThreadRef.current = onOpenThread;
   const lastMetadataSigRef = React.useRef("");
   const seenPendingByEnvRef = React.useRef(null);
+  const persistedPendingByEnvRef = React.useRef(null);
+  const seenLiveKeysRef = React.useRef(new Set());
   const seededEnvsRef = React.useRef(new Set());
 
   React.useEffect(() => {
@@ -372,9 +374,15 @@ export function useAndroidShellBridge(
   React.useEffect(() => {
     if (!isAndroidShell(win)) return;
     if (seenPendingByEnvRef.current === null) {
-      seenPendingByEnvRef.current = readPersistedSeenPending(win);
+      const persisted = readPersistedSeenPending(win);
+      persistedPendingByEnvRef.current = new Map(
+        [...persisted.entries()].map(([envId, keys]) => [envId, new Set(keys)]),
+      );
+      seenPendingByEnvRef.current = persisted;
     }
     const seenByEnv = seenPendingByEnvRef.current;
+    const persistedByEnv = persistedPendingByEnvRef.current;
+    const seenLiveKeys = seenLiveKeysRef.current;
     const seededEnvs = seededEnvsRef.current;
     const requests = Array.isArray(pendingRequests) ? pendingRequests : [];
     const connectedEnvSet = toConnectedEnvSet(connectedEnvironments, isConnected);
@@ -443,43 +451,57 @@ export function useAndroidShellBridge(
     for (const envId of readyEnvs) {
       const envRequests = requestsByEnv.get(envId) || [];
       const currentKeys = new Set(envRequests.map((entry) => entry.dedupeKey));
+      for (const key of currentKeys) {
+        seenLiveKeys.add(key);
+      }
       const prevSeen = seenByEnv.get(envId) || new Set();
+      const persistedForEnv = persistedByEnv.get(envId) || null;
 
       if (!seededEnvs.has(envId)) {
-        // First live snapshot for this environment in this session: seed silently.
+        // First live snapshot for this environment in this session: seed silently,
+        // keeping persisted keys that have not yet appeared live (e.g. before
+        // a thread's detail projection loads).
         seededEnvs.add(envId);
-        seenByEnv.set(envId, currentKeys);
-        persistedDirty = true;
-        continue;
-      }
-
-      for (const { req, threadId, threadKey, dedupeKey } of envRequests) {
-        if (!prevSeen.has(dedupeKey) && threadKey !== activeThreadKey) {
-          const threadObj = threads instanceof Map ? threads.get(threadKey) : null;
-          const groupInfo = groupByThreadKey.get(threadKey) || null;
-          const title =
-            (typeof threadObj?.title === "string" && threadObj.title.trim()) ||
-            (typeof req?.title === "string" && req.title.trim()) ||
-            "T3 Infinity";
-          const body =
-            (typeof req?.label === "string" && req.label.trim()) ||
-            (req?.kind === "approval" ? "Approval required" : "Input required");
-          notifyAndroidThread(
-            {
-              threadKey,
-              threadId,
-              environmentId: envId || null,
-              title,
-              body,
-              kind: normaliseNotificationKind(req?.kind, "needs_input"),
-              groupId: groupInfo?.groupId || null,
-              groupName: groupInfo?.groupName || null,
-            },
-            win,
-          );
+      } else {
+        for (const { req, threadId, threadKey, dedupeKey } of envRequests) {
+          if (!prevSeen.has(dedupeKey) && threadKey !== activeThreadKey) {
+            const threadObj = threads instanceof Map ? threads.get(threadKey) : null;
+            const groupInfo = groupByThreadKey.get(threadKey) || null;
+            const title =
+              (typeof threadObj?.title === "string" && threadObj.title.trim()) ||
+              (typeof req?.title === "string" && req.title.trim()) ||
+              "T3 Infinity";
+            const body =
+              (typeof req?.label === "string" && req.label.trim()) ||
+              (req?.kind === "approval" ? "Approval required" : "Input required");
+            notifyAndroidThread(
+              {
+                threadKey,
+                threadId,
+                environmentId: envId || null,
+                title,
+                body,
+                kind: normaliseNotificationKind(req?.kind, "needs_input"),
+                groupId: groupInfo?.groupId || null,
+                groupName: groupInfo?.groupName || null,
+              },
+              win,
+            );
+          }
         }
       }
-      seenByEnv.set(envId, currentKeys);
+
+      const nextSeen = new Set(currentKeys);
+      if (persistedForEnv) {
+        for (const key of persistedForEnv) {
+          if (!seenLiveKeys.has(key)) {
+            nextSeen.add(key);
+          } else if (!currentKeys.has(key)) {
+            persistedForEnv.delete(key);
+          }
+        }
+      }
+      seenByEnv.set(envId, nextSeen);
       persistedDirty = true;
     }
 
