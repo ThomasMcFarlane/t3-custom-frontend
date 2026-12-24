@@ -378,6 +378,7 @@ export function createTranscriptRailView({
         icon.dataset.index = String(turn.index);
         icon.dataset.sourceId = turn.source.sourceId;
         icon.dataset.state = turn.source.state;
+        icon.style.top = `${(100 * turn.index) / intervals}%`;
         icon.setAttribute("aria-hidden", "true");
 
         const graphic =

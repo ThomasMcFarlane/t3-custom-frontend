@@ -49,11 +49,16 @@ export function isInboxThreadShell(thread) {
 }
 
 export function detectInboxThread(threadKey, threadShells) {
-  if (!threadKey || !Array.isArray(threadShells)) return false;
+  if (typeof threadKey !== "string" || !threadKey.trim() || !Array.isArray(threadShells)) {
+    return false;
+  }
+  const trimmedKey = threadKey.trim();
   for (const thread of threadShells) {
     if (!thread) continue;
-    const key = `${thread.environmentId}:${thread.id}`;
-    if (key === threadKey || String(thread.id) === threadKey) {
+    const id = thread.id ?? thread.threadId;
+    if (!id) continue;
+    const key = thread.environmentId ? `${thread.environmentId}:${id}` : String(id);
+    if (key === trimmedKey || String(id) === trimmedKey) {
       return isInboxThreadShell(thread);
     }
   }

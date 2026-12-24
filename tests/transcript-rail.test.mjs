@@ -891,3 +891,71 @@ test("mo-z2zyvl: attributes live cross-thread messages via linkedSender and send
   assert.equal(entries[3].role, "anchor");
   assert.equal(entries[3].source?.projectKey, "DynacomSolutions/Momento");
 });
+
+test("mo-z2zyvl: detectInboxThread rejects non-string keys (e.g. expanded-runs Set) and rejects missing-favicon sentinels", () => {
+  const threadShells = [
+    {
+      id: "mcp:launch:5272931d",
+      environmentId: "f3837a5f-1d84-4e86-83e2-67f505c42446",
+      title: "Inbox",
+      projectId: "proj-inbox",
+    },
+    {
+      threadId: "bare-inbox-2",
+      environmentId: "hq1",
+      title: "Inbox — Secondary",
+      projectId: "proj-inbox",
+    },
+  ];
+
+  // Non-string values (like minified Set `jt`) must never match or throw.
+  assert.equal(detectInboxThread(new Set(), threadShells), false);
+  assert.equal(detectInboxThread(null, threadShells), false);
+  assert.equal(detectInboxThread({}, threadShells), false);
+
+  // Scoped and bare string keys resolve Inbox cleanly.
+  assert.equal(
+    detectInboxThread("f3837a5f-1d84-4e86-83e2-67f505c42446:mcp:launch:5272931d", threadShells),
+    true,
+  );
+  assert.equal(detectInboxThread("mcp:launch:5272931d", threadShells), true);
+  assert.equal(detectInboxThread("hq1:bare-inbox-2", threadShells), true);
+
+  // Upstream project-favicon-missing sentinel URLs are rejected so cross-env or monogram fallback works.
+  assert.equal(isSafeIconUrl("/api/project-favicon-missing"), false);
+  assert.equal(isSafeIconUrl("https://t3.local/assets/project-favicon-missing?v=1"), false);
+  assert.equal(isSafeIconUrl("/api/project-favicon/valid.svg"), true);
+
+  const projects = [
+    {
+      id: "proj-hq0",
+      environmentId: "hq0",
+      title: "t3-infinity",
+      workspaceRoot: "/home/Storage/Projects/repositories/ThomasMcFarlane/t3-infinity",
+      repositoryIdentity: { owner: "ThomasMcFarlane", name: "t3-infinity" },
+      faviconPath: "favicon.png",
+    },
+    {
+      id: "proj-hq1",
+      environmentId: "hq1",
+      title: "t3-infinity",
+      workspaceRoot: "/home/Storage/Projects/repositories/ThomasMcFarlane/t3-infinity",
+      repositoryIdentity: { owner: "ThomasMcFarlane", name: "t3-infinity" },
+      faviconPath: "favicon.png",
+    },
+  ];
+  const lookup = buildProjectLookup(projects);
+  const resolvedFavicons = new Map([
+    [faviconLookupKey(projects[0]), "/api/assets/project-favicon-missing?env=hq0"],
+    [faviconLookupKey(projects[1]), "data:image/png;base64,VEVTVA=="],
+  ]);
+
+  assert.equal(
+    resolveProjectIconUrl({
+      source: { projectId: "proj-hq0", projectKey: "ThomasMcFarlane/t3-infinity" },
+      projectLookup: lookup,
+      resolvedFavicons,
+    }),
+    "data:image/png;base64,VEVTVA==",
+  );
+});

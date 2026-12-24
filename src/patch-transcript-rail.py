@@ -61,7 +61,8 @@ def transform_timeline_bundle(code: str) -> str:
     replacement = (
         f"let {var_name}=(0,{jsx_ns}.jsx)(T3TranscriptRail,{{"
         f"React:$,jsx:{jsx_ns}.jsx,"
-        f"railRef:Fi,containerRef:co,listRef:N,rows:or,threadKey:jt||K,"
+        f"railRef:Fi,containerRef:co,listRef:N,rows:or,"
+        f'threadKey:(typeof e.displayThreadKey==="string"&&e.displayThreadKey)||(typeof e.routeThreadKey==="string"&&e.routeThreadKey)||(typeof K==="string"&&K)||"",'
         f"activeThreadEnvironmentId:e.activeThreadEnvironmentId,"
         f"projectsAtom:trialRailProjects.projectsAtom,threadShellsAtom:ea.threadShellsAtom,"
         f"useAtomValue:sr,faviconCache:trialRailFaviconCache,"

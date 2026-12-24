@@ -759,7 +759,11 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('aD as trialRailAtomRegistry', transformed)
         self.assertIn('faviconAtomFamily:trialRailFaviconAtom', transformed)
         self.assertIn('atomRegistry:trialRailAtomRegistry', transformed)
-        self.assertIn('threadKey:jt||K', transformed)
+        self.assertIn(
+            'threadKey:(typeof e.displayThreadKey==="string"&&e.displayThreadKey)||(typeof e.routeThreadKey==="string"&&e.routeThreadKey)||(typeof K==="string"&&K)||""',
+            transformed,
+        )
+        self.assertNotIn('threadKey:jt||K', transformed)
         self.assertIn('qa as trialRailFaviconCache', transformed)
         self.assertIn('"data-html-render-row-id":n.id', transformed)
         self.assertIn('"data-html-render-attachment-id":n.htmlRender.attachmentId', transformed)
