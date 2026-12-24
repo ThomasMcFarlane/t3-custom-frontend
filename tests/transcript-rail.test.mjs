@@ -20,11 +20,13 @@ import {
 import {
   T3TranscriptRail,
   buildProjectLookup,
+  buildThreadLookup,
   detectInboxThread,
   faviconLookupKey,
   mapT3RowsToRailEntries,
   resolveProjectIconUrl,
 } from "../src/t3-transcript-rail.mjs";
+import { createTranscriptRailView } from "../src/transcript-rail-view.mjs";
 
 function createMemoryStorage() {
   const store = new Map();
@@ -892,7 +894,7 @@ test("mo-z2zyvl: attributes live cross-thread messages via linkedSender and send
   assert.equal(entries[3].source?.projectKey, "DynacomSolutions/Momento");
 });
 
-test("mo-z2zyvl: detectInboxThread rejects non-string keys (e.g. expanded-runs Set) and rejects missing-favicon sentinels", () => {
+test("mo-z2zyvl: detectInboxThread and buildThreadLookup handle string keys, threadId fallback, and reject missing-favicon sentinels", () => {
   const threadShells = [
     {
       id: "mcp:launch:5272931d",
@@ -908,7 +910,7 @@ test("mo-z2zyvl: detectInboxThread rejects non-string keys (e.g. expanded-runs S
     },
   ];
 
-  // Non-string values (like minified Set `jt`) must never match or throw.
+  // Non-string threadKey inputs must never match or throw.
   assert.equal(detectInboxThread(new Set(), threadShells), false);
   assert.equal(detectInboxThread(null, threadShells), false);
   assert.equal(detectInboxThread({}, threadShells), false);
@@ -920,6 +922,16 @@ test("mo-z2zyvl: detectInboxThread rejects non-string keys (e.g. expanded-runs S
   );
   assert.equal(detectInboxThread("mcp:launch:5272931d", threadShells), true);
   assert.equal(detectInboxThread("hq1:bare-inbox-2", threadShells), true);
+
+  // buildThreadLookup supports both thread.id and thread.threadId consistently with detectInboxThread.
+  const threadLookup = buildThreadLookup(threadShells);
+  assert.equal(
+    threadLookup.byKey.get("f3837a5f-1d84-4e86-83e2-67f505c42446:mcp:launch:5272931d")?.title,
+    "Inbox",
+  );
+  assert.equal(threadLookup.byId.get("mcp:launch:5272931d")?.title, "Inbox");
+  assert.equal(threadLookup.byKey.get("hq1:bare-inbox-2")?.title, "Inbox — Secondary");
+  assert.equal(threadLookup.byId.get("bare-inbox-2")?.title, "Inbox — Secondary");
 
   // Upstream project-favicon-missing sentinel URLs are rejected so cross-env or monogram fallback works.
   assert.equal(isSafeIconUrl("/api/project-favicon-missing"), false);
@@ -958,4 +970,124 @@ test("mo-z2zyvl: detectInboxThread rejects non-string keys (e.g. expanded-runs S
     }),
     "data:image/png;base64,VEVTVA==",
   );
+});
+
+test("mo-z2zyvl: createTranscriptRailView sets initial percentage top on .tl-src before placeSrcIcons runs", () => {
+  function createFakeElement(tag) {
+    const attrs = new Map();
+    const classes = new Set();
+    const props = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: "",
+      hidden: false,
+      tabIndex: 0,
+      textContent: "",
+      innerHTML: "",
+      dataset: {},
+      children: [],
+      parentElement: null,
+      style: {
+        top: "",
+        setProperty(k, v) {
+          props.set(k, v);
+        },
+        getPropertyValue(k) {
+          return props.get(k) ?? "";
+        },
+      },
+      classList: {
+        add(c) {
+          classes.add(c);
+        },
+        remove(c) {
+          classes.delete(c);
+        },
+        toggle(c, force) {
+          if (force) classes.add(c);
+          else classes.delete(c);
+        },
+        contains(c) {
+          return classes.has(c);
+        },
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      getAttribute(k) {
+        return attrs.get(k) ?? null;
+      },
+      append(...nodes) {
+        for (const node of nodes) {
+          if (!node) continue;
+          node.parentElement = el;
+          el.children.push(node);
+        }
+      },
+      contains(target) {
+        return target === el || el.children.some((c) => c.contains?.(target));
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      remove() {},
+      getBoundingClientRect() {
+        return { width: el._width ?? 0, height: el._height ?? 0, top: 0, bottom: el._height ?? 0 };
+      },
+      get firstElementChild() {
+        return el.children[0] ?? null;
+      },
+    };
+    return el;
+  }
+
+  const fakeDoc = {
+    activeElement: null,
+    defaultView: {},
+    createElement: (tag) => createFakeElement(tag),
+  };
+  const container = createFakeElement("div");
+  container._width = 960;
+  container.ownerDocument = fakeDoc;
+
+  const view = createTranscriptRailView({
+    container,
+    documentImpl: fakeDoc,
+    windowImpl: {},
+    renderIcon: () => createFakeElement("svg"),
+  });
+
+  // Before layout measurement, marks.getBoundingClientRect().height === 0 so placeSrcIcons()
+  // returns early; .tl-src must still receive initial percentage top styles.
+  const model = buildRailModel([
+    {
+      id: "r0",
+      rowIndex: 0,
+      role: "anchor",
+      source: { sourceId: "alpha", label: "Alpha", state: "seen", summary: "First" },
+    },
+    { id: "r1", rowIndex: 1, role: "user", text: "Middle" },
+    {
+      id: "r2",
+      rowIndex: 2,
+      role: "anchor",
+      source: { sourceId: "beta", label: "Beta", state: "needs", summary: "Latest" },
+    },
+  ]);
+
+  view.setModel(model);
+  const icons = view.marks.children.filter((child) => child.className === "tl-src");
+  assert.equal(icons.length, 2);
+  assert.equal(icons[0].style.top, "0%");
+  assert.equal(icons[1].style.top, "100%");
+
+  // Once marks has a measured height, placeSrcIcons() updates top to pixel coordinates.
+  view.marks._height = 200;
+  view.placeSrcIcons();
+  assert.equal(icons[0].style.top, "0px");
+  assert.equal(icons[1].style.top, "200px");
+
+  view.destroy();
 });

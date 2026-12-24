@@ -747,7 +747,7 @@ class PatcherTests(unittest.TestCase):
             'import{Mb as ea}from"./PierreEntryIcon-D4B9lXOK.js";'
             'function z2(e){return(0,Z.jsx)(`div`,{className:`html-preview-lane min-w-0 px-1`,'
             'children:(0,Z.jsx)(Hy,{htmlRender:n.htmlRender})})}'
-            'function L3(){let t=[];'
+            'function L3(e){let t=[],ea=(0,$.useRef)(null);'
             'let Is;t[471]!==ys||t[472]!==mi||t[473]!==Ni||t[474]!==Tr||t[475]!==_n||t[476]!==Fs?'
             '(Is=(0,Z.jsx)(c1,{ref:Fi,items:Tr,hasPersistentGutter:mi,hitStrip:Ni,stripMap:_n,onWheel:ys,onSelect:Fs}),'
             't[471]=ys,t[472]=mi,t[473]=Ni,t[474]=Tr,t[475]=_n,t[476]=Fs,t[477]=Is):Is=t[477];return Is;}'
@@ -755,8 +755,12 @@ class PatcherTests(unittest.TestCase):
         transformed = ns["IMPORTS"] + ns["transform_timeline_bundle"](sample)
         self.assertIn('import {T3TranscriptRail} from "./t3-transcript-rail.mjs";', transformed)
         self.assertIn('db as trialRailProjects', transformed)
+        self.assertIn('Mb as trialRailThreads', transformed)
         self.assertIn('Zr as trialRailFaviconAtom', transformed)
         self.assertIn('aD as trialRailAtomRegistry', transformed)
+        self.assertIn('projectsAtom:trialRailProjects.projectsAtom', transformed)
+        self.assertIn('threadShellsAtom:trialRailThreads.threadShellsAtom', transformed)
+        self.assertNotIn('threadShellsAtom:ea.threadShellsAtom', transformed)
         self.assertIn('faviconAtomFamily:trialRailFaviconAtom', transformed)
         self.assertIn('atomRegistry:trialRailAtomRegistry', transformed)
         self.assertIn(
@@ -769,6 +773,42 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('"data-html-render-attachment-id":n.htmlRender.attachmentId', transformed)
         self.assertIn('(0,Z.jsx)(T3TranscriptRail,{', transformed)
         self.assertNotIn('(0,Z.jsx)(c1,{', transformed)
+
+        # Verify no external/imported identifier passed into T3TranscriptRail is shadowed
+        # by a local declaration inside ReadOnlyThreadTimeline (regression for mo-z2zyvl
+        # where local `let ea=(0,$.useRef)(null)` shadowed `import{Mb as ea}`).
+        import re
+
+        l3_start = transformed.index("function L3(e){")
+        l3_body = transformed[l3_start:]
+        rail_call = re.search(r"\(0,Z\.jsx\)\(T3TranscriptRail,\{([^}]+)\}\)", l3_body)
+        self.assertIsNotNone(rail_call)
+        props_text = rail_call.group(1)
+        # Collect locally declared variable names in L3 before the T3TranscriptRail call.
+        local_decls = set(
+            re.findall(r"(?:let|const|var)\s+([A-Za-z_$][\w$]*)\s*=", l3_body[: rail_call.start()])
+        )
+        # Also catch comma-chained bindings such as `let t=[],ea=(0,$.useRef)(null);`.
+        for stmt in re.findall(r"(?:let|const|var)\s+([^;]+);", l3_body[: rail_call.start()]):
+            local_decls.update(re.findall(r"(?:^|,)\s*([A-Za-z_$][\w$]*)\s*=", stmt))
+        self.assertIn("ea", local_decls)
+
+        for prop_name in (
+            "projectsAtom",
+            "threadShellsAtom",
+            "useAtomValue",
+            "faviconCache",
+            "faviconAtomFamily",
+            "atomRegistry",
+        ):
+            m = re.search(rf"\b{prop_name}:([A-Za-z_$][\w$]*)", props_text)
+            self.assertIsNotNone(m, f"Missing prop {prop_name} in T3TranscriptRail call")
+            root_ident = m.group(1)
+            self.assertNotIn(
+                root_ident,
+                local_decls,
+                f"Prop {prop_name} references locally shadowed identifier {root_ident!r}",
+            )
 
         with tempfile.TemporaryDirectory() as tmp:
             mjs = Path(tmp) / "timeline.mjs"

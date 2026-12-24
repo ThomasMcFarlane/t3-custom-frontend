@@ -233,11 +233,13 @@ export function buildThreadLookup(threadShells) {
   const byKey = new Map();
   const byId = new Map();
   for (const thread of Array.isArray(threadShells) ? threadShells : []) {
-    if (!thread || !thread.id) continue;
+    if (!thread) continue;
+    const id = thread.id ?? thread.threadId;
+    if (!id) continue;
     if (thread.environmentId) {
-      byKey.set(`${thread.environmentId}:${thread.id}`, thread);
+      byKey.set(`${thread.environmentId}:${id}`, thread);
     }
-    byId.set(String(thread.id), thread);
+    byId.set(String(id), thread);
   }
   return { byKey, byId };
 }
@@ -423,9 +425,10 @@ function inferMarkerFromLinkedSender(row, activeThreadEnvironmentId, threadKey, 
     });
   }
   if (senderThread) {
+    const resolvedId = senderThread.id ?? senderThread.threadId ?? rawSenderThreadId;
     return normaliseTimelineMarker({
       sourceId: senderThread.environmentId
-        ? `${senderThread.environmentId}:${senderThread.id}`
+        ? `${senderThread.environmentId}:${resolvedId}`
         : rawSenderThreadId,
       label: senderThread.title || rawSenderThreadId,
       state: "seen",
@@ -465,9 +468,10 @@ function inferMarkerFromText(text, row, threadLookup, projectLookup) {
       });
     }
     if (senderThread) {
+      const resolvedId = senderThread.id ?? senderThread.threadId ?? senderThreadId;
       return normaliseTimelineMarker({
         sourceId: senderThread.environmentId
-          ? `${senderThread.environmentId}:${senderThread.id}`
+          ? `${senderThread.environmentId}:${resolvedId}`
           : senderThreadId,
         label: senderThread.title || senderThreadId,
         state: "seen",
