@@ -14,6 +14,61 @@ import {
 
 const TOUCH_DRAG_THRESHOLD_PX = 3;
 
+function railModelsEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.intervals !== b.intervals
+    || a.naturalHeight !== b.naturalHeight
+    || a.turns.length !== b.turns.length
+    || a.srcTurns.length !== b.srcTurns.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.turns.length; i++) {
+    const ta = a.turns[i];
+    const tb = b.turns[i];
+    if (
+      ta.id !== tb.id
+      || ta.rowIndex !== tb.rowIndex
+      || ta.user !== tb.user
+      || ta.projectAnchor !== tb.projectAnchor
+      || ta.title !== tb.title
+      || ta.reply !== tb.reply
+      || Boolean(ta.source) !== Boolean(tb.source)
+    ) {
+      return false;
+    }
+    if (ta.source && tb.source) {
+      if (
+        ta.source.sourceId !== tb.source.sourceId
+        || ta.source.label !== tb.source.label
+        || ta.source.state !== tb.source.state
+        || ta.source.summary !== tb.source.summary
+        || ta.source.timestamp !== tb.source.timestamp
+        || (ta.source.iconUrl ?? null) !== (tb.source.iconUrl ?? null)
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function buildTickAriaLabel(turn) {
+  const excerpt = compactText(turn.source?.summary || turn.title, 140);
+  let prefix;
+  if (turn.source) {
+    const stateText = (SRC_STATE_LABELS[turn.source.state] ?? SRC_STATE_LABELS.seen).toLowerCase();
+    prefix = `${turn.source.label || turn.source.sourceId}, ${stateText}: `;
+  } else if (turn.projectAnchor) {
+    prefix = "Jump to conversation: ";
+  } else {
+    prefix = "Jump to message: ";
+  }
+  return `${prefix}${excerpt || "User message"}`;
+}
+
 function defaultRenderIcon(turn, documentImpl) {
   const src = turn.source;
   if (src?.iconUrl && isSafeIconUrl(src.iconUrl)) {
@@ -101,6 +156,7 @@ export function createTranscriptRailView({
   let model = { turns: [], intervals: 0, srcTurns: [], naturalHeight: 0 };
   let ticks = [];
   let srcIcons = [];
+  const srcIconEntries = new Map();
   let activeIndex = -1;
   let bandStart = 0;
   let bandEnd = -1;
@@ -138,13 +194,16 @@ export function createTranscriptRailView({
       SRC_STEP,
     );
     for (let i = 0; i < srcIcons.length; i++) {
-      srcIcons[i].style.top = `${positions[i]}px`;
+      const nextTop = `${positions[i]}px`;
+      if (srcIcons[i].style.top !== nextTop) {
+        srcIcons[i].style.top = nextTop;
+      }
     }
   }
 
-  function showPreview(index) {
+  function showPreview(index, { force = false } = {}) {
     const intervals = model.intervals;
-    if (previewIndex === index) return;
+    if (!force && previewIndex === index) return;
     if (previewIndex >= 0) {
       for (
         let i = Math.max(0, previewIndex - 2);
@@ -298,22 +357,65 @@ export function createTranscriptRailView({
 
   function setModel(nextModel) {
     if (destroyed) return;
+    const resolvedModel = nextModel ?? { turns: [], intervals: 0, srcTurns: [], naturalHeight: 0 };
+    if (railModelsEqual(model, resolvedModel)) {
+      model = resolvedModel;
+      return;
+    }
+    const prevModel = model;
     const restoreFocusIndex = rail.contains(documentImpl.activeElement) ? activeIndex : -1;
-    showPreview(-1);
 
-    model = nextModel ?? { turns: [], intervals: 0, srcTurns: [], naturalHeight: 0 };
-    marks.innerHTML = "";
-    ticks = [];
-    srcIcons = [];
-    activeIndex = -1;
-    bandStart = 0;
-    bandEnd = -1;
-
+    model = resolvedModel;
     const { turns, intervals, srcTurns, naturalHeight } = model;
     rail.style.setProperty("--tl-natural-height", `${naturalHeight}px`);
     marks.style.setProperty("--tl-intervals", String(Math.max(1, intervals)));
 
-    if (turns.length >= 2) {
+    if (turns.length < 2) {
+      showPreview(-1);
+      for (const tick of ticks) tick.remove();
+      for (const entry of srcIconEntries.values()) entry.el.remove();
+      srcIconEntries.clear();
+      ticks = [];
+      srcIcons = [];
+      activeIndex = -1;
+      bandStart = 0;
+      bandEnd = -1;
+      updateVisibility();
+      return;
+    }
+
+    const sameTickStructure =
+      ticks.length === turns.length
+      && prevModel.turns.length === turns.length
+      && turns.every((turn, idx) => prevModel.turns[idx]?.id === turn.id);
+
+    if (sameTickStructure) {
+      for (let index = 0; index < turns.length; index++) {
+        const turn = turns[index];
+        const button = ticks[index];
+        const nextClass = "tl-tick" + (turn.user ? " is-user" : "") + (turn.source ? " has-src" : "") + (index === activeIndex ? " is-active" : "");
+        if (button.className !== nextClass) button.className = nextClass;
+        const nextLabel = buildTickAriaLabel(turn);
+        if (button.getAttribute("aria-label") !== nextLabel) {
+          button.setAttribute("aria-label", nextLabel);
+        }
+      }
+      if (previewIndex >= turns.length) {
+        showPreview(-1);
+      } else if (previewIndex >= 0) {
+        showPreview(previewIndex, { force: true });
+      }
+    } else {
+      showPreview(-1);
+      for (const tick of ticks) tick.remove();
+      ticks = [];
+      activeIndex = -1;
+      bandStart = 0;
+      bandEnd = -1;
+
+      const firstIconEl = srcIconEntries.size > 0
+        ? (marks.querySelector?.(".tl-src") ?? null)
+        : null;
       ticks = turns.map((turn, index) => {
         const button = documentImpl.createElement("button");
         button.type = "button";
@@ -321,18 +423,7 @@ export function createTranscriptRailView({
         button.tabIndex = -1;
         button.dataset.inView = "false";
         button.style.setProperty("--tl-position", `${(100 * index) / intervals}%`);
-
-        const excerpt = compactText(turn.source?.summary || turn.title, 140);
-        let prefix;
-        if (turn.source) {
-          const stateText = (SRC_STATE_LABELS[turn.source.state] ?? SRC_STATE_LABELS.seen).toLowerCase();
-          prefix = `${turn.source.label || turn.source.sourceId}, ${stateText}: `;
-        } else if (turn.projectAnchor) {
-          prefix = "Jump to conversation: ";
-        } else {
-          prefix = "Jump to message: ";
-        }
-        button.setAttribute("aria-label", `${prefix}${excerpt || "User message"}`);
+        button.setAttribute("aria-label", buildTickAriaLabel(turn));
 
         const strip = documentImpl.createElement("span");
         strip.className = "tl-strip";
@@ -368,34 +459,108 @@ export function createTranscriptRailView({
           ticks[next]?.focus?.({ preventScroll: true });
         });
 
-        marks.append(button);
+        if (firstIconEl && typeof marks.insertBefore === "function") {
+          marks.insertBefore(button, firstIconEl);
+        } else {
+          marks.append(button);
+        }
         return button;
-      });
-
-      srcIcons = srcTurns.map((turn) => {
-        const icon = documentImpl.createElement("span");
-        icon.className = "tl-src";
-        icon.dataset.index = String(turn.index);
-        icon.dataset.sourceId = turn.source.sourceId;
-        icon.dataset.state = turn.source.state;
-        icon.style.top = `${(100 * turn.index) / intervals}%`;
-        icon.setAttribute("aria-hidden", "true");
-
-        const graphic =
-          (typeof renderIcon === "function" ? renderIcon(turn, documentImpl) : null) ??
-          defaultRenderIcon(turn, documentImpl);
-        if (graphic) icon.append(graphic);
-
-        const dot = documentImpl.createElement("i");
-        icon.append(dot);
-        icon.addEventListener("click", () => triggerJump(turn.index));
-        marks.append(icon);
-        return icon;
       });
     }
 
+    // Reconcile project icon DOM nodes by sourceId so existing icons never teardown/flicker
+    // or jump from % to px on streaming, scroll, or threadShell updates.
+    const nextSourceIds = new Set(srcTurns.map((t) => t.source.sourceId));
+    for (const [sourceId, entry] of srcIconEntries.entries()) {
+      if (!nextSourceIds.has(sourceId)) {
+        entry.el.remove();
+        srcIconEntries.delete(sourceId);
+      }
+    }
+
+    const marksHeight = marks.getBoundingClientRect?.().height ?? 0;
+    const precomputedPositions =
+      marksHeight > 0 && intervals > 0 && srcTurns.length > 0
+        ? computeIconPositions(
+            srcTurns.map((t) => t.index),
+            intervals,
+            marksHeight,
+            SRC_STEP,
+          )
+        : null;
+
+    srcIcons = srcTurns.map((turn, idx) => {
+      const sourceId = turn.source.sourceId;
+      const nextIconUrl = turn.source.iconUrl ?? null;
+      const nextLabel = turn.source.label ?? "";
+      const nextTop = precomputedPositions
+        ? `${precomputedPositions[idx]}px`
+        : `${(100 * turn.index) / intervals}%`;
+
+      const existing = srcIconEntries.get(sourceId);
+      if (existing) {
+        const { el, dot } = existing;
+        el.dataset.index = String(turn.index);
+        el.dataset.state = turn.source.state;
+        if (existing.iconUrl !== nextIconUrl || existing.label !== nextLabel) {
+          const graphic =
+            (typeof renderIcon === "function" ? renderIcon(turn, documentImpl) : null) ??
+            defaultRenderIcon(turn, documentImpl);
+          for (const child of Array.from(el.childNodes ?? el.children ?? [])) {
+            if (child !== dot) {
+              if (typeof child.remove === "function") child.remove();
+              else el.removeChild?.(child);
+            }
+          }
+          if (graphic) {
+            if (dot && dot.parentElement === el && typeof el.insertBefore === "function") {
+              el.insertBefore(graphic, dot);
+            } else {
+              el.prepend?.(graphic) ?? el.append(graphic);
+            }
+          }
+          existing.graphic = graphic;
+          existing.iconUrl = nextIconUrl;
+          existing.label = nextLabel;
+        }
+        if (precomputedPositions && el.style.top !== nextTop) {
+          el.style.top = nextTop;
+        }
+        return el;
+      }
+
+      const icon = documentImpl.createElement("span");
+      icon.className = "tl-src";
+      icon.dataset.index = String(turn.index);
+      icon.dataset.sourceId = sourceId;
+      icon.dataset.state = turn.source.state;
+      icon.style.top = nextTop;
+      icon.setAttribute("aria-hidden", "true");
+
+      const graphic =
+        (typeof renderIcon === "function" ? renderIcon(turn, documentImpl) : null) ??
+        defaultRenderIcon(turn, documentImpl);
+      if (graphic) icon.append(graphic);
+
+      const dot = documentImpl.createElement("i");
+      icon.append(dot);
+      icon.addEventListener("click", () => {
+        const liveIdx = Number(icon.dataset.index);
+        if (Number.isInteger(liveIdx)) triggerJump(liveIdx);
+      });
+      marks.append(icon);
+      srcIconEntries.set(sourceId, {
+        el: icon,
+        graphic,
+        dot,
+        iconUrl: nextIconUrl,
+        label: nextLabel,
+      });
+      return icon;
+    });
+
     updateVisibility();
-    if (restoreFocusIndex >= 0 && ticks[restoreFocusIndex]) {
+    if (!sameTickStructure && restoreFocusIndex >= 0 && ticks[restoreFocusIndex]) {
       ticks[restoreFocusIndex].focus?.({ preventScroll: true });
     }
   }
@@ -440,6 +605,12 @@ export function createTranscriptRailView({
       if (srcIcons[i]) {
         srcIcons[i].dataset.state = nextState;
       }
+      if (ticks[turn.index]) {
+        const nextLabel = buildTickAriaLabel(turn);
+        if (ticks[turn.index].getAttribute("aria-label") !== nextLabel) {
+          ticks[turn.index].setAttribute("aria-label", nextLabel);
+        }
+      }
       if (previewIndex === turn.index && !preview.hidden) {
         const stateLabel = SRC_STATE_LABELS[nextState] ?? SRC_STATE_LABELS.seen;
         preview.dataset.state = nextState;
@@ -472,6 +643,7 @@ export function createTranscriptRailView({
     delete container.dataset.t3RailVisible;
     delete container.dataset.t3RailHasIcons;
     container.classList.remove("is-timeline-scrubbing");
+    srcIconEntries.clear();
     rail.remove();
   }
 

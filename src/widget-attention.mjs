@@ -103,6 +103,7 @@ function entryTargetKey(target) {
 function resolveTarget(rawTarget, { defaultChatKey = null, resolveThreadId = null } = {}) {
   const hasExplicit = rawTarget && typeof rawTarget === "object" && (
     (typeof rawTarget.chatKey === "string" && rawTarget.chatKey.trim().length > 0) ||
+    (typeof rawTarget.threadKey === "string" && rawTarget.threadKey.trim().length > 0) ||
     (typeof rawTarget.environmentId === "string" && rawTarget.environmentId.trim().length > 0) ||
     (typeof rawTarget.threadId === "string" && rawTarget.threadId.trim().length > 0) ||
     (typeof rawTarget.href === "string" && rawTarget.href.trim().length > 0) ||

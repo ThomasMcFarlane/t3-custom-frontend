@@ -39,6 +39,7 @@ export {
 export const PINNED_WIDGET_STORAGE_PREFIX = "t3code:composer-widgets:v1:";
 export const MIN_WIDGET_HEIGHT = 28;
 export const DEFAULT_EMBED_HEIGHT = 40;
+export const MAX_EXPANDED_PANE_HEIGHT_RATIO = 0.8;
 export const DEFAULT_PINNED_HEIGHT = 160;
 export const MAX_PERSISTED_ENTRY_BYTES = 128 * 1024;
 export const MAX_PROCESSED_DIRECTIVES = 500;
@@ -280,6 +281,8 @@ export function buildWidgetContextMessage({
   scope = null,
   theme = "dark",
   expanded = false,
+  maxHeight = null,
+  voiceSupported = true,
   cssVars = null,
 } = {}) {
   const resolvedScope = deriveWidgetScope({ scope, threadTitle });
@@ -296,7 +299,11 @@ export function buildWidgetContextMessage({
     scope: resolvedScope,
     theme: theme === "light" ? "light" : "dark",
     expanded: Boolean(expanded),
+    capabilities: { voice: Boolean(voiceSupported) },
   };
+  if (typeof maxHeight === "number" && Number.isFinite(maxHeight) && maxHeight > 0) {
+    payload.maxHeight = Math.round(maxHeight);
+  }
   if (cssVars && typeof cssVars === "object" && !Array.isArray(cssVars) && Object.keys(cssVars).length > 0) {
     payload.cssVars = cssVars;
   }
@@ -310,6 +317,7 @@ export function parseWidgetStateMessage(data, prev = null) {
   const base = prev ?? {
     visible: true,
     height: DEFAULT_EMBED_HEIGHT,
+    collapsedHeight: DEFAULT_EMBED_HEIGHT,
     expanded: false,
     title: null,
     badge: null,
@@ -331,6 +339,13 @@ export function parseWidgetStateMessage(data, prev = null) {
       height = Math.max(MIN_WIDGET_HEIGHT, Math.round(numeric));
     }
   }
+  const MAX_COLLAPSED_HEIGHT = 360;
+  const baseCollapsedHeight = Number.isFinite(base.collapsedHeight) && base.collapsedHeight > 0
+    ? Math.min(MAX_COLLAPSED_HEIGHT, base.collapsedHeight)
+    : DEFAULT_EMBED_HEIGHT;
+  const collapsedHeight = !expanded && data.height !== undefined && data.height !== null && Number.isFinite(Number(data.height)) && Number(data.height) > 0
+    ? Math.min(MAX_COLLAPSED_HEIGHT, height)
+    : baseCollapsedHeight;
 
   const title = typeof data.title === "string"
     ? (data.title.trim() || null)
@@ -349,6 +364,7 @@ export function parseWidgetStateMessage(data, prev = null) {
   if (
     visible === base.visible &&
     height === base.height &&
+    collapsedHeight === baseCollapsedHeight &&
     expanded === base.expanded &&
     title === base.title &&
     badge === base.badge &&
@@ -357,7 +373,7 @@ export function parseWidgetStateMessage(data, prev = null) {
     return base;
   }
 
-  return { visible, height, expanded, title, badge, iconUrl };
+  return { visible, height, collapsedHeight, expanded, title, badge, iconUrl };
 }
 
 export function detectDocumentTheme(
@@ -1010,18 +1026,25 @@ export function createEmbedWidgetStateCache({ maxEntries = MAX_EMBED_STATE_CACHE
     const height = Number.isFinite(numericHeight) && numericHeight > 0
       ? Math.max(MIN_WIDGET_HEIGHT, Math.round(numericHeight))
       : DEFAULT_EMBED_HEIGHT;
+    const prev = entries.get(key) ?? null;
+    const expanded = Boolean(state.expanded);
+    const numericCollapsed = Number(state.collapsedHeight);
+    const collapsedHeight = Number.isFinite(numericCollapsed) && numericCollapsed > 0
+      ? Math.max(MIN_WIDGET_HEIGHT, Math.round(numericCollapsed))
+      : (!expanded ? height : (prev?.collapsedHeight ?? DEFAULT_EMBED_HEIGHT));
     const snapshot = Object.freeze({
       visible: Boolean(state.visible),
       height,
-      expanded: Boolean(state.expanded),
+      collapsedHeight,
+      expanded,
       title: typeof state.title === "string" && state.title.trim() ? state.title.trim() : null,
       badge: typeof state.badge === "string" && state.badge.trim() ? state.badge.trim() : null,
       iconUrl: typeof state.iconUrl === "string" && state.iconUrl.trim() ? state.iconUrl.trim() : null,
     });
-    const prev = entries.get(key) ?? null;
     const changed = !prev
       || prev.visible !== snapshot.visible
       || prev.height !== snapshot.height
+      || prev.collapsedHeight !== snapshot.collapsedHeight
       || prev.expanded !== snapshot.expanded
       || prev.title !== snapshot.title
       || prev.badge !== snapshot.badge
@@ -1489,11 +1512,13 @@ function resolveExplicitUrlScope(widget) {
 }
 
 function buildDefaultEmbedState(widget) {
+  const defaultHeight = widget.height ?? DEFAULT_EMBED_HEIGHT;
   return {
     // Default/global dock widgets stay hidden until the embed reports visible: true via t3:widget_state.
     visible: !widget.isDefault,
-    height: widget.height ?? DEFAULT_EMBED_HEIGHT,
-    expanded: !widget.collapsed,
+    height: defaultHeight,
+    collapsedHeight: defaultHeight,
+    expanded: widget.isDefault ? false : !widget.collapsed,
     title: widget.title ?? null,
     badge: null,
     iconUrl: null,
@@ -1512,6 +1537,7 @@ function EmbedWidgetFrame({
   voiceDockStore = getVoiceDockStore(),
   forceHidden = false,
   suspendContext = false,
+  maxHeight = null,
   now = () => Date.now(),
   untaggedStateGraceMs = DEFAULT_UNTAGGED_STATE_GRACE_MS,
 }) {
@@ -1592,7 +1618,10 @@ function EmbedWidgetFrame({
     }
   };
 
-  if (widget.isDefault && context.chatKey && lastChatKeyRef.current && context.chatKey !== lastChatKeyRef.current) {
+  const isSwitchingDefaultChat = Boolean(
+    widget.isDefault && context.chatKey && lastChatKeyRef.current && context.chatKey !== lastChatKeyRef.current,
+  );
+  if (isSwitchingDefaultChat) {
     lastSwitchedAtRef.current = nowRef.current();
     lastChatKeyRef.current = context.chatKey;
   } else if (context.chatKey && !lastChatKeyRef.current) {
@@ -1609,8 +1638,41 @@ function EmbedWidgetFrame({
     voiceTargetChatKeyRef.current = context.chatKey ?? null;
     if (prevChatKey && context.chatKey && prevChatKey !== context.chatKey) {
       voiceDockStore?.clearBottomPillTargetForThreadSwitch?.(context.chatKey, iframeRef.current?.contentWindow ?? null);
+      if (widget.isDefault && embedStateCache) {
+        for (const targetKey of [prevChatKey, context.chatKey]) {
+          const cached = embedStateCache.get?.(targetKey, widget.widgetId);
+          if (cached?.expanded) {
+            const collapsedH = Number.isFinite(cached.collapsedHeight) && cached.collapsedHeight > 0
+              ? Math.min(360, cached.collapsedHeight)
+              : DEFAULT_EMBED_HEIGHT;
+            embedStateCache.set?.(targetKey, widget.widgetId, {
+              ...cached,
+              expanded: false,
+              height: collapsedH,
+              collapsedHeight: collapsedH,
+            });
+          }
+        }
+      }
+      if (widget.isDefault) {
+        setStateRecord((prev) => {
+          if (prev.key !== stateKey || !prev.state?.expanded) return prev;
+          const collapsedH = Number.isFinite(prev.state.collapsedHeight) && prev.state.collapsedHeight > 0
+            ? Math.min(360, prev.state.collapsedHeight)
+            : DEFAULT_EMBED_HEIGHT;
+          return {
+            key: stateKey,
+            state: {
+              ...prev.state,
+              expanded: false,
+              height: collapsedH,
+              collapsedHeight: collapsedH,
+            },
+          };
+        });
+      }
     }
-  }, [context.chatKey, voiceDockStore]);
+  }, [context.chatKey, voiceDockStore, widget.isDefault, widget.widgetId, embedStateCache, stateKey]);
 
   useEffect(() => () => {
     const win = iframeWindowRef.current ?? iframeRef.current?.contentWindow ?? null;
@@ -1621,10 +1683,13 @@ function EmbedWidgetFrame({
   const hostCssVars = readHostThemeCssVars();
   const hostCssVarsKey = JSON.stringify(hostCssVars);
   const explicitUrlScope = resolveExplicitUrlScope(widget);
+  const effectiveExpanded = isSwitchingDefaultChat ? false : state.expanded;
   const contextPayload = {
     ...buildWidgetContextMessage({
       ...context,
-      expanded: state.expanded,
+      expanded: effectiveExpanded,
+      maxHeight,
+      voiceSupported: Boolean(widget.isDefault),
       cssVars: hostCssVars,
     }),
     ...(explicitUrlScope ? { scope: explicitUrlScope } : {}),
@@ -1662,7 +1727,7 @@ function EmbedWidgetFrame({
     context.scope,
     context.theme,
     hostCssVarsKey,
-    state.expanded,
+    maxHeight,
   ]);
 
   useEffect(() => {
@@ -1884,6 +1949,11 @@ function WarmEmbedOverlayItem({
     return Boolean(cached?.visible);
   });
 
+  useEffect(() => {
+    const cached = embedStateCache?.get?.(context.chatKey, widget.widgetId);
+    setReportedVisible(Boolean(cached?.visible));
+  }, [context.chatKey, widget.widgetId, embedStateCache]);
+
   const handleVisibilityChange = useCallback((_widgetId, visible) => {
     setReportedVisible(Boolean(visible));
   }, []);
@@ -1901,12 +1971,12 @@ function WarmEmbedOverlayItem({
         || typeof placeholderEl.getBoundingClientRect !== "function"
         || typeof layerEl.getBoundingClientRect !== "function"
       ) {
-        setRect(null);
+        setRect((prev) => (prev === null ? prev : null));
         return;
       }
       const containerEl = layerEl.closest?.(".t3-split-root") ?? layerEl;
       if (typeof containerEl.getBoundingClientRect !== "function") {
-        setRect(null);
+        setRect((prev) => (prev === null ? prev : null));
         return;
       }
       const pRect = placeholderEl.getBoundingClientRect();
@@ -1917,50 +1987,74 @@ function WarmEmbedOverlayItem({
         lastWidthRef.current = rawWidth;
       }
       if (rawWidth <= 0 || rawHeight <= 0) {
-        setRect(null);
+        setRect((prev) => (prev === null ? prev : null));
         return;
       }
 
-      let clipPath = null;
       const clipHost = placeholderEl.closest?.("[data-t3-split-chat]")
-        ?? placeholderEl.closest?.(".t3-split-pane")
         ?? null;
-      if (clipHost && typeof clipHost.getBoundingClientRect === "function") {
-        const hRect = clipHost.getBoundingClientRect();
-        const pRight = pRect.right ?? (pRect.left + pRect.width);
-        const pBottom = pRect.bottom ?? (pRect.top + pRect.height);
-        const hRight = hRect.right ?? (hRect.left + hRect.width);
-        const hBottom = hRect.bottom ?? (hRect.top + hRect.height);
-        const visLeft = Math.max(pRect.left, hRect.left);
+      const hRect = clipHost && typeof clipHost.getBoundingClientRect === "function"
+        ? clipHost.getBoundingClientRect()
+        : null;
+      const paneHeight = hRect && hRect.height > 0 ? hRect.height : lRect.height;
+      const maxOverlayHeight = paneHeight > 0
+        ? Math.max(MIN_WIDGET_HEIGHT, Math.floor(paneHeight * MAX_EXPANDED_PANE_HEIGHT_RATIO))
+        : 560;
+      const isExpanded = Boolean(cachedState?.expanded);
+      const requestedHeight = isExpanded && Number.isFinite(cachedState?.height) && cachedState.height > 0
+        ? cachedState.height
+        : rawHeight;
+      const clampedBaseHeight = Math.min(maxOverlayHeight, rawHeight);
+      const overlayHeight = Math.round(Math.min(maxOverlayHeight, Math.max(clampedBaseHeight, requestedHeight)) * 100) / 100;
+
+      const pLeft = Number.isFinite(pRect.left) ? pRect.left : 0;
+      const pTop = Number.isFinite(pRect.top) ? pRect.top : 0;
+      const pRight = Number.isFinite(pRect.right) ? pRect.right : (pLeft + rawWidth);
+      const pBottom = Number.isFinite(pRect.bottom) ? pRect.bottom : (pTop + rawHeight);
+      const lLeft = Number.isFinite(lRect.left) ? lRect.left : 0;
+      const lTop = Number.isFinite(lRect.top) ? lRect.top : 0;
+      const lHeight = Number.isFinite(lRect.height) ? lRect.height : 0;
+      const lBottom = Number.isFinite(lRect.bottom) ? lRect.bottom : (lTop + lHeight);
+      const overlayTop = pBottom - overlayHeight;
+
+      let clipPath = null;
+      if (hRect) {
+        const hLeft = Number.isFinite(hRect.left) ? hRect.left : 0;
+        const hTop = Number.isFinite(hRect.top) ? hRect.top : 0;
+        const hRight = Number.isFinite(hRect.right) ? hRect.right : (hLeft + (Number.isFinite(hRect.width) ? hRect.width : 0));
+        const hBottom = Number.isFinite(hRect.bottom) ? hRect.bottom : (hTop + (Number.isFinite(hRect.height) ? hRect.height : 0));
+        const visLeft = Math.max(pLeft, hLeft);
         const visRight = Math.min(pRight, hRight);
-        const visTop = Math.max(pRect.top, hRect.top);
+        const visTop = Math.max(overlayTop, hTop);
         const visBottom = Math.min(pBottom, hBottom);
         if (visRight <= visLeft || visBottom <= visTop) {
-          setRect(null);
+          setRect((prev) => (prev === null ? prev : null));
           return;
         }
-        const clipTop = Math.max(0, Math.round((visTop - pRect.top) * 100) / 100);
+        const clipTop = Math.max(0, Math.round((visTop - overlayTop) * 100) / 100);
         const clipRight = Math.max(0, Math.round((pRight - visRight) * 100) / 100);
         const clipBottom = Math.max(0, Math.round((pBottom - visBottom) * 100) / 100);
-        const clipLeft = Math.max(0, Math.round((visLeft - pRect.left) * 100) / 100);
+        const clipLeft = Math.max(0, Math.round((visLeft - pLeft) * 100) / 100);
         if (clipTop > 0 || clipRight > 0 || clipBottom > 0 || clipLeft > 0) {
           clipPath = `inset(${clipTop}px ${clipRight}px ${clipBottom}px ${clipLeft}px)`;
         }
       }
 
       const next = {
-        left: Math.round((pRect.left - lRect.left) * 100) / 100,
-        top: Math.round((pRect.top - lRect.top) * 100) / 100,
+        left: Math.round((pLeft - lLeft) * 100) / 100,
+        bottom: Math.round((lBottom - pBottom) * 100) / 100,
         width: rawWidth,
-        height: rawHeight,
+        height: overlayHeight,
+        maxOverlayHeight,
         clipPath,
       };
       setRect((prev) => (
         prev
         && prev.left === next.left
-        && prev.top === next.top
+        && prev.bottom === next.bottom
         && prev.width === next.width
         && prev.height === next.height
+        && prev.maxOverlayHeight === next.maxOverlayHeight
         && prev.clipPath === next.clipPath
           ? prev
           : next
@@ -2049,6 +2143,7 @@ function WarmEmbedOverlayItem({
     layerRef,
     context.chatKey,
     itemVisible,
+    cachedState?.expanded,
     cachedState?.height,
     box?.x,
     box?.y,
@@ -2068,7 +2163,7 @@ function WarmEmbedOverlayItem({
   const overlayStyle = effectiveVisible
     ? {
         left: `${rect.left}px`,
-        top: `${rect.top}px`,
+        bottom: `${rect.bottom}px`,
         width: `${rect.width}px`,
         height: `${rect.height}px`,
         ...(rect.clipPath ? { clipPath: rect.clipPath } : {}),
@@ -2076,7 +2171,7 @@ function WarmEmbedOverlayItem({
       }
     : {
         left: "0px",
-        top: "0px",
+        bottom: "0px",
         width: hiddenWidth,
         height: "0px",
         pointerEvents: "none",
@@ -2086,6 +2181,7 @@ function WarmEmbedOverlayItem({
     className: "t3-warm-embed-item",
     "data-t3-warm-embed-widget": widget.widgetId,
     "data-visible": effectiveVisible ? "true" : "false",
+    "data-expanded": effectiveVisible && cachedState?.expanded ? "true" : "false",
     "aria-hidden": !effectiveVisible || undefined,
     inert: !effectiveVisible || undefined,
     style: overlayStyle,
@@ -2101,6 +2197,7 @@ function WarmEmbedOverlayItem({
       voiceDockStore,
       forceHidden,
       suspendContext,
+      maxHeight: rect?.maxOverlayHeight ?? null,
       now,
       untaggedStateGraceMs,
     }, "frame"),
@@ -2459,7 +2556,10 @@ export function ComposerWidgetSlot({
     if (widget.kind === "url" && widget.isDefault && hostedPaneId) {
       const cached = embedStateCache?.get?.(chatKey, widget.widgetId) ?? null;
       const isVisible = Boolean(cached?.visible);
-      const reservedHeight = isVisible ? Math.max(MIN_WIDGET_HEIGHT, cached.height) : 0;
+      const collapsedHeight = Number.isFinite(cached?.collapsedHeight) && cached.collapsedHeight > 0
+        ? Math.min(360, cached.collapsedHeight)
+        : DEFAULT_EMBED_HEIGHT;
+      const reservedHeight = isVisible ? Math.min(360, Math.max(MIN_WIDGET_HEIGHT, collapsedHeight)) : 0;
       return jsx("div", {
         ref: (el) => {
           if (el) {

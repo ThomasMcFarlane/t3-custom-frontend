@@ -379,6 +379,18 @@ export function emitTimelineMarkerEvent(payload) {
 }
 
 const T3_THREAD_HREF_PATTERN = /^t3-thread:\/\/v2\/([^/?#]+)\/([^/?#]+)$/;
+const T3_WEB_THREAD_HREF_PATTERN = /^https:\/\/t3\.dynacom\.dev\/(?:v2\/)?([^/?#]+)\/([^/?#]+)\/?(?:[?#].*)?$/;
+const RESERVED_WEB_ENV_SEGMENTS = new Set([
+  "v2",
+  "settings",
+  "login",
+  "auth",
+  "api",
+  "assets",
+  "oauth",
+  "callback",
+  "health",
+]);
 const UNSAFE_SEGMENT_PATTERN = /[/\\\u0000-\u001f\u007f]/;
 
 export function normaliseRequestId(value) {
@@ -399,7 +411,9 @@ export function parseT3ThreadHref(href) {
     return { ok: false, error: "invalid t3-thread://v2/ href" };
   }
   const trimmed = href.trim();
-  const match = T3_THREAD_HREF_PATTERN.exec(trimmed);
+  const threadMatch = T3_THREAD_HREF_PATTERN.exec(trimmed);
+  const webMatch = threadMatch ? null : T3_WEB_THREAD_HREF_PATTERN.exec(trimmed);
+  const match = threadMatch ?? webMatch;
   if (!match) {
     return { ok: false, error: "invalid t3-thread://v2/ href" };
   }
@@ -417,6 +431,9 @@ export function parseT3ThreadHref(href) {
   const validatedDecodedThread = validateThreadSegment(decodedThread);
   if (!environmentId || !validatedDecodedThread) {
     return { ok: false, error: "invalid t3-thread://v2/ href segments" };
+  }
+  if (webMatch && RESERVED_WEB_ENV_SEGMENTS.has(environmentId.toLowerCase())) {
+    return { ok: false, error: "invalid t3-thread://v2/ href environment" };
   }
   // T3 delegated-task thread IDs literally embed "%3A" alongside raw colons
   // (e.g. "thread:delegated-task:command%3Amcp%3A..."). When the segment
@@ -462,6 +479,15 @@ export function parseThreadTarget(data, { allowBareThreadId = false } = {}) {
     }
     return { ok: true, environmentId, threadId, chatKey: `${environmentId}:${threadId}` };
   }
+  const hasThreadKey = typeof data.threadKey === "string" && data.threadKey.trim().length > 0;
+  if (hasThreadKey) {
+    const parsed = parseChatKey(data.threadKey);
+    if (parsed) return { ok: true, ...parsed };
+    if (allowBareThreadId) {
+      const bareThreadId = validateThreadSegment(data.threadKey);
+      if (bareThreadId) return { ok: true, environmentId: null, threadId: bareThreadId, chatKey: null };
+    }
+  }
   const rawHref = typeof data.href === "string" && data.href.trim().length > 0
     ? data.href
     : typeof data.threadLink === "string" && data.threadLink.trim().length > 0
@@ -503,7 +529,23 @@ export function parseOpenThreadTarget(data) {
     return { ok: true, environmentId, threadId };
   }
   if (typeof data.href === "string" && data.href.trim().length > 0) {
-    return parseT3ThreadHref(data.href);
+    const parsedHref = parseT3ThreadHref(data.href);
+    if (parsedHref.ok) return parsedHref;
+    const hasFallback = (
+      (typeof data.chatKey === "string" && data.chatKey.trim().length > 0)
+      || (typeof data.threadKey === "string" && data.threadKey.trim().length > 0)
+      || (typeof data.threadId === "string" && data.threadId.trim().length > 0)
+    );
+    if (!hasFallback) return parsedHref;
+  }
+  const rawKey = (typeof data.chatKey === "string" && data.chatKey.trim())
+    || (typeof data.threadKey === "string" && data.threadKey.trim())
+    || null;
+  if (rawKey) {
+    const parsedKey = parseChatKey(rawKey);
+    if (parsedKey) {
+      return { ok: true, environmentId: parsedKey.environmentId, threadId: parsedKey.threadId };
+    }
   }
   return {
     ok: false,
@@ -657,6 +699,24 @@ export function executeOpenThreadRequest(
         } else {
           parsed = { ok: false, error: "target thread could not be resolved" };
         }
+      }
+    }
+  }
+  if (parsed.ok && typeof resolveThreadId === "function") {
+    const exactMatch = resolveThreadId(`${parsed.environmentId}:${parsed.threadId}`);
+    if (!exactMatch) {
+      const resolvedByThread = resolveThreadId(parsed.threadId);
+      const parsedResolved = typeof resolvedByThread === "string"
+        ? parseChatKey(resolvedByThread)
+        : resolvedByThread && typeof resolvedByThread === "object"
+          ? parseChatKey(`${resolvedByThread.environmentId}:${resolvedByThread.threadId}`)
+          : null;
+      if (parsedResolved) {
+        parsed = {
+          ok: true,
+          environmentId: parsedResolved.environmentId,
+          threadId: parsedResolved.threadId,
+        };
       }
     }
   }
