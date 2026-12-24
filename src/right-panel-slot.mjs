@@ -15,6 +15,7 @@ import {
   getSharedComposerBridge,
   mergeRightPanelLists,
   normaliseRequestId,
+  setHostRightPanelBridge,
   validateRightPanelEntry,
 } from "./t3-composer-bridge.mjs";
 import { getHostThreadIdResolver } from "./widget-attention.mjs";
@@ -282,8 +283,50 @@ export function matchRightPanelDeepLink(href, panels = null) {
 const rightPanelOpenersByChat = new Map();
 const warmRightPanelFrames = new Map();
 const pendingRightPanelDeepLinks = new Map();
+const rightPanelAvailabilityListeners = new Set();
 let linkInterceptorDoc = null;
 let linkInterceptorListener = null;
+
+function notifyRightPanelAvailability() {
+  for (const listener of [...rightPanelAvailabilityListeners]) {
+    try {
+      listener();
+    } catch {
+      // Ignore subscriber errors.
+    }
+  }
+}
+
+export function subscribeRightPanelAvailability(listener) {
+  if (typeof listener !== "function") return () => {};
+  rightPanelAvailabilityListeners.add(listener);
+  return () => {
+    rightPanelAvailabilityListeners.delete(listener);
+  };
+}
+
+export function isRightPanelAvailableForOrigin({
+  chatKey = null,
+  origin = null,
+  panels = null,
+} = {}) {
+  if (typeof origin !== "string" || !origin.trim()) return false;
+  const cleanOrigin = origin.trim();
+  const hasOpener = (typeof chatKey === "string" && chatKey && rightPanelOpenersByChat.has(chatKey))
+    || (!chatKey && rightPanelOpenersByChat.size === 1);
+  if (!hasOpener) return false;
+  const panelList = Array.isArray(panels) && panels.length > 0
+    ? panels
+    : mergeRightPanelLists(cachedRemotePanels ?? [], loadRightPanelsFromGlobals());
+  for (const panel of panelList) {
+    if (!panel || typeof panel.url !== "string") continue;
+    const parsed = parseAllowedWidgetUrl(panel.url);
+    if (parsed && parsed.origin === cleanOrigin) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function panelFrameKey(chatKey, panelId) {
   return `${chatKey ?? ""}\0${panelId ?? ""}`;
@@ -390,10 +433,12 @@ export function registerRightPanelOpener(chatKey, opener, { documentImpl = globa
   }
   rightPanelOpenersByChat.set(chatKey, opener);
   syncLinkInterceptor(documentImpl);
+  notifyRightPanelAvailability();
   return () => {
     if (rightPanelOpenersByChat.get(chatKey) === opener) {
       rightPanelOpenersByChat.delete(chatKey);
       syncLinkInterceptor(documentImpl);
+      notifyRightPanelAvailability();
     }
   };
 }
@@ -403,6 +448,7 @@ export function resetRightPanelDeepLinksForTests() {
   warmRightPanelFrames.clear();
   pendingRightPanelDeepLinks.clear();
   syncLinkInterceptor(null);
+  notifyRightPanelAvailability();
 }
 
 export function buildRightPanelContextMessage({
@@ -618,6 +664,7 @@ let pendingRemotePanelsPromise = null;
 export function resetRightPanelsCacheForTests() {
   cachedRemotePanels = null;
   pendingRemotePanelsPromise = null;
+  notifyRightPanelAvailability();
 }
 
 function fetchConfiguredRemotePanels() {
@@ -636,6 +683,7 @@ function fetchConfiguredRemotePanels() {
       .then((payload) => {
         const remote = payload ? extractRightPanelsFromPayload(payload) : [];
         cachedRemotePanels = remote;
+        notifyRightPanelAvailability();
         return remote;
       })
       .catch(() => {
@@ -645,6 +693,12 @@ function fetchConfiguredRemotePanels() {
   }
   return pendingRemotePanelsPromise;
 }
+
+setHostRightPanelBridge({
+  open: openRightPanelDeepLink,
+  isAvailable: isRightPanelAvailableForOrigin,
+  subscribe: subscribeRightPanelAvailability,
+});
 
 export function useConfiguredRightPanels({
   React,

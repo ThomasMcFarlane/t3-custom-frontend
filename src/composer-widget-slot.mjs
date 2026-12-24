@@ -4,6 +4,7 @@ import {
   RUNTIME_CONFIG_PATH,
   WIDGET_PROTOCOL,
   buildComposerResultMessage,
+  buildOpenRightPanelResultMessage,
   claimComposerMessageEvent,
   deliverComposerMessage,
   deriveWidgetScope,
@@ -12,6 +13,7 @@ import {
   extractDefaultWidgetsFromPayload,
   findIframeElement,
   getHostOpenThreadHandler,
+  getHostRightPanelBridge,
   getSharedComposerBridge,
   isEmbedWidgetFrame,
   isTrustedComposerFrame,
@@ -52,6 +54,7 @@ export const PINNED_WIDGET_STORAGE_PREFIX = "t3code:composer-widgets:v1:";
 export const MIN_WIDGET_HEIGHT = 28;
 export const DEFAULT_EMBED_HEIGHT = 40;
 export const MAX_EXPANDED_PANE_HEIGHT_RATIO = 0.8;
+export const OVERLAY_TOP_CLEARANCE_PX = 12;
 export const DEFAULT_PINNED_HEIGHT = 160;
 export const MAX_PERSISTED_ENTRY_BYTES = 128 * 1024;
 export const MAX_PROCESSED_DIRECTIVES = 500;
@@ -539,6 +542,7 @@ export function buildWidgetContextMessage({
   expanded = false,
   maxHeight = null,
   voiceSupported = true,
+  rightPanelAvailable = false,
   voiceDockActive = false,
   voiceJoined = false,
   voiceJoinMode = null,
@@ -577,7 +581,11 @@ export function buildWidgetContextMessage({
     voiceDockActive: Boolean(voiceDockActive),
     voiceJoined: resolvedVoiceJoined,
     voiceJoinMode: resolvedVoiceJoinMode,
-    capabilities: { voice: Boolean(voiceSupported) },
+    rightPanelAvailable: Boolean(rightPanelAvailable),
+    capabilities: {
+      voice: Boolean(voiceSupported),
+      rightPanel: Boolean(rightPanelAvailable),
+    },
   };
   if (safeProjectIconUrl) {
     payload.projectIconUrl = safeProjectIconUrl;
@@ -1841,6 +1849,8 @@ export function handleEmbedWidgetMessage(event, {
   allowVoice = false,
   allowVoiceAction = undefined,
   allowHostApprovals = false,
+  allowRightPanel = false,
+  openRightPanel = undefined,
 } = {}) {
   if (!iframeWindow || event?.source !== iframeWindow) return false;
   if (event.origin !== widgetOrigin) return false;
@@ -2023,6 +2033,104 @@ export function handleEmbedWidgetMessage(event, {
     return true;
   }
 
+  if (data.type === "t3:open_right_panel") {
+    const requestId = normaliseRequestId(data.requestId);
+    if (!allowRightPanel) {
+      safePostToEmbed(
+        iframeWindow,
+        widgetOrigin,
+        buildOpenRightPanelResultMessage({
+          requestId,
+          ok: false,
+          error: "right panel opening is not allowed for this widget",
+        }),
+      );
+      return true;
+    }
+    const rawUrl = typeof data.url === "string" && data.url.trim() ? data.url.trim() : null;
+    const rawPath = typeof data.path === "string" && data.path.trim() ? data.path.trim() : null;
+    let href = null;
+    if (rawUrl) {
+      const parsedUrl = parseAllowedWidgetUrl(rawUrl);
+      if (!parsedUrl || parsedUrl.origin !== widgetOrigin) {
+        safePostToEmbed(
+          iframeWindow,
+          widgetOrigin,
+          buildOpenRightPanelResultMessage({
+            requestId,
+            ok: false,
+            error: "open_right_panel url must match widget origin",
+          }),
+        );
+        return true;
+      }
+      href = parsedUrl.url;
+    } else if (rawPath) {
+      if (!rawPath.startsWith("/") || rawPath.startsWith("//")) {
+        safePostToEmbed(
+          iframeWindow,
+          widgetOrigin,
+          buildOpenRightPanelResultMessage({
+            requestId,
+            ok: false,
+            error: "open_right_panel path must start with a single '/'",
+          }),
+        );
+        return true;
+      }
+      const candidateHref = `${widgetOrigin}${rawPath}`;
+      const parsedCandidate = parseAllowedWidgetUrl(candidateHref);
+      if (!parsedCandidate || parsedCandidate.origin !== widgetOrigin) {
+        safePostToEmbed(
+          iframeWindow,
+          widgetOrigin,
+          buildOpenRightPanelResultMessage({
+            requestId,
+            ok: false,
+            error: "open_right_panel path must stay on widget origin",
+          }),
+        );
+        return true;
+      }
+      href = parsedCandidate.url;
+    } else {
+      safePostToEmbed(
+        iframeWindow,
+        widgetOrigin,
+        buildOpenRightPanelResultMessage({
+          requestId,
+          ok: false,
+          error: "open_right_panel requires a path or same-origin url",
+        }),
+      );
+      return true;
+    }
+    const openerFn = openRightPanel === undefined
+      ? getHostRightPanelBridge()?.open
+      : openRightPanel;
+    let ok = false;
+    let error = null;
+    if (typeof openerFn !== "function") {
+      error = "right panel bridge unavailable";
+    } else {
+      try {
+        ok = Boolean(openerFn({ chatKey, href }));
+        if (!ok) {
+          error = "right panel could not open target route";
+        }
+      } catch (err) {
+        ok = false;
+        error = err?.message || "open_right_panel failed";
+      }
+    }
+    safePostToEmbed(
+      iframeWindow,
+      widgetOrigin,
+      buildOpenRightPanelResultMessage({ requestId, ok, error }),
+    );
+    return true;
+  }
+
   return false;
 }
 
@@ -2077,6 +2185,7 @@ export function EmbedWidgetFrame({
   embedStateCache = getEmbedWidgetStateCache(),
   voiceDockStore = getVoiceDockStore(),
   hostApprovalsStore = getHostApprovalsStore(),
+  rightPanelBridge = undefined,
   forceHidden = false,
   suspendContext = false,
   maxHeight = null,
@@ -2288,6 +2397,29 @@ export function EmbedWidgetFrame({
     };
   }, [hostApprovalsStore, voiceDockStore, widget.isDefault]);
 
+  const [rightPanelAvailabilityRevision, setRightPanelAvailabilityRevision] = useState(0);
+  const activeRightPanelBridge = rightPanelBridge === undefined
+    ? getHostRightPanelBridge()
+    : rightPanelBridge;
+
+  useEffect(() => {
+    if (!widget.isDefault || typeof activeRightPanelBridge?.subscribe !== "function") {
+      return undefined;
+    }
+    return activeRightPanelBridge.subscribe(() => {
+      setRightPanelAvailabilityRevision((n) => n + 1);
+    });
+  }, [widget.isDefault, activeRightPanelBridge]);
+
+  const rightPanelAvailable = Boolean(
+    widget.isDefault
+    && activeRightPanelBridge?.isAvailable?.({
+      chatKey: context.chatKey,
+      origin: widget.origin,
+    }),
+  );
+  void rightPanelAvailabilityRevision;
+
   const hostCssVars = readHostThemeCssVars();
   const hostCssVarsKey = JSON.stringify(hostCssVars);
   const explicitUrlScope = resolveExplicitUrlScope(widget);
@@ -2330,6 +2462,7 @@ export function EmbedWidgetFrame({
       expanded: effectiveExpanded,
       maxHeight,
       voiceSupported: Boolean(widget.isDefault),
+      rightPanelAvailable,
       voiceDockActive: Boolean(context.voiceDockActive),
       voiceJoined: effectiveVoiceJoined,
       voiceJoinMode: effectiveVoiceJoinMode,
@@ -2355,6 +2488,7 @@ export function EmbedWidgetFrame({
     projectIconsSignature,
     effectiveExpanded,
     maxHeight,
+    rightPanelAvailable,
     effectiveVoiceJoined,
     effectiveVoiceJoinMode,
     pinnedWidgetIdsKey,
@@ -2427,6 +2561,7 @@ export function EmbedWidgetFrame({
     pinnedWidgetIdsKey,
     hostCssVarsKey,
     maxHeight,
+    rightPanelAvailable,
   ]);
 
   useEffect(() => {
@@ -2627,6 +2762,8 @@ export function EmbedWidgetFrame({
         allowVoice: Boolean(activeWidget.isDefault),
         allowVoiceAction: Boolean(activeWidget.isDefault && activeContextRef.current.inlineVoiceSupported),
         allowHostApprovals: Boolean(activeWidget.isDefault),
+        allowRightPanel: Boolean(activeWidget.isDefault),
+        openRightPanel: activeRightPanelBridge?.open,
         voiceDockStore,
         hostApprovalsStore,
       });
@@ -2635,7 +2772,7 @@ export function EmbedWidgetFrame({
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [widget.origin, widget.widgetId, postContext, postHostApprovals, postHostVoiceStatus, voiceDockStore, hostApprovalsStore]);
+  }, [widget.origin, widget.widgetId, postContext, postHostApprovals, postHostVoiceStatus, voiceDockStore, hostApprovalsStore, activeRightPanelBridge]);
 
   const handleIframeLoad = useCallback(() => {
     if (widget.isDefault) {
@@ -2785,6 +2922,29 @@ function buildFallbackDefaultWidget(def, context) {
   });
 }
 
+export function computeWarmOverlayMaxHeight({
+  paneHeight = 0,
+  placeholderBottom = null,
+  hostTop = null,
+} = {}) {
+  const ratioMax = Number.isFinite(paneHeight) && paneHeight > 0
+    ? Math.max(MIN_WIDGET_HEIGHT, Math.floor(paneHeight * MAX_EXPANDED_PANE_HEIGHT_RATIO))
+    : 560;
+  if (
+    Number.isFinite(placeholderBottom)
+    && Number.isFinite(hostTop)
+    && placeholderBottom > hostTop
+  ) {
+    const available = placeholderBottom - hostTop;
+    const clearance = available > MIN_WIDGET_HEIGHT + OVERLAY_TOP_CLEARANCE_PX
+      ? OVERLAY_TOP_CLEARANCE_PX
+      : 0;
+    const boundedAvailable = Math.max(MIN_WIDGET_HEIGHT, Math.floor(available - clearance));
+    return Math.min(ratioMax, boundedAvailable);
+  }
+  return ratioMax;
+}
+
 function WarmEmbedOverlayItem({
   React,
   jsx,
@@ -2804,6 +2964,7 @@ function WarmEmbedOverlayItem({
   const { useCallback, useEffect, useRef, useState } = React;
   const useLayoutEffectHook = React.useLayoutEffect ?? useEffect;
   const [rect, setRect] = useState(null);
+  const [measuredMaxHeight, setMeasuredMaxHeight] = useState(null);
   const lastWidthRef = useRef(0);
   const [reportedVisible, setReportedVisible] = useState(() => {
     const cached = embedStateCache?.get?.(context.chatKey, widget.widgetId);
@@ -2847,10 +3008,6 @@ function WarmEmbedOverlayItem({
       if (rawWidth > 0) {
         lastWidthRef.current = rawWidth;
       }
-      if (rawWidth <= 0 || rawHeight <= 0) {
-        setRect((prev) => (prev === null ? prev : null));
-        return;
-      }
 
       const clipHost = placeholderEl.closest?.("[data-t3-split-chat]")
         ?? null;
@@ -2858,9 +3015,18 @@ function WarmEmbedOverlayItem({
         ? clipHost.getBoundingClientRect()
         : null;
       const paneHeight = hRect && hRect.height > 0 ? hRect.height : lRect.height;
-      const maxOverlayHeight = paneHeight > 0
-        ? Math.max(MIN_WIDGET_HEIGHT, Math.floor(paneHeight * MAX_EXPANDED_PANE_HEIGHT_RATIO))
-        : 560;
+      const maxOverlayHeight = computeWarmOverlayMaxHeight({
+        paneHeight,
+        placeholderBottom: pRect.bottom,
+        hostTop: hRect?.top,
+      });
+      setMeasuredMaxHeight((prev) => (prev === maxOverlayHeight ? prev : maxOverlayHeight));
+
+      if (rawWidth <= 0 || rawHeight <= 0) {
+        setRect((prev) => (prev === null ? prev : null));
+        return;
+      }
+
       const isExpanded = Boolean(cachedState?.expanded);
       const requestedHeight = isExpanded && Number.isFinite(cachedState?.height) && cachedState.height > 0
         ? cachedState.height
@@ -3059,7 +3225,7 @@ function WarmEmbedOverlayItem({
       voiceDockStore,
       forceHidden,
       suspendContext,
-      maxHeight: rect?.maxOverlayHeight ?? null,
+      maxHeight: rect?.maxOverlayHeight ?? measuredMaxHeight ?? null,
       now,
       untaggedStateGraceMs,
     }, "frame"),
