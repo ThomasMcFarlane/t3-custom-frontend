@@ -1,4 +1,2 @@
--keepclassmembers class dev.dynacom.t3infinity.T3WebBridge {
-    @android.webkit.JavascriptInterface <methods>;
-}
+# Keep WebViewCompat / AndroidX WebKit boundary interfaces used by WebMessageListener.
 -keepattributes *Annotation*

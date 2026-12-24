@@ -49,8 +49,8 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Android unit tests and assemble debug APK
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+      - name: Run Android unit tests, debug APK, and unsigned release APK (R8 check)
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleRelease
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
@@ -106,10 +106,21 @@ jobs:
             -PT3INFINITY_VERSION_CODE="$T3INFINITY_VERSION_CODE"
 
       - name: Verify APK signature and compute SHA-256
+        env:
+          EXPECTED_CERT_SHA256: ${{ secrets.T3INFINITY_ANDROID_CERT_SHA256 }}
         run: |
           APK="app/build/outputs/apk/release/app-release.apk"
           APKSIGNER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
-          "$APKSIGNER" verify --print-certs "$APK"
+          CERT_OUT="$("$APKSIGNER" verify --print-certs "$APK")"
+          printf '%s\n' "$CERT_OUT"
+          if [ -n "$EXPECTED_CERT_SHA256" ]; then
+            ACTUAL_SHA256="$(printf '%s\n' "$CERT_OUT" | sed -n 's/.*certificate SHA-256 digest: \([0-9a-fA-F]*\).*/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]')"
+            NORM_EXPECTED="$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
+            if [ "$ACTUAL_SHA256" != "$NORM_EXPECTED" ]; then
+              echo "APK signing certificate SHA-256 mismatch: expected $NORM_EXPECTED, got $ACTUAL_SHA256" >&2
+              exit 1
+            fi
+          fi
           mkdir -p dist
           cp "$APK" dist/t3-infinity-release.apk
           (cd dist && sha256sum t3-infinity-release.apk > t3-infinity-release.apk.sha256)

@@ -1,6 +1,7 @@
 package dev.dynacom.t3infinity
 
 import java.net.URI
+import java.net.URLDecoder
 import java.security.MessageDigest
 
 enum class NotificationMode(val wireValue: String, val label: String) {
@@ -45,7 +46,6 @@ object NotificationRouting {
     const val CHANNEL_GROUP_THREADS = "t3_threads"
     const val CHANNEL_ALERTS = "t3_alerts"
     const val CHANNEL_ACTIVITY = "t3_activity"
-    const val CHANNEL_SYNC_SERVICE = "t3_sync_service"
 
     private val SAFE_ID_CHARS = Regex("[^a-zA-Z0-9._-]")
     private val LOCAL_HTTP_HOSTS = setOf("localhost", "127.0.0.1", "10.0.2.2")
@@ -121,6 +121,15 @@ object NotificationRouting {
         return "$scheme://$host$portPart$path"
     }
 
+    fun originRule(serverUrl: String?): String? {
+        val normalised = normaliseServerUrl(serverUrl) ?: return null
+        val uri = runCatching { URI(normalised) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val host = uri.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
+        val portPart = if (uri.port != -1) ":${uri.port}" else ""
+        return "$scheme://$host$portPart"
+    }
+
     fun isSameOrigin(candidateUrl: String?, serverUrl: String?): Boolean {
         val a = runCatching { URI(candidateUrl?.trim().orEmpty()) }.getOrNull() ?: return false
         val b = runCatching { URI(serverUrl?.trim().orEmpty()) }.getOrNull() ?: return false
@@ -137,10 +146,14 @@ object NotificationRouting {
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
         if (uri.scheme?.lowercase() != "t3infinity") return null
         if (uri.host?.lowercase() != "thread") return null
-        val segments = uri.path
+        val rawSegments = uri.rawPath
             ?.split('/')
             ?.filter { it.isNotBlank() }
             .orEmpty()
+        val segments = rawSegments.mapNotNull { seg ->
+            runCatching { URLDecoder.decode(seg, "UTF-8") }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
+        if (segments.size != rawSegments.size) return null
         return when (segments.size) {
             1 -> {
                 val threadId = segments[0]

@@ -49,16 +49,7 @@ class NotificationChannelManager(private val context: Context) {
             description = context.getString(R.string.channel_activity_desc)
         }
 
-        val sync = NotificationChannel(
-            NotificationRouting.CHANNEL_SYNC_SERVICE,
-            context.getString(R.string.channel_sync_name),
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = context.getString(R.string.channel_sync_desc)
-            setShowBadge(false)
-        }
-
-        manager.createNotificationChannels(listOf(alerts, activity, sync))
+        manager.createNotificationChannels(listOf(alerts, activity))
     }
 
     fun ensureGroupChannel(groupId: String, groupName: String): String {

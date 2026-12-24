@@ -3,109 +3,122 @@ package dev.dynacom.t3infinity
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
-import android.webkit.JavascriptInterface
 import org.json.JSONArray
 import org.json.JSONObject
+
+internal fun JSONObject.optNonBlankString(name: String): String? {
+    if (!has(name) || isNull(name)) return null
+    val raw = opt(name) as? String ?: return null
+    return raw.trim().ifEmpty { null }
+}
+
+internal data class ParsedNotifyPayload(
+    val threadKey: String,
+    val threadId: String,
+    val environmentId: String?,
+    val title: String,
+    val body: String,
+    val kind: NotificationKind,
+    val groupId: String?,
+    val groupName: String?,
+)
+
+internal fun parseNotifyPayload(obj: JSONObject): ParsedNotifyPayload? {
+    val threadId = obj.optNonBlankString("threadId") ?: return null
+    val environmentId = obj.optNonBlankString("environmentId")
+    val threadKey = obj.optNonBlankString("threadKey")
+        ?: if (environmentId != null) "$environmentId:$threadId" else threadId
+    if (threadKey.isEmpty()) return null
+    return ParsedNotifyPayload(
+        threadKey = threadKey,
+        threadId = threadId,
+        environmentId = environmentId,
+        title = obj.optNonBlankString("title").orEmpty(),
+        body = obj.optNonBlankString("body").orEmpty(),
+        kind = NotificationKind.fromWire(obj.optNonBlankString("kind")),
+        groupId = obj.optNonBlankString("groupId"),
+        groupName = obj.optNonBlankString("groupName"),
+    )
+}
 
 class T3WebBridge(
     private val context: Context,
     private val prefs: T3Preferences,
     private val channels: NotificationChannelManager,
-    private val getCurrentOriginUrl: () -> String?,
     private val onThemeColor: (hexColor: String, isDark: Boolean) -> Unit,
     private val onRequestNotificationPermission: () -> Unit,
+    private val onBridgeReady: () -> Unit,
 ) {
-    private fun isOriginTrusted(): Boolean =
-        NotificationRouting.isSameOrigin(getCurrentOriginUrl(), prefs.getServerUrl())
+    fun handleWebMessage(rawData: String?, sourceOrigin: String?, isMainFrame: Boolean): Boolean {
+        if (!isMainFrame) return false
+        if (!NotificationRouting.isSameOrigin(sourceOrigin, prefs.getServerUrl())) return false
+        if (rawData.isNullOrBlank()) return false
 
-    @JavascriptInterface
-    fun getPlatformInfo(): String {
-        val obj = JSONObject()
-            .put("platform", "android")
-            .put("packageName", BuildConfig.APPLICATION_ID)
-            .put("versionName", BuildConfig.VERSION_NAME)
-            .put("versionCode", BuildConfig.VERSION_CODE)
-            .put("backgroundSyncEnabled", prefs.isBackgroundSyncEnabled())
-            .put("trustedOrigin", isOriginTrusted())
-        return obj.toString()
-    }
-
-    @JavascriptInterface
-    fun setThemeColor(hexColor: String?, isDark: Boolean) {
-        if (!isOriginTrusted()) return
-        val cleaned = hexColor?.trim().orEmpty()
-        if (!HEX_COLOR.matches(cleaned)) return
-        onThemeColor(cleaned, isDark)
-    }
-
-    @JavascriptInterface
-    fun syncMetadata(payloadJson: String?) {
-        if (!isOriginTrusted() || payloadJson.isNullOrBlank()) return
-        runCatching {
-            val obj = JSONObject(payloadJson)
-            val groups = obj.optJSONArray("groups")
-            if (groups != null) {
-                val parsed = parseNamedScopes(groups)
-                if (parsed.isNotEmpty()) prefs.saveKnownGroups(parsed)
+        val obj = runCatching { JSONObject(rawData) }.getOrNull() ?: return false
+        return when (obj.optNonBlankString("type")) {
+            "bridge_ready" -> {
+                onBridgeReady()
+                true
             }
-            val threads = obj.optJSONArray("threads")
-            if (threads != null) {
-                val parsed = parseNamedScopes(threads)
-                if (parsed.isNotEmpty()) prefs.saveKnownThreads(parsed)
+            "set_theme_color" -> {
+                val hex = obj.optNonBlankString("hexColor") ?: return false
+                if (!HEX_COLOR.matches(hex)) return false
+                val isDark = obj.optBoolean("isDark", true)
+                onThemeColor(hex, isDark)
+                true
             }
+            "sync_metadata" -> {
+                val groups = obj.optJSONArray("groups")
+                if (groups != null) {
+                    val parsed = parseNamedScopes(groups)
+                    if (parsed.isNotEmpty()) prefs.saveKnownGroups(parsed)
+                }
+                val threads = obj.optJSONArray("threads")
+                if (threads != null) {
+                    val parsed = parseNamedScopes(threads)
+                    if (parsed.isNotEmpty()) prefs.saveKnownThreads(parsed)
+                }
+                true
+            }
+            "notify" -> {
+                val payload = parseNotifyPayload(obj) ?: return false
+                channels.postThreadNotification(
+                    prefs = prefs,
+                    threadKey = payload.threadKey,
+                    threadId = payload.threadId,
+                    environmentId = payload.environmentId,
+                    title = payload.title,
+                    body = payload.body,
+                    kind = payload.kind,
+                    groupId = payload.groupId,
+                    groupName = payload.groupName,
+                )
+            }
+            "clear_thread_notifications" -> {
+                val threadKey = obj.optNonBlankString("threadKey") ?: return false
+                channels.clearThreadNotification(threadKey)
+                true
+            }
+            "request_notification_permission" -> {
+                onRequestNotificationPermission()
+                true
+            }
+            "open_notification_settings" -> {
+                openNotificationSettings(
+                    scopeType = obj.optNonBlankString("scopeType"),
+                    scopeId = obj.optNonBlankString("scopeId"),
+                    scopeName = obj.optNonBlankString("scopeName"),
+                )
+                true
+            }
+            else -> false
         }
     }
 
-    @JavascriptInterface
-    fun notify(payloadJson: String?): Boolean {
-        if (!isOriginTrusted() || payloadJson.isNullOrBlank()) return false
-        return runCatching {
-            val obj = JSONObject(payloadJson)
-            val threadId = obj.optString("threadId").trim()
-            val environmentId = obj.optString("environmentId").trim().ifEmpty { null }
-            val threadKey = obj.optString("threadKey").trim().ifEmpty {
-                if (environmentId != null && threadId.isNotEmpty()) "$environmentId:$threadId" else threadId
-            }
-            if (threadKey.isEmpty() || threadId.isEmpty()) return false
-
-            val title = obj.optString("title").trim()
-            val body = obj.optString("body").trim()
-            val kind = NotificationKind.fromWire(obj.optString("kind"))
-            val groupId = obj.optString("groupId").trim().ifEmpty { null }
-            val groupName = obj.optString("groupName").trim().ifEmpty { null }
-
-            channels.postThreadNotification(
-                prefs = prefs,
-                threadKey = threadKey,
-                threadId = threadId,
-                environmentId = environmentId,
-                title = title,
-                body = body,
-                kind = kind,
-                groupId = groupId,
-                groupName = groupName,
-            )
-        }.getOrDefault(false)
-    }
-
-    @JavascriptInterface
-    fun clearThreadNotifications(threadKey: String?) {
-        if (!isOriginTrusted() || threadKey.isNullOrBlank()) return
-        channels.clearThreadNotification(threadKey.trim())
-    }
-
-    @JavascriptInterface
-    fun requestNotificationPermission() {
-        if (!isOriginTrusted()) return
-        onRequestNotificationPermission()
-    }
-
-    @JavascriptInterface
-    fun openNotificationSettings(scopeType: String?, scopeId: String?, scopeName: String?) {
-        if (!isOriginTrusted()) return
-        val type = scopeType?.trim()?.lowercase().orEmpty()
-        val id = scopeId?.trim().orEmpty()
-        val name = scopeName?.trim().orEmpty()
+    private fun openNotificationSettings(scopeType: String?, scopeId: String?, scopeName: String?) {
+        val type = scopeType?.lowercase().orEmpty()
+        val id = scopeId.orEmpty()
+        val name = scopeName.orEmpty()
 
         val intent = when {
             type == "group" && id.isNotEmpty() -> {
@@ -131,21 +144,12 @@ class T3WebBridge(
         context.startActivity(intent)
     }
 
-    @JavascriptInterface
-    fun setBackgroundSync(enabled: Boolean) {
-        if (!isOriginTrusted()) return
-        prefs.setBackgroundSyncEnabled(enabled)
-        T3SyncForegroundService.syncState(context, enabled)
-    }
-
     private fun parseNamedScopes(arr: JSONArray): List<NamedScope> = buildList {
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
-            val id = item.optString("id").trim()
-            val name = item.optString("name").trim()
-            if (id.isNotEmpty() && name.isNotEmpty()) {
-                add(NamedScope(id, name))
-            }
+            val id = item.optNonBlankString("id") ?: continue
+            val name = item.optNonBlankString("name") ?: continue
+            add(NamedScope(id, name))
         }
     }
 

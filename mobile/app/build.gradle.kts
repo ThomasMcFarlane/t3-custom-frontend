@@ -33,7 +33,16 @@ require(releaseSigningValues.all { it == null } || releaseSigningValues.all { it
 }
 val hasReleaseSigning = releaseSigningValues.all { it != null }
 
-val configuredVersionCode = releaseValue("T3INFINITY_VERSION_CODE")?.toIntOrNull() ?: 1
+val rawVersionCode = releaseValue("T3INFINITY_VERSION_CODE")
+val configuredVersionCode = if (rawVersionCode == null) {
+    1
+} else {
+    val parsed = rawVersionCode.toIntOrNull()
+    require(parsed != null && parsed > 0) {
+        "T3INFINITY_VERSION_CODE must be a positive integer, got: '$rawVersionCode'"
+    }
+    parsed
+}
 val configuredVersionName = releaseValue("T3INFINITY_VERSION_NAME") ?: "0.1.0"
 val defaultServerUrl = releaseValue("T3INFINITY_DEFAULT_SERVER_URL") ?: ""
 

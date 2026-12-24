@@ -4,18 +4,26 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -28,9 +36,14 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicReference
 
@@ -40,12 +53,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootContainer: FrameLayout
     private var webView: WebView? = null
     private var setupContainer: View? = null
+    private var errorContainer: View? = null
+    private var mountedServerUrl: String? = null
 
     private val currentOriginUrl = AtomicReference<String?>(null)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingAudioRequest: PermissionRequest? = null
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
     private var pendingDeepLink: DeepLinkTarget? = null
+    private var deepLinkAttempts = 0
     private var pageLoaded = false
+
+    private val deepLinkRetryRunnable = Runnable {
+        deliverPendingDeepLink()
+    }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -57,7 +78,15 @@ class MainActivity : AppCompatActivity() {
         val req = pendingAudioRequest
         pendingAudioRequest = null
         if (req != null) {
-            if (granted) req.grant(req.resources) else req.deny()
+            val trustedOrigin = NotificationRouting.isSameOrigin(
+                req.origin?.toString(),
+                prefs.getServerUrl(),
+            )
+            if (granted && trustedOrigin) {
+                req.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+            } else {
+                req.deny()
+            }
         }
     }
 
@@ -74,6 +103,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         prefs = T3Preferences(this)
         channels = NotificationChannelManager(this).also { it.ensureDefaultChannels() }
+        publishSettingsShortcut()
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         applySystemBarTheme("#000000", isDark = true)
@@ -109,11 +139,8 @@ class MainActivity : AppCompatActivity() {
             },
         )
 
-        if (prefs.isBackgroundSyncEnabled()) {
-            T3SyncForegroundService.syncState(this, true)
-        }
         maybeRequestNotificationPermission()
-        captureDeepLink(intent)
+        handleIncomingIntent(intent)
 
         val savedUrl = prefs.getServerUrl()
         if (savedUrl != null) {
@@ -126,51 +153,83 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        captureDeepLink(intent)
+        handleIncomingIntent(intent)
         deliverPendingDeepLink()
     }
 
     override fun onResume() {
         super.onResume()
         val configured = prefs.getServerUrl()
-        val loadedOrigin = currentOriginUrl.get()
-        if (configured != null && webView == null) {
+        if (configured != null && (webView == null || mountedServerUrl != configured)) {
             mountWebView(configured)
-        } else if (configured != null && loadedOrigin != null && !NotificationRouting.isSameOrigin(loadedOrigin, configured)) {
-            webView?.loadUrl(configured)
         }
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(deepLinkRetryRunnable)
         pendingAudioRequest?.deny()
         pendingAudioRequest = null
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null
-        webView?.destroy()
-        webView = null
+        teardownWebView()
         super.onDestroy()
+    }
+
+    private fun publishSettingsShortcut() {
+        runCatching {
+            val settingsIntent = Intent(this, MainActivity::class.java).apply {
+                action = ACTION_OPEN_SETTINGS
+            }
+            val shortcut = ShortcutInfoCompat.Builder(this, "t3_settings")
+                .setShortLabel(getString(R.string.shortcut_settings_short))
+                .setLongLabel(getString(R.string.shortcut_settings_long))
+                .setIcon(IconCompat.createWithResource(this, R.mipmap.ic_launcher))
+                .setIntent(settingsIntent)
+                .build()
+            ShortcutManagerCompat.pushDynamicShortcut(this, shortcut)
+        }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == ACTION_OPEN_SETTINGS) {
+            startActivity(Intent(this, NotificationSettingsActivity::class.java))
+            return
+        }
+        captureDeepLink(intent)
     }
 
     private fun captureDeepLink(intent: Intent?) {
         val data = intent?.dataString ?: return
         val target = NotificationRouting.parseDeepLink(data) ?: return
         pendingDeepLink = target
+        deepLinkAttempts = 0
         target.threadKey?.let { channels.clearThreadNotification(it) }
     }
 
     private fun deliverPendingDeepLink() {
+        mainHandler.removeCallbacks(deepLinkRetryRunnable)
         val target = pendingDeepLink ?: return
         val wv = webView ?: return
         if (!pageLoaded) return
-        pendingDeepLink = null
+        if (!NotificationRouting.isSameOrigin(currentOriginUrl.get(), prefs.getServerUrl())) return
 
-        val payload = JSONObject()
-            .put("threadId", target.threadId)
-            .put("environmentId", target.environmentId)
-            .put("threadKey", target.threadKey)
-            .toString()
-        val js = "window.__t3InfinityOpenThread && window.__t3InfinityOpenThread($payload);"
-        wv.evaluateJavascript(js, null)
+        val payload = JSONObject().apply {
+            put("threadId", target.threadId)
+            if (target.environmentId != null) put("environmentId", target.environmentId)
+            if (target.threadKey != null) put("threadKey", target.threadKey)
+        }.toString()
+        val js = "Boolean(window.__t3InfinityOpenThread && window.__t3InfinityOpenThread($payload));"
+        wv.evaluateJavascript(js) { result ->
+            if (result == "true") {
+                if (pendingDeepLink == target) {
+                    pendingDeepLink = null
+                    deepLinkAttempts = 0
+                }
+            } else if (pendingDeepLink == target && deepLinkAttempts < MAX_DEEP_LINK_ATTEMPTS) {
+                deepLinkAttempts += 1
+                mainHandler.postDelayed(deepLinkRetryRunnable, DEEP_LINK_RETRY_DELAY_MS)
+            }
+        }
     }
 
     private fun maybeRequestNotificationPermission() {
@@ -196,11 +255,91 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun teardownWebView() {
+        webView?.let { existing ->
+            (existing.parent as? ViewGroup)?.removeView(existing)
+            existing.stopLoading()
+            existing.destroy()
+        }
+        webView = null
+        mountedServerUrl = null
+        pageLoaded = false
+    }
+
+    private fun hideErrorOverlay() {
+        errorContainer?.let { rootContainer.removeView(it) }
+        errorContainer = null
+    }
+
+    private fun showLoadError(message: String) {
+        runOnUiThread {
+            hideErrorOverlay()
+            val density = resources.displayMetrics.density
+            val pad = (24 * density).toInt()
+            val gap = (12 * density).toInt()
+
+            val layout = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(pad, pad, pad, pad)
+                setBackgroundColor(Color.BLACK)
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                )
+            }
+
+            val title = TextView(this).apply {
+                text = getString(R.string.load_error_title)
+                setTextColor(Color.WHITE)
+                textSize = 20f
+            }
+            val detail = TextView(this).apply {
+                text = message
+                setTextColor(Color.parseColor("#A1A1AA"))
+                textSize = 14f
+            }
+            val retryBtn = Button(this).apply {
+                text = getString(R.string.load_error_retry)
+                setOnClickListener {
+                    hideErrorOverlay()
+                    val url = prefs.getServerUrl()
+                    if (url != null) {
+                        if (webView == null) {
+                            mountWebView(url)
+                        } else {
+                            webView?.reload()
+                        }
+                    } else {
+                        showServerSetup()
+                    }
+                }
+            }
+            val settingsBtn = Button(this).apply {
+                text = getString(R.string.load_error_settings)
+                setOnClickListener {
+                    startActivity(Intent(this@MainActivity, NotificationSettingsActivity::class.java))
+                }
+            }
+
+            layout.addView(title)
+            layout.addView(detail, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = gap / 2 })
+            layout.addView(retryBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = gap })
+            layout.addView(settingsBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = gap / 2 })
+
+            errorContainer = layout
+            rootContainer.addView(layout)
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun mountWebView(serverUrl: String) {
+        teardownWebView()
+        hideErrorOverlay()
         setupContainer?.let { rootContainer.removeView(it) }
         setupContainer = null
         pageLoaded = false
+        mountedServerUrl = serverUrl
 
         val wv = WebView(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -232,11 +371,21 @@ class MainActivity : AppCompatActivity() {
             context = this,
             prefs = prefs,
             channels = channels,
-            getCurrentOriginUrl = { currentOriginUrl.get() },
             onThemeColor = { hex, isDark -> applySystemBarTheme(hex, isDark) },
             onRequestNotificationPermission = { runOnUiThread { maybeRequestNotificationPermission() } },
+            onBridgeReady = { runOnUiThread { deliverPendingDeepLink() } },
         )
-        wv.addJavascriptInterface(bridge, "T3InfinityAndroid")
+
+        val originRule = NotificationRouting.originRule(serverUrl)
+        if (originRule != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(
+                wv,
+                "T3InfinityAndroid",
+                setOf(originRule),
+            ) { _, message, sourceOrigin, isMainFrame, _ ->
+                bridge.handleWebMessage(message.data, sourceOrigin.toString(), isMainFrame)
+            }
+        }
 
         wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -250,6 +399,7 @@ class MainActivity : AppCompatActivity() {
                 if (scheme == "t3infinity") {
                     NotificationRouting.parseDeepLink(targetUrl)?.let {
                         pendingDeepLink = it
+                        deepLinkAttempts = 0
                         deliverPendingDeepLink()
                     }
                     return true
@@ -263,18 +413,74 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
 
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                currentOriginUrl.set(url)
+                pageLoaded = false
+                hideErrorOverlay()
+            }
+
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
                 currentOriginUrl.set(url)
                 pageLoaded = true
                 deliverPendingDeepLink()
             }
+
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: WebResourceError,
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request.isForMainFrame) {
+                    pageLoaded = false
+                    showLoadError(error.description?.toString().orEmpty().ifBlank { serverUrl })
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: WebResourceRequest,
+                errorResponse: WebResourceResponse,
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (request.isForMainFrame && errorResponse.statusCode >= 500) {
+                    pageLoaded = false
+                    showLoadError("HTTP ${errorResponse.statusCode} from $serverUrl")
+                }
+            }
+
+            override fun onReceivedSslError(
+                view: WebView,
+                handler: SslErrorHandler,
+                error: SslError,
+            ) {
+                handler.cancel()
+                pageLoaded = false
+                showLoadError("TLS certificate error connecting to $serverUrl")
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView,
+                detail: RenderProcessGoneDetail,
+            ): Boolean {
+                if (view === webView) {
+                    teardownWebView()
+                    showLoadError(getString(R.string.load_error_renderer))
+                }
+                return true
+            }
         }
 
         wv.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
+                val trustedOrigin = NotificationRouting.isSameOrigin(
+                    request.origin?.toString(),
+                    prefs.getServerUrl(),
+                )
                 val wantsAudio = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
-                if (!wantsAudio) {
+                if (!trustedOrigin || !wantsAudio) {
                     request.deny()
                     return
                 }
@@ -315,6 +521,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showServerSetup() {
+        teardownWebView()
+        hideErrorOverlay()
         val density = resources.displayMetrics.density
         val pad = (24 * density).toInt()
         val gap = (12 * density).toInt()
@@ -367,5 +575,11 @@ class MainActivity : AppCompatActivity() {
 
         setupContainer = layout
         rootContainer.addView(layout)
+    }
+
+    companion object {
+        const val ACTION_OPEN_SETTINGS = "dev.dynacom.t3infinity.ACTION_OPEN_SETTINGS"
+        private const val MAX_DEEP_LINK_ATTEMPTS = 10
+        private const val DEEP_LINK_RETRY_DELAY_MS = 300L
     }
 }

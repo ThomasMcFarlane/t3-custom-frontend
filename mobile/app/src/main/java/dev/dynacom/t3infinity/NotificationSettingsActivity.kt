@@ -9,8 +9,8 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -63,17 +63,6 @@ class NotificationSettingsActivity : AppCompatActivity() {
         val gap = (12 * resources.displayMetrics.density).toInt()
 
         contentList.addView(sectionTitle("T3 Infinity Mobile"))
-
-        val syncSwitch = Switch(this).apply {
-            text = "Keep background sync connected"
-            setTextColor(Color.WHITE)
-            isChecked = prefs.isBackgroundSyncEnabled()
-            setOnCheckedChangeListener { _, checked ->
-                prefs.setBackgroundSyncEnabled(checked)
-                T3SyncForegroundService.syncState(this@NotificationSettingsActivity, checked)
-            }
-        }
-        contentList.addView(syncSwitch, rowParams(gap))
 
         val serverBtn = Button(this).apply {
             text = "Server URL: ${prefs.getServerUrl() ?: "Not set"}"
@@ -205,6 +194,8 @@ class NotificationSettingsActivity : AppCompatActivity() {
             .setPositiveButton("Save") { _, _ ->
                 if (prefs.setServerUrl(input.text.toString()) != null) {
                     renderSettings()
+                } else {
+                    Toast.makeText(this, R.string.server_setup_invalid, Toast.LENGTH_LONG).show()
                 }
             }
             .setNegativeButton("Cancel", null)

@@ -26,12 +26,6 @@ class T3Preferences(context: Context) {
         return normalised
     }
 
-    fun isBackgroundSyncEnabled(): Boolean = prefs.getBoolean(KEY_BG_SYNC, false)
-
-    fun setBackgroundSyncEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_BG_SYNC, enabled).apply()
-    }
-
     fun getGroupMode(groupId: String): NotificationMode =
         NotificationMode.fromWire(prefs.getString("$PREFIX_GROUP_MODE$groupId", null))
 
@@ -61,13 +55,13 @@ class T3Preferences(context: Context) {
     fun getKnownGroups(): List<NamedScope> = decodeScopes(prefs.getString(KEY_KNOWN_GROUPS, null))
 
     fun saveKnownGroups(groups: List<NamedScope>) {
-        prefs.edit().putString(KEY_KNOWN_GROUPS, encodeScopes(groups.take(MAX_SCOPES))).apply()
+        prefs.edit().putString(KEY_KNOWN_GROUPS, encodeScopes(groups)).apply()
     }
 
     fun getKnownThreads(): List<NamedScope> = decodeScopes(prefs.getString(KEY_KNOWN_THREADS, null))
 
     fun saveKnownThreads(threads: List<NamedScope>) {
-        prefs.edit().putString(KEY_KNOWN_THREADS, encodeScopes(threads.take(MAX_SCOPES))).apply()
+        prefs.edit().putString(KEY_KNOWN_THREADS, encodeScopes(threads)).apply()
     }
 
     fun upsertKnownGroup(id: String, name: String) {
@@ -101,11 +95,9 @@ class T3Preferences(context: Context) {
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val id = obj.optString("id").trim()
-                    val name = obj.optString("name").trim()
-                    if (id.isNotEmpty() && name.isNotEmpty()) {
-                        add(NamedScope(id, name))
-                    }
+                    val id = obj.optNonBlankString("id") ?: continue
+                    val name = obj.optNonBlankString("name") ?: continue
+                    add(NamedScope(id, name))
                 }
             }
         }.getOrDefault(emptyList())
@@ -114,11 +106,9 @@ class T3Preferences(context: Context) {
     companion object {
         private const val PREFS_NAME = "t3_infinity_prefs"
         private const val KEY_SERVER_URL = "server_url"
-        private const val KEY_BG_SYNC = "bg_sync_enabled"
         private const val KEY_KNOWN_GROUPS = "known_groups"
         private const val KEY_KNOWN_THREADS = "known_threads"
         private const val PREFIX_GROUP_MODE = "group_mode:"
         private const val PREFIX_THREAD_MODE = "thread_mode:"
-        private const val MAX_SCOPES = 150
     }
 }

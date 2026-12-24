@@ -1,8 +1,10 @@
 package dev.dynacom.t3infinity
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -75,6 +77,13 @@ class NotificationRoutingTest {
     }
 
     @Test
+    fun originRuleExtractsExactSchemeHostAndPort() {
+        assertEquals("https://code.dynacom.dev", NotificationRouting.originRule("https://code.dynacom.dev/some/path"))
+        assertEquals("http://10.0.2.2:3773", NotificationRouting.originRule("http://10.0.2.2:3773/app"))
+        assertNull(NotificationRouting.originRule("http://example.com"))
+    }
+
+    @Test
     fun originComparisonChecksSchemeHostAndEffectivePort() {
         assertTrue(NotificationRouting.isSameOrigin("https://code.dynacom.dev/foo", "https://code.dynacom.dev:443"))
         assertFalse(NotificationRouting.isSameOrigin("https://evil.example/foo", "https://code.dynacom.dev"))
@@ -82,14 +91,46 @@ class NotificationRoutingTest {
     }
 
     @Test
-    fun deepLinkRoundTripHandlesEnvironmentAndThreadId() {
+    fun deepLinkRoundTripHandlesEnvironmentThreadIdAndEncodedSlashes() {
         val uri = NotificationRouting.buildDeepLinkUri("hq0", "mcp:launch:abc123")
         val parsed = NotificationRouting.parseDeepLink(uri)
         assertEquals("hq0", parsed?.environmentId)
         assertEquals("mcp:launch:abc123", parsed?.threadId)
         assertEquals("hq0:mcp:launch:abc123", parsed?.threadKey)
 
+        val slashUri = NotificationRouting.buildDeepLinkUri("hq0", "thread/with/slashes")
+        val parsedSlash = NotificationRouting.parseDeepLink(slashUri)
+        assertEquals("hq0", parsedSlash?.environmentId)
+        assertEquals("thread/with/slashes", parsedSlash?.threadId)
+        assertEquals("hq0:thread/with/slashes", parsedSlash?.threadKey)
+
         assertNull(NotificationRouting.parseDeepLink("https://evil.example/thread/a/b"))
         assertNull(NotificationRouting.parseDeepLink("t3infinity://other/a/b"))
+    }
+
+    @Test
+    fun explicitJsonNullsDoNotBecomeLiteralNullStrings() {
+        val raw = JSONObject(
+            """
+            {
+              "type": "notify",
+              "threadId": "t-123",
+              "threadKey": "t-123",
+              "environmentId": null,
+              "groupId": null,
+              "groupName": null,
+              "title": "Build failed",
+              "body": "Needs review",
+              "kind": "approval"
+            }
+            """.trimIndent(),
+        )
+        val parsed = parseNotifyPayload(raw)
+        assertNotNull(parsed)
+        assertNull(parsed?.environmentId)
+        assertNull(parsed?.groupId)
+        assertNull(parsed?.groupName)
+        assertEquals("t-123", parsed?.threadKey)
+        assertEquals(NotificationKind.NEEDS_INPUT, parsed?.kind)
     }
 }
