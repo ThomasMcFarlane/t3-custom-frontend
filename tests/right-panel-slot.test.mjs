@@ -1088,6 +1088,209 @@ test("mo-57zakb + mo-qehps7 R1 fixes: dark-to-true-black theme switch posts upda
   }
 });
 
+test("mo-d4u97z: clicked Momento links open right surface panel with ?deep_link= cold and t3:widget_navigate warm", async () => {
+  const {
+    RightPanelSurfaceFrame,
+    buildWidgetNavigateMessage,
+    handleRightPanelDocumentClick,
+    matchRightPanelDeepLink,
+    openRightPanelDeepLink,
+    registerRightPanelOpener,
+    resetRightPanelDeepLinksForTests,
+  } = await import("../src/right-panel-slot.mjs");
+
+  const panels = [
+    { id: "momento", title: "Momento", url: "https://momento.dynacom.dev/embed/panel?project={project}" },
+  ];
+
+  // Matching + security checks.
+  const matched = matchRightPanelDeepLink("https://momento.dynacom.dev/p/Org%2FRepo/issues/mo-abc123?tab=1#top", panels);
+  assert.ok(matched);
+  assert.equal(matched.panel.id, "momento");
+  assert.equal(matched.path, "/p/Org%2FRepo/issues/mo-abc123?tab=1#top");
+  assert.equal(matched.origin, "https://momento.dynacom.dev");
+
+  assert.equal(matchRightPanelDeepLink("https://momento.dynacom.dev/api/issues", panels), null);
+  assert.equal(matchRightPanelDeepLink("https://momento.dynacom.dev/embed/panel", panels), null);
+  assert.equal(matchRightPanelDeepLink("https://momento.dynacom.dev/login", panels), null);
+  assert.equal(matchRightPanelDeepLink("https://momento.dynacom.dev.evil.test/p/Org/issues/mo-1", panels), null);
+  assert.equal(matchRightPanelDeepLink("javascript:alert(1)", panels), null);
+
+  resetRightPanelDeepLinksForTests();
+  try {
+    const opened = [];
+    const docListeners = new Set();
+    const fakeDoc = {
+      addEventListener(type, fn) { if (type === "click") docListeners.add(fn); },
+      removeEventListener(type, fn) { if (type === "click") docListeners.delete(fn); },
+    };
+    const disposeA = registerRightPanelOpener("hq0:t-1", (p) => opened.push({ pane: "A", id: p.id }), { documentImpl: fakeDoc });
+    const disposeB = registerRightPanelOpener("hq0:t-2", (p) => opened.push({ pane: "B", id: p.id }), { documentImpl: fakeDoc });
+    assert.equal(docListeners.size, 1);
+
+    // Modified click (Cmd/Ctrl+click) must NOT be intercepted.
+    let prevented = false;
+    const makeClickEvent = ({ href, chatKey = "hq0:t-1", ctrlKey = false, inRightPanel = false } = {}) => {
+      const anchor = {
+        href,
+        hasAttribute: () => false,
+        closest(sel) {
+          if (sel === "a[href]") return anchor;
+          if (sel === ".t3-right-panel-surface") return inRightPanel ? {} : null;
+          if (sel === "[data-t3-split-chat]") return chatKey ? { dataset: { t3SplitChat: chatKey } } : null;
+          return null;
+        },
+      };
+      return {
+        button: 0,
+        ctrlKey,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+        defaultPrevented: false,
+        target: anchor,
+        preventDefault() { prevented = true; this.defaultPrevented = true; },
+        stopPropagation() {},
+      };
+    };
+
+    assert.equal(
+      handleRightPanelDocumentClick(makeClickEvent({ href: "https://momento.dynacom.dev/questions/moq-1", ctrlKey: true }), { panels }),
+      false,
+    );
+    assert.equal(prevented, false);
+
+    // Click inside right panel itself must NOT be intercepted.
+    assert.equal(
+      handleRightPanelDocumentClick(makeClickEvent({ href: "https://momento.dynacom.dev/questions/moq-1", inRightPanel: true }), { panels }),
+      false,
+    );
+
+    // Cold click in pane A opens pane A's panel and appends ?deep_link= to initial iframe src.
+    assert.equal(
+      handleRightPanelDocumentClick(makeClickEvent({ href: "https://momento.dynacom.dev/p/Org%2FRepo/issues/mo-cold", chatKey: "hq0:t-1" }), { panels }),
+      true,
+    );
+    assert.equal(prevented, true);
+    assert.deepEqual(opened, [{ pane: "A", id: "momento" }]);
+
+    // Mount RightPanelSurfaceFrame for pane A and verify cold ?deep_link= src + warm t3:widget_navigate.
+    const posted = [];
+    const iframeWin = { closed: false, postMessage: (msg, origin) => posted.push({ msg, origin }) };
+    const refs = [];
+    const effects = [];
+    const fakeReact = {
+      useCallback: (fn) => fn,
+      useMemo: (fn) => fn(),
+      useRef(init) {
+        const ref = { current: init };
+        refs.push(ref);
+        return ref;
+      },
+      useEffect(fn) {
+        effects.push(fn);
+      },
+    };
+    const jsx = (type, props, key) => ({ type, props, key });
+    const tree = RightPanelSurfaceFrame({
+      React: fakeReact,
+      jsx,
+      surface: { id: "custom-panel:momento", kind: "custom-panel", panelId: "momento", title: "Momento" },
+      visible: true,
+      chatKey: "hq0:t-1",
+      threadId: "t-1",
+      environmentId: "hq0",
+      projectKey: "Org/Repo",
+      panels,
+      panelsLoaded: true,
+    });
+    const iframeEl = tree.props.children;
+    const srcUrl = new URL(iframeEl.props.src);
+    assert.equal(srcUrl.searchParams.get("deep_link"), "/p/Org%2FRepo/issues/mo-cold");
+
+    // Run effects to register warm frame, set ref, and trigger onLoad.
+    const cleanups = effects.map((fn) => fn()).filter((c) => typeof c === "function");
+    iframeEl.props.ref({ contentWindow: iframeWin });
+    iframeEl.props.onLoad();
+    // Cold load already encoded deep_link in src, so onLoad posts context only (no duplicate navigate).
+    assert.equal(posted.filter((p) => p.msg.type === "t3:widget_navigate").length, 0);
+
+    // Warm click in pane A posts t3:widget_navigate directly to the live iframe!
+    assert.equal(
+      openRightPanelDeepLink({
+        chatKey: "hq0:t-1",
+        href: "https://momento.dynacom.dev/questions/moq-warm",
+        panels,
+      }),
+      true,
+    );
+    const navMsg = posted.find((p) => p.msg.type === "t3:widget_navigate");
+    assert.ok(navMsg, "Expected warm t3:widget_navigate postMessage");
+    assert.equal(navMsg.origin, "https://momento.dynacom.dev");
+    assert.equal(navMsg.msg.protocol, "t3.widget.v1");
+    assert.equal(navMsg.msg.path, "/questions/moq-warm");
+    assert.equal(navMsg.msg.url, "https://momento.dynacom.dev/questions/moq-warm");
+
+    // Click in pane B opens pane B (not pane A).
+    assert.equal(
+      handleRightPanelDocumentClick(makeClickEvent({ href: "https://momento.dynacom.dev/p/Org%2FRepo", chatKey: "hq0:t-2" }), { panels }),
+      true,
+    );
+    assert.equal(opened.at(-1).pane, "B");
+
+    // F1/F3: Unsupported Momento routes (documents, memory files, activity items, settings, root, overview, api/auth/embed)
+    // must NOT be intercepted so they open normally in the browser.
+    for (const skippedHref of [
+      "https://momento.dynacom.dev/",
+      "https://momento.dynacom.dev/overview",
+      "https://momento.dynacom.dev/settings/profile",
+      "https://momento.dynacom.dev/p/Org%2FRepo/issues/mo-1/documents",
+      "https://momento.dynacom.dev/p/Org%2FRepo/issues/mo-1/documents/doc-123",
+      "https://momento.dynacom.dev/p/Org%2FRepo/memory/GLOBAL.md",
+      "https://momento.dynacom.dev/p/Org%2FRepo/activity/mo-1",
+      "https://momento.dynacom.dev/api",
+      "https://momento.dynacom.dev/auth",
+      "https://momento.dynacom.dev/embed",
+    ]) {
+      assert.equal(matchRightPanelDeepLink(skippedHref, panels), null, `Expected skip for ${skippedHref}`);
+    }
+    // Supported Momento routes (issues, questions, projects, known project views) match cleanly.
+    for (const okHref of [
+      "https://momento.dynacom.dev/issues/mo-1",
+      "https://momento.dynacom.dev/questions/moq-1",
+      "https://momento.dynacom.dev/p/Org%2FRepo",
+      "https://momento.dynacom.dev/p/Org%2FRepo/board?issue=mo-1",
+      "https://momento.dynacom.dev/p/Org%2FRepo/issues/mo-1?tab=docs#top",
+      "https://momento.dynacom.dev/p/Org/Repo/questions/moq-1",
+    ]) {
+      assert.ok(matchRightPanelDeepLink(okHref, panels), `Expected match for ${okHref}`);
+    }
+
+    // F2: Protocol-relative //host and backslash paths are rejected everywhere.
+    assert.equal(matchRightPanelDeepLink("https://momento.dynacom.dev//evil.com/issues/mo-1", panels), null);
+    assert.equal(matchRightPanelDeepLink("https://momento.dynacom.dev/\\evil.com/issues/mo-1", panels), null);
+    assert.equal(buildWidgetNavigateMessage({ path: "//evil.com/x" }), null);
+    assert.equal(buildWidgetNavigateMessage({ path: "/\\evil.com/x" }), null);
+    const unsafeDeepLinkUrl = resolveRightPanelUrl(panels[0], { deepLink: "//evil.com/x" });
+    assert.equal(new URL(unsafeDeepLinkUrl.url).searchParams.get("deep_link"), null);
+
+    // F4: If opener returns false (e.g. thread not ready), click is NOT cancelled and returns false.
+    const disposeFalse = registerRightPanelOpener("hq0:t-3", () => false, { documentImpl: fakeDoc });
+    const falseEv = makeClickEvent({ href: "https://momento.dynacom.dev/issues/mo-9", chatKey: "hq0:t-3" });
+    assert.equal(handleRightPanelDocumentClick(falseEv, { panels }), false);
+    assert.equal(falseEv.defaultPrevented, false);
+    disposeFalse();
+
+    for (const c of cleanups) c();
+    disposeA();
+    assert.equal(docListeners.size, 1);
+    disposeB();
+    assert.equal(docListeners.size, 0);
+  } finally {
+    resetRightPanelDeepLinksForTests();
+  }
+});
+
 test("mo-9lgv8c: isChunkLoadError and RightPanelErrorBoundary isolate lazy panel failures with accurate actions and surface close", async () => {
   const { isChunkLoadError, RightPanelErrorBoundary } = await import("../src/right-panel-slot.mjs");
 
