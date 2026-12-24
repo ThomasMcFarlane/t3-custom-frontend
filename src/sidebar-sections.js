@@ -3933,6 +3933,9 @@ export function partitionSidebarThreads({
       if (!directParent) continue;
       const rootOwner = rootOwnerByNodeKey.get(directParent.key) ?? directParent;
       if (keepPendingCustomRootByKey.has(rootOwner.key) && !canNestUnderOwner(entry, rootOwner)) continue;
+      const rootCid = parseCustomGroupId(normaliseSectionId(rootOwner.section));
+      const asg = assignments[entry.key];
+      if (rootCid && keepPendingGroupIds.has(rootCid) && asg && validGroupIds.has(asg) && asg !== rootCid) continue;
       addDirectChild(directParent.key, entry);
       progressed = true;
     }
@@ -4003,6 +4006,11 @@ export function partitionSidebarThreads({
   const orchestratorGroupsByKey = new Map();
   for (const entry of allOrchEntries) {
     orchestratorGroupsByKey.set(entry.key, buildOrchestratorGroup(entry));
+  }
+  for (const entry of placedPendingEntries) {
+    if (placedPendingKeys.has(entry.key) && (directChildrenByParentKey.get(entry.key)?.length ?? 0) > 0 && !orchestratorGroupsByKey.has(entry.key)) {
+      orchestratorGroupsByKey.set(entry.key, buildOrchestratorGroup(entry));
+    }
   }
   for (const entry of pendingTreeRootEntries) {
     if (!orchestratorGroupsByKey.has(entry.key)) {
@@ -5538,7 +5546,7 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
     if (!openMenu || typeof document === "undefined") return;
     const onPointerDown = (event) => {
       if (menuRef.current?.contains?.(event.target)) return;
-      if (event.target?.closest?.("[data-t3-section-menu], [data-t3-section-sort], [data-t3-section-visibility-btn], [data-t3-hidden-sections-control]")) return;
+      if (event.target?.closest?.("[data-t3-section-menu], [data-t3-section-sort], [data-t3-section-visibility-btn]")) return;
       closeSectionMenu();
     };
     const onKeyDown = (event) => {

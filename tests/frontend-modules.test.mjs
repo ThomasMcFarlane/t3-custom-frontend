@@ -6986,3 +6986,68 @@ test("mo-8w8tx4 R1: keepPendingInGroup respects other custom groups, excludes sc
     );
   });
 });
+
+test("mo-8w8tx4 R2: Pass 3 respects explicit custom-group assignment under keepPendingInGroup orchestrator and non-pending child of pending root never vanishes", () => {
+  withMemoryStorage(() => {
+    const games = createCustomGroup("Games", { icon: "gamepad", keepPendingInGroup: true });
+    const work = createCustomGroup("Work", { icon: "briefcase", keepPendingInGroup: false });
+
+    const gamesOrch = { environmentId: "hq0", id: "games-orch", title: "Aftermath Orchestrator", projectId: "proj-aftermath", updatedAt: 9000 };
+    const pendParent = { environmentId: "hq0", id: "par", title: "Aftermath Pending Task", projectId: "proj-aftermath", updatedAt: 8000 };
+    const workWorkingKid = {
+      environmentId: "hq0",
+      id: "kid",
+      title: "Work Assigned Working Child",
+      projectId: "proj-other-q",
+      lineage: { parentThreadId: "par", parentEnvironmentId: "hq0", relationshipToParent: "subagent" },
+      updatedAt: 7000,
+    };
+
+    // Case C: two pending roots, one with a non-pending non-fork child.
+    const pendRootA = { environmentId: "hq0", id: "pend-root-a", title: "Pending Root A", projectId: "proj-other", updatedAt: 6000 };
+    const pendRootB = { environmentId: "hq0", id: "pend-root-b", title: "Pending Root B", projectId: "proj-other", updatedAt: 5000 };
+    const normalChildOfA = {
+      environmentId: "hq0",
+      id: "child-of-a",
+      title: "Non-Pending Child of A",
+      projectId: "proj-other",
+      lineage: { parentThreadId: "pend-root-a", parentEnvironmentId: "hq0", relationshipToParent: "subagent" },
+      updatedAt: 4000,
+    };
+
+    assignThreadToCustomGroup("hq0:games-orch", games.id);
+    assignThreadToCustomGroup("hq0:kid", work.id);
+
+    const allThreads = [gamesOrch, pendParent, workWorkingKid, pendRootA, pendRootB, normalChildOfA];
+    const s = getSidebarState();
+    const part = partitionSidebarThreads({
+      active: [gamesOrch, pendParent, pendRootA, pendRootB, normalChildOfA],
+      working: [workWorkingKid],
+      allThreads,
+      projects: [],
+      pendingKeys: new Set(["hq0:par", "hq0:pend-root-a", "hq0:pend-root-b"]),
+      sectionOrder: ["pending", "working", customSectionId(games.id), customSectionId(work.id), "everything"],
+      customGroups: s.customGroups,
+      pinnedGroups: s.pinnedGroups,
+      pinnedThreads: s.pinnedThreads,
+      threadOrder: s.threadOrder,
+      sectionSortModes: s.sectionSortModes,
+    });
+
+    // Case B: kid (explicitly assigned to Work) must stay in Working, NOT be pulled into Games under games-orch -> par.
+    assert.equal(part.working.some((t) => t.id === "kid"), true, "Work-assigned working child must stay in Working");
+    const gamesOrchKids = part.orchestratorGroupsByKey.get("hq0:games-orch")?.children ?? [];
+    const parInGames = gamesOrchKids.find((c) => c.key === "hq0:par");
+    assert.ok(parInGames, "unassigned pending parent nests under games-orch");
+    assert.equal((parInGames.children ?? []).some((c) => c.key === "hq0:kid"), false, "kid must NOT nest under Games");
+
+    // Case C: normalChildOfA must appear as a child group under pend-root-a (never vanish from sidebar).
+    const pendRootAGroup = part.orchestratorGroupsByKey.get("hq0:pend-root-a");
+    assert.ok(pendRootAGroup, "placed pending root with non-pending child must have an orchestrator group");
+    assert.equal(
+      (pendRootAGroup.children ?? []).some((c) => c.key === "hq0:child-of-a"),
+      true,
+      "non-pending child of pending root must remain visible under its parent",
+    );
+  });
+});
