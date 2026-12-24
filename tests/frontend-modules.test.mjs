@@ -7113,5 +7113,39 @@ test("mo-8w8tx4 R2: Pass 3 respects explicit custom-group assignment under keepP
     const singleRootGroup = partF2.orchestratorGroupsByKey.get("hq0:single-pend-root");
     assert.ok(singleRootGroup, "single pending root with child must build an orchestrator group");
     assert.equal((singleRootGroup.children ?? []).some((c) => c.key === "hq0:single-pend-child"), true, "child of single pending root must remain visible");
+
+    // R4-F1: single pending root must NOT pull a listed working child out of Working into Pending.
+    const singleWorkingChild = {
+      environmentId: "hq0",
+      id: "single-working-child",
+      title: "Running Child of Single Pending Root",
+      projectId: "proj-single",
+      lineage: { parentThreadId: "single-pend-root", parentEnvironmentId: "hq0", relationshipToParent: "subagent" },
+      updatedAt: 2950,
+    };
+    const partR4F1 = partitionSidebarThreads({
+      active: [singleRoot],
+      working: [singleWorkingChild],
+      allThreads: [singleRoot, singleWorkingChild],
+      projects: [],
+      pendingKeys: new Set(["hq0:single-pend-root"]),
+      sectionOrder: ["pending", "working", "everything"],
+      customGroups: s2.customGroups,
+      pinnedGroups: s2.pinnedGroups,
+      pinnedThreads: s2.pinnedThreads,
+      threadOrder: s2.threadOrder,
+      sectionSortModes: s2.sectionSortModes,
+    });
+    assert.equal(
+      partR4F1.working.some((t) => `${t.environmentId}:${t.id}` === "hq0:single-working-child"),
+      true,
+      "listed working child of a single pending root must stay in Working",
+    );
+    const r4Group = partR4F1.orchestratorGroupsByKey.get("hq0:single-pend-root");
+    assert.equal(
+      (r4Group?.children ?? []).some((c) => c.key === "hq0:single-working-child"),
+      false,
+      "listed working child must not be nested under single pending root",
+    );
   });
 });

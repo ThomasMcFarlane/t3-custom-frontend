@@ -3807,6 +3807,7 @@ export function partitionSidebarThreads({
   // child remain in Pending BEFORE project-match fallback so a promoted non-orchestrator parent
   // always absorbs its direct pending child instead of being orphaned by another Pending orchestrator.
   const pendingTreeRootEntries = [];
+  let singlePendingRootKey = null;
   const remainingPendingEntries = placedPendingEntries.filter((entry) => !nestedChildKeys.has(entry.key));
   if (remainingPendingEntries.length === 1) {
     const single = remainingPendingEntries[0];
@@ -3840,6 +3841,7 @@ export function partitionSidebarThreads({
       cur = nextParent;
     }
     if (!inCycle) {
+      singlePendingRootKey = single.key;
       treeNodeByLookupKey.set(single.key, single);
       rootOwnerByNodeKey.set(single.key, single);
       if (single.thread?.environmentId && single.thread?.id) {
@@ -3970,6 +3972,7 @@ export function partitionSidebarThreads({
       }
       if (!directParent) continue;
       const rootOwner = rootOwnerByNodeKey.get(directParent.key) ?? directParent;
+      if (singlePendingRootKey && rootOwner.key === singlePendingRootKey && candidateByKey.has(entry.key)) continue;
       if (keepPendingCustomRootByKey.has(rootOwner.key) && !canNestUnderOwner(entry, rootOwner)) continue;
       const rootCid = parseCustomGroupId(normaliseSectionId(rootOwner.section));
       const asg = assignments[entry.key];
