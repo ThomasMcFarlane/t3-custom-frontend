@@ -823,3 +823,60 @@ test("mo-xaky5p R1: RightPanelSurfaceFrame captures iframeWindow before unmount 
 
   store.reset();
 });
+
+test("mo-xaky5p R2: thread switch during active recording unbinds bottom-pill session, emits idle signal, and returns transcript to original chat draft", () => {
+  const store = createVoiceDockStore({ documentImpl: null });
+  const warmWin = makeFakeWindow();
+  const origin = "https://momento.example.test";
+
+  store.setActiveVoiceTarget({
+    iframeWindow: warmWin,
+    origin,
+    targetId: "q-1",
+    chatKey: "env:A",
+    widgetId: "momento",
+    surface: "composer-embed",
+  });
+  assert.equal(store.beginVoiceSession("env:A"), true);
+  assert.equal(store.hasVoiceSessionTarget("env:A"), true);
+
+  // Even if activeTarget was already cleared before the switch, switching the
+  // warm iframe from env:A to env:B must unbind env:A's session and emit idle.
+  store.clearActiveVoiceTarget("blur");
+  assert.equal(store.getActiveVoiceTarget(), null);
+  assert.equal(store.clearBottomPillTargetForThreadSwitch("env:B", warmWin), true);
+
+  // Idle signal was sent to the iframe with exact origin.
+  assert.equal(warmWin.posted.length, 1);
+  assert.equal(warmWin.posted[0].origin, origin);
+  assert.deepEqual(warmWin.posted[0].payload, {
+    protocol: "t3.widget.v1",
+    type: "t3:voice_state",
+    targetId: "q-1",
+    phase: "idle",
+    reason: "thread-switch",
+  });
+
+  // Subsequent interim and final transcripts for env:A must NOT route to the iframe
+  // (returning false so T3 commits them to env:A's own draft).
+  assert.equal(store.hasVoiceSessionTarget("env:A"), false);
+  assert.equal(store.routeTranscript("interim for A", { chatKey: "env:A", final: false }), false);
+  assert.equal(store.routeTranscript("final for A", { chatKey: "env:A", final: true }), false);
+  assert.equal(warmWin.posted.length, 1);
+
+  // Right-panel targets are not affected by bottom-pill thread switch.
+  const panelWin = makeFakeWindow();
+  store.setActiveVoiceTarget({
+    iframeWindow: panelWin,
+    origin,
+    targetId: "rp-1",
+    chatKey: "env:B",
+    panelId: "momento",
+    surface: "right-panel",
+  });
+  assert.equal(store.beginVoiceSession("env:B"), true);
+  assert.equal(store.clearBottomPillTargetForThreadSwitch("env:C", warmWin), false);
+  assert.equal(store.hasVoiceSessionTarget("env:B"), true);
+
+  store.reset();
+});

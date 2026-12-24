@@ -96,7 +96,7 @@ export function buildVoiceTranscriptMessage({
     type: "t3:voice_transcript",
     targetId: cleanTargetId,
     text,
-    mode: mode === "insert" ? "insert" : "insert",
+    mode: "insert",
     final: Boolean(final),
   };
 }
@@ -342,10 +342,37 @@ export function createVoiceDockStore({
   }
 
   function clearBottomPillTargetForThreadSwitch(nextChatKey, iframeWindow = null) {
-    if (!activeTarget || activeTarget.surface !== "composer-embed") return false;
-    if (iframeWindow && activeTarget.iframeWindow !== iframeWindow) return false;
-    if (activeTarget.chatKey && nextChatKey && activeTarget.chatKey === nextChatKey) return false;
-    return clearActiveVoiceTarget("thread-switch");
+    let cleared = false;
+    for (const [sessionChatKey, bound] of sessionTargetByChat.entries()) {
+      if (!bound || bound.surface !== "composer-embed") continue;
+      if (iframeWindow && bound.iframeWindow !== iframeWindow) continue;
+      if (bound.chatKey && nextChatKey && bound.chatKey === nextChatKey) continue;
+      if (bound.iframeWindow && !bound.iframeWindow.closed) {
+        const payload = buildVoiceStateMessage({
+          targetId: bound.targetId,
+          phase: "idle",
+          reason: "thread-switch",
+        });
+        if (payload) {
+          try {
+            bound.iframeWindow.postMessage(payload, bound.origin);
+          } catch {
+            // Ignore postMessage errors during iframe teardown.
+          }
+        }
+      }
+      sessionTargetByChat.set(sessionChatKey, null);
+      cleared = true;
+    }
+    if (
+      activeTarget
+      && activeTarget.surface === "composer-embed"
+      && (!iframeWindow || activeTarget.iframeWindow === iframeWindow)
+      && !(activeTarget.chatKey && nextChatKey && activeTarget.chatKey === nextChatKey)
+    ) {
+      return clearActiveVoiceTarget("thread-switch") || cleared;
+    }
+    return cleared;
   }
 
   function getActiveVoiceTarget() {

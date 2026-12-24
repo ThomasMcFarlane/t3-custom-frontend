@@ -108,7 +108,7 @@ def patch_right_panel_store(code: str) -> str:
     code = replace_once(
         code,
         'if(this.transcriptionAbortController=r,this.recordingHandler=this.dependencies.getRecordingHandler?.()??null,',
-        'if(this.transcriptionAbortController=r,this.recordingHandler=beginActiveVoiceSession(e.ownerKey)?null:this.dependencies.getRecordingHandler?.()??null,',
+        'if(this.transcriptionAbortController=r,beginActiveVoiceSession(e.ownerKey)?(this.recordingHandler=null,this.retryRecording&&(this.retryRecording=null,this.deleteOwnedRecordings())):this.recordingHandler=this.dependencies.getRecordingHandler?.()??null,',
     )
     code = replace_once(
         code,

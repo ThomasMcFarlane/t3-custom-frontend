@@ -1047,7 +1047,10 @@ class PatcherTests(unittest.TestCase):
             'import {beginActiveVoiceSession,endActiveVoiceSession,hasActiveVoiceSessionTarget,routeActiveVoiceTranscript} from "./voice-dock.mjs";',
             patched_store,
         )
-        self.assertIn('beginActiveVoiceSession(e.ownerKey)?null:this.dependencies.getRecordingHandler?.()??null', patched_store)
+        self.assertIn(
+            'beginActiveVoiceSession(e.ownerKey)?(this.recordingHandler=null,this.retryRecording&&(this.retryRecording=null,this.deleteOwnedRecordings())):this.recordingHandler=this.dependencies.getRecordingHandler?.()??null',
+            patched_store,
+        )
         self.assertIn('!hasActiveVoiceSessionTarget(this.capturedDraft?.ownerKey)', patched_store)
         self.assertIn('hasActiveVoiceSessionTarget(e.ownerKey)?null:async(n,r)=>{', patched_store)
         self.assertIn(
