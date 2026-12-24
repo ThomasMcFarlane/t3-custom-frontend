@@ -837,3 +837,207 @@ test("mo-g3mzez: EmbedWidgetFrame inlineVoice capability handshake, t3:host_voic
     }
   }
 });
+
+test("mo-g3mzez R1 fixes: upstream shapes (retry, recordingStartedAt, updateVoiceActivity, download {downloaded,total}, errorAction=settings, tail truncation, inlineVoice action gate)", () => {
+  const prevWindow = globalThis.window;
+  const messageListeners = new Set();
+  globalThis.window = {
+    location: { origin: "https://t3.dynacom.dev" },
+    addEventListener(type, fn) {
+      if (type === "message") messageListeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === "message") messageListeners.delete(fn);
+    },
+  };
+  const dispatchMessage = (event) => {
+    for (const fn of [...messageListeners]) fn(event);
+  };
+
+  try {
+    let fakeNow = 10_000;
+    const voiceDockStore = createVoiceDockStore({ now: () => fakeNow });
+    const hostApprovalsStore = createHostApprovalsStore();
+    const embedStateCache = createEmbedWidgetStateCache();
+    const { React, resetRender, cleanup } = makeFakeReact();
+    const chatKey = "hq0:mcp:launch:r1-upstream";
+    const ownerKey = "owner-r1";
+    const calls = [];
+    voiceDockStore.registerVoiceController(chatKey, {
+      ownerKey,
+      getPhase: () => "recording",
+      start: () => calls.push("start"),
+      stop: () => calls.push("stop"),
+      cancel: () => calls.push("cancel"),
+    });
+    voiceDockStore.setVoiceDockActive(chatKey, true);
+
+    const posted = [];
+    const fakeIframeWindow = {
+      closed: false,
+      postMessage(msg, targetOrigin) {
+        posted.push({ msg, targetOrigin });
+      },
+    };
+    const defaultWidget = {
+      widgetId: "momento-feed",
+      kind: "url",
+      url: "https://momento.dynacom.dev/embed/pinned-feed",
+      origin: "https://momento.dynacom.dev",
+      title: "Momento",
+      isDefault: true,
+    };
+    const context = {
+      chatKey,
+      threadId: "mcp:launch:r1-upstream",
+      environmentId: "hq0",
+      theme: "dark",
+      voiceDockActive: true,
+      voiceJoinMode: "inline",
+      voiceJoined: true,
+    };
+    const findIframe = (node) => {
+      if (!node || typeof node !== "object") return null;
+      if (node.type === "iframe") return node;
+      const ch = node.props?.children;
+      if (Array.isArray(ch)) {
+        for (const c of ch) {
+          const found = findIframe(c);
+          if (found) return found;
+        }
+      } else if (ch && typeof ch === "object") {
+        return findIframe(ch);
+      }
+      return null;
+    };
+    const renderFrame = () => {
+      resetRender();
+      return EmbedWidgetFrame({
+        React,
+        jsx,
+        widget: defaultWidget,
+        context,
+        embedStateCache,
+        voiceDockStore,
+        hostApprovalsStore,
+      });
+    };
+
+    const tree = renderFrame();
+    const iframeNode = findIframe(tree);
+    iframeNode.props.ref({ contentWindow: fakeIframeWindow });
+    iframeNode.props.onLoad();
+
+    // Minor: t3:voice_action must be rejected before inlineVoice capability is advertised.
+    dispatchMessage({
+      source: fakeIframeWindow,
+      origin: "https://momento.dynacom.dev",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:voice_action", chatKey, action: "stop" },
+    });
+    assert.deepEqual(calls, []);
+
+    // Advertise visible + inlineVoice capability.
+    dispatchMessage({
+      source: fakeIframeWindow,
+      origin: "https://momento.dynacom.dev",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", chatKey, visible: true, expanded: true, height: 320 },
+    });
+    dispatchMessage({
+      source: fakeIframeWindow,
+      origin: "https://momento.dynacom.dev",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:widget_ready", capabilities: { inlineVoice: true } },
+    });
+    renderFrame();
+    assert.equal(voiceDockStore.isInlineVoiceActive(chatKey), true);
+
+    // F1: Retryable upstream error preserves actions.retry === true and errorCode on the posted message.
+    posted.length = 0;
+    voiceDockStore.setVoiceStatus(chatKey, {
+      active: true,
+      state: { phase: "error", error: "Network failed", errorCode: "transcription-failed", errorAction: null },
+      download: null,
+      available: true,
+    });
+    const errMsg = posted.find((p) => p.msg?.type === "t3:host_voice_status")?.msg;
+    assert.ok(errMsg);
+    assert.equal(errMsg.phase, "error");
+    assert.equal(errMsg.errorCode, "transcription-failed");
+    assert.equal(errMsg.actions.retry, true);
+
+    // F5: errorAction === "settings" disables inline mode and notifies slot listeners so native Settings button shows.
+    let slotNotified = 0;
+    const unsubSlot = voiceDockStore.subscribe(() => {
+      slotNotified += 1;
+    });
+    voiceDockStore.setVoiceStatus(chatKey, {
+      active: true,
+      state: { phase: "error", error: "Mic denied", errorCode: "permission-denied", errorAction: "settings" },
+      download: null,
+      available: false,
+    });
+    assert.equal(voiceDockStore.isInlineVoiceActive(chatKey), false);
+    assert.equal(slotNotified, 1);
+
+    // Recovering from settings error to recording re-enables inline mode.
+    posted.length = 0;
+    fakeNow = 12_500;
+    voiceDockStore.setVoiceStatus(chatKey, {
+      active: true,
+      state: { phase: "recording" },
+      download: null,
+      available: true,
+      recordingStartedAt: 10_000,
+    });
+    unsubSlot();
+    assert.equal(voiceDockStore.isInlineVoiceActive(chatKey), true);
+    assert.equal(slotNotified, 2);
+
+    // F2: Upstream recordingStartedAt + live updateVoiceActivity (level & preview transcript) push live updates.
+    const recMsg = posted.find((p) => p.msg?.type === "t3:host_voice_status")?.msg;
+    assert.equal(recMsg.recordingStartedAt, 10_000);
+    assert.equal(recMsg.elapsedMs, 2_500);
+
+    posted.length = 0;
+    fakeNow = 13_100;
+    const longPrefix = "a".repeat(2050);
+    voiceDockStore.updateVoiceActivity(ownerKey, { level: 0.72, transcript: `${longPrefix}newest words` });
+    const actMsg = posted.find((p) => p.msg?.type === "t3:host_voice_status")?.msg;
+    assert.ok(actMsg);
+    assert.equal(actMsg.level, 0.72);
+    assert.equal(actMsg.elapsedMs, 3_100);
+    assert.ok(actMsg.transcript.startsWith("…"), "long transcript should keep the newest tail");
+    assert.ok(actMsg.transcript.endsWith("newest words"));
+    assert.equal(actMsg.transcript.length, 2000);
+
+    // F4: Upstream download shape { downloaded, total } computes progress and handles total=0 safely.
+    posted.length = 0;
+    voiceDockStore.setVoiceStatus(chatKey, {
+      active: true,
+      state: { phase: "idle" },
+      download: { downloaded: 250, total: 1000 },
+      available: false,
+    });
+    const dlMsg = posted.find((p) => p.msg?.type === "t3:host_voice_status")?.msg;
+    assert.equal(dlMsg.active, true);
+    assert.equal(dlMsg.download.progress, 0.25);
+    assert.equal(dlMsg.actions.cancelDownload, true);
+
+    posted.length = 0;
+    voiceDockStore.setVoiceStatus(chatKey, {
+      active: true,
+      state: { phase: "idle" },
+      download: { downloaded: 0, total: 0 },
+      available: false,
+    });
+    const zeroDlMsg = posted.find((p) => p.msg?.type === "t3:host_voice_status")?.msg;
+    assert.equal(zeroDlMsg.download.progress, null);
+
+    cleanup();
+  } finally {
+    if (prevWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = prevWindow;
+    }
+  }
+});

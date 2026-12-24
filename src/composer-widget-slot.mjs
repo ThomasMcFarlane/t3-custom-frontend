@@ -1839,6 +1839,7 @@ export function handleEmbedWidgetMessage(event, {
   openThread = undefined,
   allowSilentCrossThread = false,
   allowVoice = false,
+  allowVoiceAction = undefined,
   allowHostApprovals = false,
 } = {}) {
   if (!iframeWindow || event?.source !== iframeWindow) return false;
@@ -1986,7 +1987,8 @@ export function handleEmbedWidgetMessage(event, {
   }
 
   if (data.type === "t3:voice_action") {
-    if (!allowVoice) return false;
+    const canAct = allowVoiceAction === undefined ? allowVoice : Boolean(allowVoiceAction);
+    if (!canAct) return false;
     const store = voiceDockStore ?? getVoiceDockStore();
     const res = store?.handleVoiceActionMessage?.(data, {
       chatKey,
@@ -2383,11 +2385,10 @@ export function EmbedWidgetFrame({
     if (suspendContextRef.current || !targetChatKey) return;
     const target = iframeRef.current?.contentWindow;
     if (target) iframeWindowRef.current = target;
-    safePostToEmbed(
-      target,
-      widget.origin,
-      buildHostVoiceStatusMessage({ ...(statusSnapshot && typeof statusSnapshot === "object" ? statusSnapshot : {}), chatKey: targetChatKey }),
-    );
+    const payload = statusSnapshot && typeof statusSnapshot === "object"
+      ? buildHostVoiceStatusMessage({ ...statusSnapshot, chatKey: targetChatKey })
+      : buildHostVoiceStatusMessage({ chatKey: targetChatKey });
+    safePostToEmbed(target, widget.origin, payload);
   }, [widget.origin]);
 
   const postContext = useCallback(() => {
@@ -2488,6 +2489,7 @@ export function EmbedWidgetFrame({
     widget,
     embedStateCache,
     untaggedStateGraceMs,
+    inlineVoiceSupported,
   });
   activeContextRef.current = {
     chatKey: context.chatKey,
@@ -2495,6 +2497,7 @@ export function EmbedWidgetFrame({
     widget,
     embedStateCache,
     untaggedStateGraceMs,
+    inlineVoiceSupported,
   };
 
   useEffect(() => {
@@ -2622,6 +2625,7 @@ export function EmbedWidgetFrame({
         openThread: openThreadRef.current,
         allowSilentCrossThread: Boolean(activeWidget.isDefault),
         allowVoice: Boolean(activeWidget.isDefault),
+        allowVoiceAction: Boolean(activeWidget.isDefault && activeContextRef.current.inlineVoiceSupported),
         allowHostApprovals: Boolean(activeWidget.isDefault),
         voiceDockStore,
         hostApprovalsStore,

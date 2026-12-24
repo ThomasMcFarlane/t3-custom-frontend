@@ -144,12 +144,15 @@ the chevron) in both collapsed and expanded states on desktop and mobile:
   host hides its external `.t3-composer-voice-dock` (`data-voice-join-mode="inline"`),
   sets `voiceJoinMode: "inline"` in `t3:widget_context`, and pushes live
   `t3:host_voice_status` snapshots (`active`, `phase`, `transcript`, `level`,
-  `elapsedMs`, `error`, `errorAction`, `download`, `actions`).
+  `elapsedMs`, `recordingStartedAt`, `error`, `errorCode`, `errorAction`,
+  `download`, `actions`).
 - The embed sends `t3:voice_action` (`action: "stop" | "cancel" | "start" | "retry" | "skip_post_processing" | "cancel_download"`,
-  with optional `chatKey`) back to the host. Non-default widgets, unverified
-  origins, and mismatched `chatKey` values are rejected.
+  with optional `chatKey`) back to the host. Non-default widgets, embeds that
+  have not advertised `inlineVoice`, unverified origins, and mismatched
+  `chatKey` values are rejected.
 - If the embed hides (`visible: false`), reloads without advertising
-  `inlineVoice`, or unmounts, the host falls back to the external voice dock
+  `inlineVoice`, unmounts, or the voice error requires opening voice settings
+  (`errorAction: "settings"`), the host falls back to the external voice dock
   automatically.
 
 ### Reporting Visibility & Height

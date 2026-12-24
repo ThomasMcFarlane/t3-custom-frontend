@@ -1049,6 +1049,7 @@ class PatcherTests(unittest.TestCase):
             'let u=s.trim()?this.dependencies.waitForDraft?.(a):void 0;if(u&&(await u,!this.isCurrent(n)))return;this.setState(vI)}'
             'make(){return{'
             'getRecordingHandler:()=>{let e=this.target,t=e?.attachRecording;return!e||!t?null:async(n,r)=>{await t(n,r)}},'
+            'onLevel:e=>{this.levelHistory.copyWithin(0,1),this.levelHistory[511]=e;for(let e of this.levelListeners)e();this.publishActivity({...this.activity,level:e,levels:this.activity.levels+1})},'
             'onText:e=>{this.disposed||this.publishActivity({...this.activity,preview:e})},'
             'onStateChange:e=>{if(e.phase!==`recording`&&e.phase!==`transcribing`&&this.publishActivity(TR),e.phase===`error`)this.pendingSubmission=null;else if(e.phase===`idle`&&this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}}'
             '}}}'
@@ -1059,7 +1060,7 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('if(e.kind===`custom-panel`){', patched_store)
         self.assertIn('iconUrl', patched_store)
         self.assertIn(
-            'import {beginActiveVoiceSession,endActiveVoiceSession,hasActiveVoiceSessionTarget,notifyActiveVoiceSessionState,routeActiveVoiceTranscript} from "./voice-dock.mjs";',
+            'import {beginActiveVoiceSession,endActiveVoiceSession,hasActiveVoiceSessionTarget,notifyActiveVoiceSessionState,routeActiveVoiceTranscript,updateActiveVoiceActivity} from "./voice-dock.mjs";',
             patched_store,
         )
         self.assertIn(
@@ -1465,6 +1466,7 @@ assert.equal(toggles, 2);
             + 'let u=s.trim()?this.dependencies.waitForDraft?.(a):void 0;if(u&&(await u,!this.isCurrent(n)))return;this.setState(vI)}'
             + 'make(){return{'
             + 'getRecordingHandler:()=>{let e=this.target,t=e?.attachRecording;return!e||!t?null:async(n,r)=>{await t(n,r)}},'
+            + 'onLevel:e=>{this.levelHistory.copyWithin(0,1),this.levelHistory[511]=e;for(let e of this.levelListeners)e();this.publishActivity({...this.activity,level:e,levels:this.activity.levels+1})},'
             + 'onText:e=>{this.disposed||this.publishActivity({...this.activity,preview:e})},'
             + 'onStateChange:e=>{if(e.phase!==`recording`&&e.phase!==`transcribing`&&this.publishActivity(TR),e.phase===`error`)this.pendingSubmission=null;else if(e.phase===`idle`&&this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}}'
             + '}}}'
