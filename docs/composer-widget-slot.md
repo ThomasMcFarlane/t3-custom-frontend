@@ -129,9 +129,28 @@ whenever chat metadata, theme, or `expanded` state changes, the host sends:
   expanded,       // boolean
   voiceDockActive,// boolean
   voiceJoined,    // boolean (true when voiceJoinMode !== "none")
-  voiceJoinMode,  // "none" | "side" (collapsed desktop) | "bottom" (expanded pill footer)
+  voiceJoinMode,  // "none" | "side" (collapsed desktop fallback) | "inline" (rendered inside pill header)
 }
 ```
+
+### Inline Voice Status & Controls (`t3:host_voice_status` / `t3:voice_action`)
+
+Default bottom-pill embeds can advertise `capabilities: { inlineVoice: true }`
+(or `supportsInlineVoice: true`) in `t3:widget_ready` to render active voice
+transcription and controls inline on the pill header row (between counters and
+the chevron) in both collapsed and expanded states on desktop and mobile:
+
+- While an active, visible default embed advertises `inlineVoice: true`, the
+  host hides its external `.t3-composer-voice-dock` (`data-voice-join-mode="inline"`),
+  sets `voiceJoinMode: "inline"` in `t3:widget_context`, and pushes live
+  `t3:host_voice_status` snapshots (`active`, `phase`, `transcript`, `level`,
+  `elapsedMs`, `error`, `errorAction`, `download`, `actions`).
+- The embed sends `t3:voice_action` (`action: "stop" | "cancel" | "start" | "retry" | "skip_post_processing" | "cancel_download"`,
+  with optional `chatKey`) back to the host. Non-default widgets, unverified
+  origins, and mismatched `chatKey` values are rejected.
+- If the embed hides (`visible: false`), reloads without advertising
+  `inlineVoice`, or unmounts, the host falls back to the external voice dock
+  automatically.
 
 ### Reporting Visibility & Height
 
