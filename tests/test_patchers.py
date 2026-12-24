@@ -218,7 +218,7 @@ class PatcherTests(unittest.TestCase):
         self.assertNotIn("orchestrator-shelf-header", build_assets)
         self.assertNotIn("trialExpanded", build_assets)
         self.assertIn(
-            "trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,trialRouteKey)||Boolean(trialOrchestratorGroupsByKey.get(key)?.hasActiveDescendant))).flatMap(({thread})=>trialExpandOrch(thread));})",
+            "trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return getVisibleCustomGroupEntries(entries,g,{routeKey:trialRouteKey,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,pendingKeys:trialPendingThreadKeys(trialPendingRequests)}).flatMap(({thread})=>trialExpandOrch(thread));})",
             build_assets,
         )
         self.assertIn("routeRowThreadKey:nn,trialRouteThreadKey:Vt,", build_assets)
@@ -1279,6 +1279,26 @@ assert.equal(toggles, 2);
         self.assertIn('RpcClientError', patched)
         self.assertIn('EnvironmentRpcUnavailableError', patched)
         self.assertIn('ambiguous:!0', patched)
+
+    def test_mo_hvsm24_and_mo_9w06bw_sidebar_options_patchers_and_css(self):
+        patch_pending = (SRC / "patch-pending.py").read_text()
+        self.assertIn("getVisibleCustomGroupEntries", patch_pending)
+
+        build_assets = (SRC / "build-assets.py").read_text()
+        self.assertIn("getVisibleCustomGroupEntries(entries,customGroup,{", build_assets)
+        self.assertIn("JSON.stringify(trialSections.hideWhenEmpty)", build_assets)
+        self.assertIn("trialSections.pinnedThreads,trialSections.hideWhenEmpty", build_assets)
+        self.assertIn('"data-t3-section-count":count', build_assets)
+        self.assertIn("customGroup.keepPendingInGroup", build_assets)
+        self.assertIn("isPending:rowIsPending", build_assets)
+
+        css = (SRC / "chat-splits.css").read_text()
+        self.assertIn(".t3-thread-pending-in-group", css)
+        self.assertIn(".t3-pending-in-group-badge", css)
+        self.assertIn(".t3-footer-visibility-item", css)
+        self.assertIn(".t3-section-visibility-popover", css)
+        self.assertIn(".t3-hidden-sections-row", css)
+        self.assertIn(".t3-hidden-sections-btn", css)
 
 
 if __name__ == "__main__":
