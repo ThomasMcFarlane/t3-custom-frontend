@@ -1046,6 +1046,9 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('registerHostDraftChatKey(O)', patched)
         self.assertIn('fallbackToDom:!0', patched)
         self.assertIn('dispatchMode:`queue`', patched)
+        self.assertIn('RpcClientError', patched)
+        self.assertIn('EnvironmentRpcUnavailableError', patched)
+        self.assertIn('ambiguous:!0', patched)
 
 
 if __name__ == "__main__":

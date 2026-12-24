@@ -562,19 +562,35 @@ function makeDirectSendId(prefix) {
   return `${prefix}_${Date.now().toString(36)}_${generatedIdCounter.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-const AMBIGUOUS_DELIVERY_ERROR_PATTERN = /\b(timeout|timed?\s*out|network|disconnect|disconnected|socket|closed|abort|aborted|unavailable|offline|econn|econnaborted|econnreset|etimedout|fetch failed|transport|reconnect)\b/i;
+const AMBIGUOUS_DELIVERY_ERROR_TAGS = new Set([
+  "RpcClientError",
+  "EnvironmentRpcUnavailableError",
+]);
 
 function isAmbiguousDeliveryError(value) {
-  if (!value) return false;
-  if (typeof value === "object" && value.ambiguous === true) return true;
-  const text = typeof value === "string"
-    ? value
-    : value instanceof Error
-      ? value.message
-      : typeof value.error === "string"
-        ? value.error
-        : "";
-  return AMBIGUOUS_DELIVERY_ERROR_PATTERN.test(text);
+  if (!value || typeof value !== "object") return false;
+  if (value.ambiguous === true) return true;
+  return typeof value._tag === "string" && AMBIGUOUS_DELIVERY_ERROR_TAGS.has(value._tag);
+}
+
+const directSendSenderIds = new WeakMap();
+let nextDirectSendSenderId = 1;
+
+function getDirectSendSenderKey(source) {
+  if (!source || (typeof source !== "object" && typeof source !== "function")) {
+    return "anon";
+  }
+  let id = directSendSenderIds.get(source);
+  if (!id) {
+    id = `s${nextDirectSendSenderId++}`;
+    directSendSenderIds.set(source, id);
+  }
+  return id;
+}
+
+function buildDirectSendKey(source, targetChatKey, requestId) {
+  if (!requestId) return null;
+  return `${getDirectSendSenderKey(source)}|${targetChatKey ?? ""}|${requestId}`;
 }
 
 export function buildOpenThreadResultMessage({ requestId = null, ok, error = null } = {}) {
@@ -1459,22 +1475,25 @@ export function deliverComposerMessage({
     return { ok: false, error: valid.error };
   }
 
-  if (isSend && valid.value.requestId) {
-    const existingDirect = bridge.getDirectSendEntry?.(valid.value.requestId);
-    if (existingDirect?.status === "pending" && existingDirect.promise) {
-      return existingDirect.promise;
-    }
-    if (existingDirect?.status === "ok" && existingDirect.result) {
-      return Promise.resolve(existingDirect.result);
-    }
-    if (!existingDirect && bridge.hasSeenSendId?.(valid.value.requestId)) {
-      return { ok: false, error: "duplicate_request" };
-    }
-  }
-
   const runDirectSend = (envId, tid, fallbackToDomFn) => {
     const reqId = valid.value.requestId;
-    const prevEntry = reqId ? bridge.getDirectSendEntry?.(reqId) : null;
+    const directTargetKey = `${envId}:${tid}`;
+    const entryKey = buildDirectSendKey(source, directTargetKey, reqId);
+    const prevEntry = entryKey ? bridge.getDirectSendEntry?.(entryKey) : null;
+    if (prevEntry) {
+      if (prevEntry.text !== valid.value.text) {
+        return { ok: false, error: "duplicate_request" };
+      }
+      if (prevEntry.status === "pending" && prevEntry.promise) {
+        return prevEntry.promise;
+      }
+      if (prevEntry.status === "ok" && prevEntry.result) {
+        return Promise.resolve(prevEntry.result);
+      }
+    } else if (reqId && bridge.hasSeenSendId?.(reqId)) {
+      return { ok: false, error: "duplicate_request" };
+    }
+
     const commandId = prevEntry?.status === "ambiguous_error" && prevEntry.commandId
       ? prevEntry.commandId
       : makeDirectSendId("cmd");
@@ -1494,42 +1513,64 @@ export function deliverComposerMessage({
       }))
       .then((res) => {
         if (res && typeof res === "object" && res.fallbackToDom === true && typeof fallbackToDomFn === "function") {
-          bridge.deleteDirectSendEntry?.(reqId);
+          bridge.deleteDirectSendEntry?.(entryKey);
           return fallbackToDomFn();
         }
         if (res && typeof res === "object" && res.ok === true) {
           const okResult = { ok: true, action: "send" };
-          if (reqId) {
-            bridge.setDirectSendEntry?.(reqId, { status: "ok", result: okResult, commandId, messageId });
+          if (entryKey) {
+            bridge.setDirectSendEntry?.(entryKey, {
+              status: "ok",
+              result: okResult,
+              text: valid.value.text,
+              commandId,
+              messageId,
+            });
           }
           return okResult;
         }
         const error = res && typeof res === "object" && typeof res.error === "string" && res.error.trim()
           ? res.error.trim()
           : "Delivery failed";
-        if (reqId) {
-          if (isAmbiguousDeliveryError(res) || isAmbiguousDeliveryError(error)) {
-            bridge.setDirectSendEntry?.(reqId, { status: "ambiguous_error", commandId, messageId });
+        if (entryKey) {
+          if (isAmbiguousDeliveryError(res)) {
+            bridge.setDirectSendEntry?.(entryKey, {
+              status: "ambiguous_error",
+              text: valid.value.text,
+              commandId,
+              messageId,
+            });
           } else {
-            bridge.deleteDirectSendEntry?.(reqId);
+            bridge.deleteDirectSendEntry?.(entryKey);
           }
         }
         return { ok: false, error };
       })
       .catch((err) => {
         const error = err instanceof Error && err.message ? err.message : String(err ?? "Delivery failed");
-        if (reqId) {
-          if (isAmbiguousDeliveryError(err) || isAmbiguousDeliveryError(error)) {
-            bridge.setDirectSendEntry?.(reqId, { status: "ambiguous_error", commandId, messageId });
+        if (entryKey) {
+          if (isAmbiguousDeliveryError(err)) {
+            bridge.setDirectSendEntry?.(entryKey, {
+              status: "ambiguous_error",
+              text: valid.value.text,
+              commandId,
+              messageId,
+            });
           } else {
-            bridge.deleteDirectSendEntry?.(reqId);
+            bridge.deleteDirectSendEntry?.(entryKey);
           }
         }
         return { ok: false, error };
       });
 
-    if (reqId) {
-      bridge.setDirectSendEntry?.(reqId, { status: "pending", promise, commandId, messageId });
+    if (entryKey) {
+      bridge.setDirectSendEntry?.(entryKey, {
+        status: "pending",
+        promise,
+        text: valid.value.text,
+        commandId,
+        messageId,
+      });
     }
     return promise;
   };

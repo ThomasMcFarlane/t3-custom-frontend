@@ -301,7 +301,7 @@ def patch_chat(code: str) -> str:
         'const disposeSend=setHostDirectSendHandler(async({environmentId:envId,threadId:tid,text,commandId:cid,messageId:mid})=>{'
         'if(s===`draft`&&envId===a&&tid===o)return{ok:!1,fallbackToDom:!0};'
         'const res=await H({environmentId:envId,input:{threadId:tid,...(cid?{commandId:cid}:{}),message:{messageId:mid||ce(),role:`user`,text,attachments:[]},dispatchMode:`queue`}});'
-        'if(res&&res._tag===`Failure`){const err=ho(res);return{ok:!1,error:err instanceof Error?err.message:`Could not send message.`}}'
+        'if(res&&res._tag===`Failure`){const err=ho(res);const tag=err&&typeof err===`object`?err._tag:null;return{ok:!1,error:err instanceof Error?err.message:`Could not send message.`,...(tag===`RpcClientError`||tag===`EnvironmentRpcUnavailableError`?{ambiguous:!0}:{})}}'
         'return{ok:!0,action:`send`}});'
         'return()=>{disposeDraft?.();disposeSend()}},[H,O,a,o,s]);if(!qr){',
     )

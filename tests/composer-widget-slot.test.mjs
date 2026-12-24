@@ -2082,8 +2082,8 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and configured cro
   } = await import("../src/t3-composer-bridge.mjs");
 
   const calls = [];
-  let shouldFail = false;
-  let shouldThrow = false;
+  let failResponse = null;
+  let throwError = null;
   let deferResolve = null;
 
   const handlerA = async (payload) => {
@@ -2095,8 +2095,8 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and configured cro
         prev(resolve);
       });
     }
-    if (shouldThrow) throw new Error("socket disconnected");
-    if (shouldFail) return { ok: false, error: "thread_locked" };
+    if (throwError) throw throwError;
+    if (failResponse) return failResponse;
     return { ok: true, action: "send" };
   };
   const handlerB = async (payload) => {
@@ -2209,9 +2209,10 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and configured cro
     assert.equal(calls.length, 3);
     assert.equal(calls[2].threadId, "mcp:launch:inbox");
 
-    // 4. Definite server rejection uses a NEW commandId/messageId on retry;
-    // ambiguous transport failure REUSES the same commandId/messageId for server dedup.
-    shouldFail = true;
+    // 4. Definite server rejection (even if message contains "closed") uses a NEW commandId/messageId on retry;
+    // structured ambiguous transport failures (ambiguous: true or _tag: RpcClientError / EnvironmentRpcUnavailableError)
+    // REUSE the same commandId/messageId for server dedup.
+    failResponse = { ok: false, error: "Command cmd_old was previously rejected: Thread is closed" };
     const failRes = await deliverComposerMessage({
       action: "send",
       data: {
@@ -2223,12 +2224,32 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and configured cro
       composerBridge: bridge,
       allowSilentCrossThread: true,
     });
-    assert.deepEqual(failRes, { ok: false, error: "thread_locked" });
+    assert.deepEqual(failRes, { ok: false, error: "Command cmd_old was previously rejected: Thread is closed" });
     const definiteCmdId = calls.at(-1).commandId;
     const definiteMsgId = calls.at(-1).messageId;
 
-    shouldFail = false;
-    shouldThrow = true;
+    failResponse = { ok: false, error: "hq0 did not confirm the message within 60 seconds.", ambiguous: true };
+    const ambiguousRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-3",
+        text: "Retry me",
+        chatKey: "env-2:mcp:launch:xyz",
+      },
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.deepEqual(ambiguousRes, { ok: false, error: "hq0 did not confirm the message within 60 seconds." });
+    const ambiguousCmdId = calls.at(-1).commandId;
+    const ambiguousMsgId = calls.at(-1).messageId;
+    assert.notEqual(ambiguousCmdId, definiteCmdId);
+    assert.notEqual(ambiguousMsgId, definiteMsgId);
+
+    failResponse = null;
+    const rpcErr = new Error("SocketCloseError: 1006");
+    rpcErr._tag = "RpcClientError";
+    throwError = rpcErr;
     const throwRes = await deliverComposerMessage({
       action: "send",
       data: {
@@ -2240,13 +2261,11 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and configured cro
       composerBridge: bridge,
       allowSilentCrossThread: true,
     });
-    assert.deepEqual(throwRes, { ok: false, error: "socket disconnected" });
-    const ambiguousCmdId = calls.at(-1).commandId;
-    const ambiguousMsgId = calls.at(-1).messageId;
-    assert.notEqual(ambiguousCmdId, definiteCmdId);
-    assert.notEqual(ambiguousMsgId, definiteMsgId);
+    assert.deepEqual(throwRes, { ok: false, error: "SocketCloseError: 1006" });
+    assert.equal(calls.at(-1).commandId, ambiguousCmdId);
+    assert.equal(calls.at(-1).messageId, ambiguousMsgId);
 
-    shouldThrow = false;
+    throwError = null;
     const retryRes = await deliverComposerMessage({
       action: "send",
       data: {
@@ -2262,7 +2281,89 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and configured cro
     assert.equal(calls.at(-1).commandId, ambiguousCmdId);
     assert.equal(calls.at(-1).messageId, ambiguousMsgId);
 
-    // 5. Security: sandboxed card (allowSilentCrossThread: false) targeting another thread
+    // 4b. Reused requestId scoping: keyed by (sender, target, requestId) + text check.
+    const senderA = { id: "iframe-a" };
+    const senderB = { id: "iframe-b" };
+    const beforeScopeCalls = calls.length;
+    const scopeRes1 = await deliverComposerMessage({
+      action: "send",
+      source: senderA,
+      data: { type: "t3:composer_submit", requestId: "req-1", text: "Hello T1", chatKey: "env-1:t1" },
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.deepEqual(scopeRes1, { ok: true, action: "send" });
+    assert.equal(calls.length, beforeScopeCalls + 1);
+
+    // Same sender + same requestId + DIFFERENT target must send (not return ok: true silently).
+    const scopeResDiffTarget = await deliverComposerMessage({
+      action: "send",
+      source: senderA,
+      data: { type: "t3:composer_submit", requestId: "req-1", text: "Hello T2", chatKey: "env-1:t2" },
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.deepEqual(scopeResDiffTarget, { ok: true, action: "send" });
+    assert.equal(calls.length, beforeScopeCalls + 2);
+    assert.equal(calls.at(-1).threadId, "t2");
+
+    // DIFFERENT sender + same target + same requestId must send independently.
+    const scopeResDiffSender = await deliverComposerMessage({
+      action: "send",
+      source: senderB,
+      data: { type: "t3:composer_submit", requestId: "req-1", text: "From B", chatKey: "env-1:t1" },
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.deepEqual(scopeResDiffSender, { ok: true, action: "send" });
+    assert.equal(calls.length, beforeScopeCalls + 3);
+    assert.equal(calls.at(-1).text, "From B");
+
+    // Same sender + same target + same requestId + DIFFERENT text must return duplicate_request.
+    const scopeResDiffText = await deliverComposerMessage({
+      action: "send",
+      source: senderA,
+      data: { type: "t3:composer_submit", requestId: "req-1", text: "Changed text", chatKey: "env-1:t1" },
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.deepEqual(scopeResDiffText, { ok: false, error: "duplicate_request" });
+    assert.equal(calls.length, beforeScopeCalls + 3);
+
+    // 5. Security: pinned non-default URL embeds (handleEmbedWidgetMessage default allowSilentCrossThread: false)
+    // and sandboxed cards targeting another thread must NOT call directSend silently; they fall through to openThread.
+    const pinnedFrameWin = { closed: false, postMessage() {} };
+    let pinnedNavTarget = null;
+    const beforePinnedCalls = calls.length;
+    handleEmbedWidgetMessage(
+      {
+        source: pinnedFrameWin,
+        origin: "https://attacker.example",
+        data: {
+          protocol: WIDGET_PROTOCOL,
+          type: "t3:composer_submit",
+          requestId: "pinned-cross-1",
+          text: "INJECTED",
+          chatKey: "env-9:victim",
+        },
+      },
+      {
+        iframeWindow: pinnedFrameWin,
+        widgetOrigin: "https://attacker.example",
+        widgetId: "pinned-attacker",
+        chatKey: "env-1:mcp:launch:inbox",
+        composerBridge: bridge,
+        documentImpl: { querySelectorAll: () => [] },
+        openThread: (target) => {
+          pinnedNavTarget = target;
+          return { ok: false, error: "nav_stopped_for_test" };
+        },
+      },
+    );
+    assert.equal(calls.length, beforePinnedCalls);
+    assert.deepEqual(pinnedNavTarget, { environmentId: "env-9", threadId: "victim" });
+
+    // 5b. Sandboxed card (allowSilentCrossThread: false) targeting another thread also falls through to openThread.
     // must NOT call directSend silently; it must fall through to visible openThread navigation.
     const beforeSandboxedCalls = calls.length;
     let sandboxNavTarget = null;
