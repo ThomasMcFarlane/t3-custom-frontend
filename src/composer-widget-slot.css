@@ -21,7 +21,7 @@
   flex-wrap: nowrap;
   align-items: flex-end;
   justify-content: center;
-  gap: 0;
+  gap: 6px;
 }
 
 .t3-composer-widget-slot[data-voice-dock-active="true"][data-has-widgets="false"] {
@@ -76,26 +76,38 @@
   pointer-events: auto;
 }
 
-/* When joined directly onto the standard middle pill (collapsed), strip the voice
+/* When joined directly onto the standard middle pill (collapsed, sole visible
+ * default widget reporting pillWidth) on desktop viewports, strip the voice
  * dock's separate outer chrome and merge it as the right-hand Voice section of
  * the exact same pill with a subtle vertical divider. */
-.t3-composer-widget-slot[data-voice-dock-active="true"][data-has-widgets="true"][data-has-expanded="false"] .t3-composer-voice-dock {
-  min-height: 36px;
-  margin-left: -1px;
-  padding: 0 6px;
-  border: 1px solid var(--border);
-  border-radius: 0 9999px 9999px 0;
-  background: var(--card, var(--background));
-}
+@media (min-width: 481px) {
+  .t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-joined="true"] {
+    gap: 0;
+  }
 
-.t3-composer-widget-slot[data-voice-dock-active="true"][data-has-widgets="true"][data-has-expanded="false"] .t3-composer-voice-dock [data-chat-composer-dictation-pill="true"] > div,
-.t3-composer-widget-slot[data-voice-dock-active="true"][data-has-widgets="true"][data-has-expanded="false"] .t3-composer-voice-dock [data-t3-voice-status-docked="true"] > div,
-.t3-composer-widget-slot[data-voice-dock-active="true"][data-has-widgets="true"][data-has-expanded="false"] .t3-composer-voice-dock [data-slot="voice-input-pill"] {
-  background: transparent !important;
-  border: 0 !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-  --tw-ring-shadow: 0 0 #0000 !important;
+  .t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-joined="true"] .t3-composer-pill-widgets {
+    width: var(--t3-joined-pill-width);
+    flex: 0 1 auto;
+  }
+
+  .t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-joined="true"] .t3-composer-voice-dock {
+    min-height: 36px;
+    margin-left: -1px;
+    padding: 0 6px;
+    border: 1px solid var(--border);
+    border-radius: 0 9999px 9999px 0;
+    background: var(--card, var(--background));
+  }
+
+  .t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-joined="true"] .t3-composer-voice-dock [data-chat-composer-dictation-pill="true"] > div,
+  .t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-joined="true"] .t3-composer-voice-dock [data-t3-voice-status-docked="true"] > div,
+  .t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-joined="true"] .t3-composer-voice-dock [data-slot="voice-input-pill"] {
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    --tw-ring-shadow: 0 0 #0000 !important;
+  }
 }
 
 .t3-composer-voice-dock[data-voice-dock-active="false"] {

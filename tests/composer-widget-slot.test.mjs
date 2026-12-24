@@ -1505,6 +1505,7 @@ test("mo-pbelg5: createEmbedWidgetStateCache enforces bounded LRU eviction and p
     visible: true,
     height: MIN_WIDGET_HEIGHT,
     collapsedHeight: DEFAULT_EMBED_HEIGHT,
+    pillWidth: null,
     expanded: true,
     title: "Momento",
     badge: "3",

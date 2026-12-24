@@ -209,6 +209,7 @@ export function createVoiceDockStore({
     if (!entry) return null;
     if (!entry.target || entry.target.iframeWindow?.closed || now() - entry.requestedAt > Math.max(effectiveBlurGraceMs, 1500)) {
       pendingRequestTargetByChat.delete(resolvedChatKey);
+      syncFocusGuard();
       return null;
     }
     return entry.target;
@@ -220,10 +221,14 @@ export function createVoiceDockStore({
   }
 
   function onDocumentFocusIn(event) {
-    if (!activeTarget && !recentlyBlurredTarget) return;
+    if (!activeTarget && !recentlyBlurredTarget && pendingRequestTargetByChat.size === 0) return;
     if (isMainComposerEditableElement(event?.target)) {
       clearRecentlyBlurred();
+      if (pendingRequestTargetByChat.size > 0) {
+        pendingRequestTargetByChat.clear();
+      }
       clearActiveVoiceTarget("composer-focus");
+      syncFocusGuard();
     }
   }
 
@@ -232,7 +237,7 @@ export function createVoiceDockStore({
     if (!doc || typeof doc.addEventListener !== "function" || typeof doc.removeEventListener !== "function") {
       return;
     }
-    const shouldAttach = Boolean(activeTarget || recentlyBlurredTarget);
+    const shouldAttach = Boolean(activeTarget || recentlyBlurredTarget || pendingRequestTargetByChat.size > 0);
     if (shouldAttach && !focusGuardAttached) {
       doc.addEventListener("focusin", onDocumentFocusIn, true);
       focusGuardAttached = true;
@@ -517,7 +522,9 @@ export function createVoiceDockStore({
         target = getPendingRequestTarget(resolvedChatKey);
       }
     }
-    pendingRequestTargetByChat.delete(resolvedChatKey);
+    if (pendingRequestTargetByChat.delete(resolvedChatKey)) {
+      syncFocusGuard();
+    }
     if (target && target.chatKey && target.chatKey === resolvedChatKey) {
       const prev = sessionTargetByChat.get(resolvedChatKey);
       const sameBound = prev
@@ -643,6 +650,7 @@ export function createVoiceDockStore({
           beginVoiceSession(resolvedChatKey);
           if (requestedTarget) {
             pendingRequestTargetByChat.set(resolvedChatKey, { target: requestedTarget, requestedAt: now() });
+            syncFocusGuard();
           }
           void controller.start?.();
         }
@@ -662,6 +670,7 @@ export function createVoiceDockStore({
           beginVoiceSession(resolvedChatKey);
           if (requestedTarget) {
             pendingRequestTargetByChat.set(resolvedChatKey, { target: requestedTarget, requestedAt: now() });
+            syncFocusGuard();
           }
           void controller.start?.();
         }

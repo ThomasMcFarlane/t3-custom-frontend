@@ -353,11 +353,8 @@ export function parseWidgetStateMessage(data, prev = null) {
   let pillWidth = Number.isFinite(base.pillWidth) && base.pillWidth > 0 ? base.pillWidth : null;
   if (data.pillWidth === null || data.pillWidth === 0) {
     pillWidth = null;
-  } else if (data.pillWidth !== undefined) {
-    const numericWidth = Number(data.pillWidth);
-    if (Number.isFinite(numericWidth) && numericWidth > 0) {
-      pillWidth = Math.min(960, Math.max(80, Math.round(numericWidth)));
-    }
+  } else if (typeof data.pillWidth === "number" && Number.isFinite(data.pillWidth) && data.pillWidth > 0) {
+    pillWidth = Math.min(960, Math.max(80, Math.round(data.pillWidth)));
   }
 
   const title = typeof data.title === "string"
@@ -1046,10 +1043,16 @@ export function createEmbedWidgetStateCache({ maxEntries = MAX_EMBED_STATE_CACHE
     const collapsedHeight = Number.isFinite(numericCollapsed) && numericCollapsed > 0
       ? Math.max(MIN_WIDGET_HEIGHT, Math.round(numericCollapsed))
       : (!expanded ? height : (prev?.collapsedHeight ?? DEFAULT_EMBED_HEIGHT));
+    const pillWidth = typeof state.pillWidth === "number"
+      && Number.isFinite(state.pillWidth)
+      && state.pillWidth > 0
+      ? Math.min(960, Math.max(80, Math.round(state.pillWidth)))
+      : null;
     const snapshot = Object.freeze({
       visible: Boolean(state.visible),
       height,
       collapsedHeight,
+      pillWidth,
       expanded,
       title: typeof state.title === "string" && state.title.trim() ? state.title.trim() : null,
       badge: typeof state.badge === "string" && state.badge.trim() ? state.badge.trim() : null,
@@ -1059,6 +1062,7 @@ export function createEmbedWidgetStateCache({ maxEntries = MAX_EMBED_STATE_CACHE
       || prev.visible !== snapshot.visible
       || prev.height !== snapshot.height
       || prev.collapsedHeight !== snapshot.collapsedHeight
+      || prev.pillWidth !== snapshot.pillWidth
       || prev.expanded !== snapshot.expanded
       || prev.title !== snapshot.title
       || prev.badge !== snapshot.badge
@@ -2558,7 +2562,7 @@ export function ComposerWidgetSlot({
     return null;
   }
 
-  const hasVisibleWidgets = slotWidgets.some((widget) => {
+  const visibleWidgets = slotWidgets.filter((widget) => {
     if (widget.kind === "html") return true;
     const visKey = `${chatKey ?? ""}\0${widget.widgetId}`;
     if (widget.isDefault) {
@@ -2568,26 +2572,37 @@ export function ComposerWidgetSlot({
     }
     return embedVisibility[visKey] !== false;
   });
+  const hasVisibleWidgets = visibleWidgets.length > 0;
   const hasVisible = hasVisibleWidgets || voiceDockActive;
   let hasExpandedWidget = false;
-  let joinedPillWidth = null;
-  for (const widget of slotWidgets) {
+  for (const widget of visibleWidgets) {
     if (widget.kind === "url" && widget.isDefault) {
       const cached = embedStateCache?.get?.(chatKey, widget.widgetId) ?? null;
       if (cached?.visible && cached?.expanded) {
         hasExpandedWidget = true;
       }
-      if (
-        joinedPillWidth === null
-        && cached?.visible
-        && !cached?.expanded
-        && Number.isFinite(cached?.pillWidth)
-        && cached.pillWidth > 0
-      ) {
-        joinedPillWidth = cached.pillWidth;
-      }
     }
   }
+  let joinedPillWidth = null;
+  if (
+    voiceDockActive
+    && !hasExpandedWidget
+    && visibleWidgets.length === 1
+    && visibleWidgets[0].kind === "url"
+    && visibleWidgets[0].isDefault
+  ) {
+    const cached = embedStateCache?.get?.(chatKey, visibleWidgets[0].widgetId) ?? null;
+    if (
+      cached?.visible
+      && !cached?.expanded
+      && typeof cached?.pillWidth === "number"
+      && Number.isFinite(cached.pillWidth)
+      && cached.pillWidth > 0
+    ) {
+      joinedPillWidth = cached.pillWidth;
+    }
+  }
+  const voiceJoined = Boolean(joinedPillWidth);
 
   const widgetChildren = slotWidgets.map((widget) => {
     if (widget.kind === "url" && widget.isDefault && hostedPaneId) {
@@ -2647,12 +2662,13 @@ export function ComposerWidgetSlot({
     "data-has-widgets": hasVisibleWidgets ? "true" : "false",
     "data-has-expanded": hasExpandedWidget ? "true" : "false",
     "data-voice-dock-active": voiceDockActive ? "true" : "false",
+    "data-voice-joined": voiceJoined ? "true" : "false",
     children: [
       jsx("div", {
         className: "t3-composer-pill-widgets",
         "data-has-widgets": hasVisibleWidgets ? "true" : "false",
-        style: voiceDockActive && hasVisibleWidgets && !hasExpandedWidget && joinedPillWidth
-          ? { width: `${joinedPillWidth}px`, flex: "0 1 auto" }
+        style: voiceJoined
+          ? { "--t3-joined-pill-width": `${joinedPillWidth}px` }
           : undefined,
         children: widgetChildren,
       }, "pill-widgets"),

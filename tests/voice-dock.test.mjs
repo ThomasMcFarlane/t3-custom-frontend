@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import {
   buildVoiceStateMessage,
@@ -11,7 +13,10 @@ import {
 } from "../src/voice-dock.mjs";
 import {
   ComposerWidgetSlot,
+  createEmbedWidgetStateCache,
   handleEmbedWidgetMessage,
+  normalisePinnedWidget,
+  parseWidgetStateMessage,
 } from "../src/composer-widget-slot.mjs";
 import { RightPanelSurfaceFrame, handleRightPanelMessage } from "../src/right-panel-slot.mjs";
 
@@ -1099,5 +1104,154 @@ test("mo-hp8quu: iframe-blur never drops an active recording session and bridges
   clock = 6500;
   assert.equal(store.beginVoiceSession("owner:A"), false);
 
+  // 6. R1 Finding 1: t3:voice_request -> main composer focus -> async beginVoiceSession within 1500ms
+  // MUST NOT route to the iframe (both without and with an intervening iframe blur).
+  clock = 7000;
+  store.handleVoiceRequestMessage(
+    { protocol: "t3.widget.v1", type: "t3:voice_request", action: "start", targetId: "q-pending-focus" },
+    { iframeWindow: iframeWin, origin, chatKey: "env:A", widgetId: "momento", surface: "composer-embed" },
+  );
+  assert.equal(focusListeners.size, 1, "focusin listener stays attached while a voice request is pending");
+  for (const fn of focusListeners) fn({ target: composerTextarea });
+  clock = 7200;
+  assert.equal(store.beginVoiceSession("owner:A"), false);
+  assert.equal(store.routeTranscript("goes to composer", { chatKey: "owner:A", final: true }), false);
+
+  // Same sequence with an intervening iframe blur before composer focus.
+  clock = 8000;
+  store.handleVoiceRequestMessage(
+    { protocol: "t3.widget.v1", type: "t3:voice_request", action: "toggle", targetId: "q-pending-blur-focus" },
+    { iframeWindow: iframeWin, origin, chatKey: "env:A", widgetId: "momento", surface: "composer-embed" },
+  );
+  store.handleVoiceTargetMessage(
+    { protocol: "t3.widget.v1", type: "t3:voice_target", active: false, targetId: "q-pending-blur-focus" },
+    { iframeWindow: iframeWin, origin, chatKey: "env:A", widgetId: "momento", surface: "composer-embed" },
+  );
+  clock = 8600; // Past blurGraceMs; only pendingRequestTargetByChat remains, listener must still be attached.
+  assert.equal(focusListeners.size, 1, "focusin listener remains attached for pendingRequestTargetByChat");
+  for (const fn of focusListeners) fn({ target: composerTextarea });
+  clock = 8700;
+  assert.equal(store.beginVoiceSession("owner:A"), false);
+  assert.equal(store.routeTranscript("goes to composer 2", { chatKey: "owner:A", final: true }), false);
+
   store.reset();
+});
+
+test("mo-hp8quu: ComposerWidgetSlot sets data-voice-joined only for sole collapsed default pill with numeric pillWidth and mobile CSS stays unjoined", () => {
+  const jsx = (type, props, key) => ({ type, props, key });
+  function makeFakeReact() {
+    const hooks = [];
+    let hookIdx = 0;
+    return {
+      reset() { hookIdx = 0; },
+      useCallback(fn) { return fn; },
+      useEffect() {},
+      useRef(initial) {
+        if (hookIdx >= hooks.length) hooks.push({ current: initial });
+        return hooks[hookIdx++];
+      },
+      useState(initial) {
+        if (hookIdx >= hooks.length) {
+          hooks.push(typeof initial === "function" ? initial() : initial);
+        }
+        const idx = hookIdx++;
+        return [hooks[idx], (next) => {
+          hooks[idx] = typeof next === "function" ? next(hooks[idx]) : next;
+        }];
+      },
+      useSyncExternalStore(_sub, getSnapshot) {
+        return getSnapshot();
+      },
+    };
+  }
+
+  const themeStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+  const runtimeConfigStore = {
+    subscribe: () => () => {},
+    getSnapshot: () => [
+      {
+        widgetId: "momento-pill",
+        kind: "url",
+        title: "Momento",
+        url: "https://momento.example.test/embed/pinned-feed",
+      },
+    ],
+  };
+
+  function renderSlot({ pinned = [], cachedState = null, voiceActive = true }) {
+    const React = makeFakeReact();
+    const embedStateCache = createEmbedWidgetStateCache();
+    if (cachedState) {
+      const parsed = parseWidgetStateMessage({
+        protocol: "t3.widget.v1",
+        type: "t3:widget_state",
+        ...cachedState,
+      });
+      embedStateCache.set("hq0:t-1", "momento-pill", parsed);
+    }
+    const voiceDockStore = createVoiceDockStore({ documentImpl: null });
+    if (voiceActive) {
+      voiceDockStore.setVoiceDockActive("hq0:t-1", true);
+    }
+    const pinnedStore = {
+      subscribe: () => () => {},
+      getForChat: () => pinned,
+      unpin() {},
+      toggleCollapsed() {},
+    };
+    return ComposerWidgetSlot({
+      React,
+      jsx,
+      chatKey: "hq0:t-1",
+      threadId: "t-1",
+      environmentId: "hq0",
+      projectKey: "Org/Repo",
+      threadTitle: "Feature",
+      themeStore,
+      pinnedStore,
+      runtimeConfigStore,
+      embedStateCache,
+      voiceDockStore,
+    });
+  }
+
+  // 1. Sole collapsed default widget with numeric pillWidth -> joined + CSS custom property.
+  const joined = renderSlot({
+    cachedState: { visible: true, expanded: false, height: 36, pillWidth: 248 },
+    voiceActive: true,
+  });
+  assert.equal(joined.props["data-voice-joined"], "true");
+  assert.deepEqual(joined.props.children[0].props.style, { "--t3-joined-pill-width": "248px" });
+
+  // 2. Missing pillWidth or non-number pillWidth (true / [200]) -> NOT joined.
+  for (const badWidth of [undefined, null, 0, true, [200], "248"]) {
+    const unjoined = renderSlot({
+      cachedState: { visible: true, expanded: false, height: 36, pillWidth: badWidth },
+      voiceActive: true,
+    });
+    assert.equal(unjoined.props["data-voice-joined"], "false", `pillWidth=${JSON.stringify(badWidth)} must not join`);
+    assert.equal(unjoined.props.children[0].props.style, undefined);
+  }
+
+  // 3. Expanded default widget -> NOT joined.
+  const expanded = renderSlot({
+    cachedState: { visible: true, expanded: true, height: 320, pillWidth: 248 },
+    voiceActive: true,
+  });
+  assert.equal(expanded.props["data-voice-joined"], "false");
+  assert.equal(expanded.props.children[0].props.style, undefined);
+
+  // 4. Pinned HTML card present alongside default widget -> NOT joined (never shrinks card).
+  const withPinnedCard = renderSlot({
+    pinned: [normalisePinnedWidget({ widgetId: "card-1", html: "<div>Card</div>", title: "Card" })],
+    cachedState: { visible: true, expanded: false, height: 36, pillWidth: 248 },
+    voiceActive: true,
+  });
+  assert.equal(withPinnedCard.props["data-voice-joined"], "false");
+  assert.equal(withPinnedCard.props.children[0].props.style, undefined);
+
+  // 5. CSS rules: desktop joined rules live inside @media (min-width: 481px) and key on data-voice-joined="true".
+  const css = fs.readFileSync(path.resolve("src/composer-widget-slot.css"), "utf8");
+  assert.match(css, /@media \(min-width: 481px\)\s*\{[\s\S]*data-voice-joined="true"[\s\S]*--t3-joined-pill-width/);
+  assert.doesNotMatch(css, /\[data-has-widgets="true"\]\[data-has-expanded="false"\] \.t3-composer-voice-dock/);
 });
