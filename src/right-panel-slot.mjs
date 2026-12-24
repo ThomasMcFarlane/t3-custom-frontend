@@ -95,11 +95,22 @@ export function resolveRightPanelUrl(panel, context = {}) {
   const cleanOrigin = typeof hostOrigin === "string" && hostOrigin.trim() && hostOrigin !== "null"
     ? hostOrigin.trim()
     : null;
-  if (cleanOrigin) {
+  const deepLink = typeof context.deepLink === "string" && context.deepLink.startsWith("/")
+    ? context.deepLink
+    : null;
+  if (cleanOrigin || deepLink) {
     try {
       const urlObj = new URL(parsedAllowed.url);
-      if (!urlObj.searchParams.has("parentOrigin")) {
+      let mutated = false;
+      if (cleanOrigin && !urlObj.searchParams.has("parentOrigin")) {
         urlObj.searchParams.set("parentOrigin", cleanOrigin);
+        mutated = true;
+      }
+      if (deepLink && isSafeDeepLinkPath(deepLink)) {
+        urlObj.searchParams.set("deep_link", deepLink);
+        mutated = true;
+      }
+      if (mutated) {
         return { url: urlObj.href, origin: parsedAllowed.origin };
       }
     } catch {
@@ -107,6 +118,288 @@ export function resolveRightPanelUrl(panel, context = {}) {
     }
   }
   return parsedAllowed;
+}
+
+const SAFE_DEEP_LINK_ENTITY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SAFE_DEEP_LINK_PROJECT_PART_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const KNOWN_MOMENTO_PROJECT_VIEWS = new Set([
+  "board",
+  "epics",
+  "graph",
+  "timeline",
+  "orchestrator",
+  "ready",
+  "leases",
+  "resources",
+  "activity",
+  "memory",
+]);
+
+function hasControlCharsOrBackslash(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || code === 0x5c) return true;
+  }
+  return false;
+}
+
+export function isSafeDeepLinkPath(path) {
+  if (typeof path !== "string") return false;
+  if (!path.startsWith("/") || path.startsWith("//")) return false;
+  if (hasControlCharsOrBackslash(path)) return false;
+  return true;
+}
+
+function safeDecodeDeepLinkSegment(segment) {
+  if (!segment || segment === "." || segment === "..") return null;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded === "." || decoded === ".." || hasControlCharsOrBackslash(decoded)) {
+    return null;
+  }
+  return decoded;
+}
+
+function isValidDeepLinkProjectKey(project) {
+  const parts = project.split("/");
+  if (parts.length !== 1 && parts.length !== 2) return false;
+  return parts.every((part) => SAFE_DEEP_LINK_PROJECT_PART_RE.test(part) && part !== "." && part !== "..");
+}
+
+function isSupportedProjectSubroute(restRaw) {
+  if (restRaw.length === 0) return true;
+  const head = restRaw[0];
+  if (head === "issues" || head === "questions") {
+    if (restRaw.length !== 2) return false;
+    const entityId = safeDecodeDeepLinkSegment(restRaw[1]);
+    return Boolean(entityId && SAFE_DEEP_LINK_ENTITY_ID_RE.test(entityId));
+  }
+  return restRaw.length === 1 && KNOWN_MOMENTO_PROJECT_VIEWS.has(head);
+}
+
+function isSupportedPanelDeepLinkPathname(rawPathname) {
+  if (!isSafeDeepLinkPath(rawPathname)) return false;
+  const rawParts = rawPathname.split("/");
+  const rawSegments = [];
+  for (let i = 1; i < rawParts.length; i += 1) {
+    const seg = rawParts[i];
+    if (!seg) continue;
+    if (seg === "." || seg === "..") return false;
+    const decoded = safeDecodeDeepLinkSegment(seg);
+    if (!decoded) return false;
+    if (decoded.split("/").some((part) => part === "." || part === "..")) return false;
+    rawSegments.push(seg);
+  }
+  if (rawSegments.length < 2) return false;
+  const [firstRaw, secondRaw, ...restRaw] = rawSegments;
+  if (firstRaw === "issues" || firstRaw === "questions") {
+    if (restRaw.length !== 0) return false;
+    const entityId = safeDecodeDeepLinkSegment(secondRaw);
+    return Boolean(entityId && SAFE_DEEP_LINK_ENTITY_ID_RE.test(entityId));
+  }
+  if (firstRaw === "p") {
+    const firstProjectSeg = safeDecodeDeepLinkSegment(secondRaw);
+    if (!firstProjectSeg) return false;
+    if (firstProjectSeg.includes("/")) {
+      return isValidDeepLinkProjectKey(firstProjectSeg) && isSupportedProjectSubroute(restRaw);
+    }
+    if (restRaw.length === 0) {
+      return isValidDeepLinkProjectKey(firstProjectSeg);
+    }
+    const nextSeg = restRaw[0];
+    if (nextSeg === "issues" || nextSeg === "questions" || KNOWN_MOMENTO_PROJECT_VIEWS.has(nextSeg)) {
+      return isValidDeepLinkProjectKey(firstProjectSeg) && isSupportedProjectSubroute(restRaw);
+    }
+    const secondProjectSeg = safeDecodeDeepLinkSegment(nextSeg);
+    if (!secondProjectSeg || secondProjectSeg.includes("/")) return false;
+    const combinedProject = `${firstProjectSeg}/${secondProjectSeg}`;
+    return isValidDeepLinkProjectKey(combinedProject) && isSupportedProjectSubroute(restRaw.slice(1));
+  }
+  return false;
+}
+
+export function buildWidgetNavigateMessage({ path, url = null } = {}) {
+  if (!isSafeDeepLinkPath(path)) return null;
+  const payload = {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_navigate",
+    path,
+  };
+  if (typeof url === "string" && url.trim()) {
+    payload.url = url.trim();
+  }
+  return payload;
+}
+
+export function matchRightPanelDeepLink(href, panels = null) {
+  if (typeof href !== "string") return null;
+  const trimmedHref = href.trim();
+  if (!trimmedHref || hasControlCharsOrBackslash(trimmedHref)) return null;
+  const parsed = parseAllowedWidgetUrl(trimmedHref);
+  if (!parsed) return null;
+  let linkUrl;
+  try {
+    linkUrl = new URL(parsed.url);
+  } catch {
+    return null;
+  }
+  const rawAfterOrigin = trimmedHref.startsWith(linkUrl.origin)
+    ? trimmedHref.slice(linkUrl.origin.length)
+    : "";
+  const rawPathEnd = rawAfterOrigin.search(/[?#]/);
+  const rawPathname = rawPathEnd >= 0 ? rawAfterOrigin.slice(0, rawPathEnd) : (rawAfterOrigin || "/");
+  if (!isSupportedPanelDeepLinkPathname(rawPathname)) {
+    return null;
+  }
+  const canonicalPath = `${linkUrl.pathname}${linkUrl.search}${linkUrl.hash}`;
+  if (!isSafeDeepLinkPath(canonicalPath)) return null;
+  const panelList = Array.isArray(panels) && panels.length > 0
+    ? panels
+    : mergeRightPanelLists(cachedRemotePanels ?? [], loadRightPanelsFromGlobals());
+  for (const panel of panelList) {
+    if (!panel || typeof panel.url !== "string") continue;
+    const panelParsed = parseAllowedWidgetUrl(panel.url);
+    if (!panelParsed) continue;
+    if (panelParsed.origin === parsed.origin) {
+      return {
+        panel,
+        path: canonicalPath,
+        url: linkUrl.href,
+        origin: parsed.origin,
+      };
+    }
+  }
+  return null;
+}
+
+const rightPanelOpenersByChat = new Map();
+const warmRightPanelFrames = new Map();
+const pendingRightPanelDeepLinks = new Map();
+let linkInterceptorDoc = null;
+let linkInterceptorListener = null;
+
+function panelFrameKey(chatKey, panelId) {
+  return `${chatKey ?? ""}\0${panelId ?? ""}`;
+}
+
+export function openRightPanelDeepLink({
+  chatKey = null,
+  href,
+  panels = null,
+} = {}) {
+  const match = matchRightPanelDeepLink(href, panels);
+  if (!match) return false;
+
+  let targetChatKey = typeof chatKey === "string" && chatKey ? chatKey : null;
+  let opener = targetChatKey ? rightPanelOpenersByChat.get(targetChatKey) ?? null : null;
+  if (!opener && !targetChatKey && rightPanelOpenersByChat.size === 1) {
+    const [onlyKey, onlyOpener] = rightPanelOpenersByChat.entries().next().value;
+    targetChatKey = onlyKey;
+    opener = onlyOpener;
+  }
+  if (!opener || !targetChatKey) return false;
+
+  const key = panelFrameKey(targetChatKey, match.panel.id);
+  const frameEntry = warmRightPanelFrames.get(key) ?? null;
+  const navPayload = buildWidgetNavigateMessage({ path: match.path, url: match.url });
+  if (!navPayload) return false;
+
+  try {
+    const opened = opener(match.panel);
+    if (opened === false) return false;
+  } catch {
+    return false;
+  }
+
+  if (frameEntry && frameEntry.isLoaded()) {
+    const win = frameEntry.getWindow();
+    const origin = frameEntry.getOrigin();
+    if (win && !win.closed && origin === match.origin) {
+      pendingRightPanelDeepLinks.delete(key);
+      postToPanel(win, origin, navPayload);
+      return true;
+    }
+  }
+
+  pendingRightPanelDeepLinks.set(key, {
+    path: match.path,
+    url: match.url,
+    origin: match.origin,
+    appliedToSrc: false,
+  });
+  return true;
+}
+
+export function handleRightPanelDocumentClick(event, { panels = null } = {}) {
+  if (!event || event.defaultPrevented) return false;
+  if (typeof event.button === "number" && event.button !== 0) return false;
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
+  const target = event.target;
+  const anchor = target && typeof target.closest === "function" ? target.closest("a[href]") : null;
+  if (!anchor) return false;
+  if (typeof anchor.hasAttribute === "function" && anchor.hasAttribute("download")) return false;
+  if (typeof anchor.closest === "function" && anchor.closest(".t3-right-panel-surface")) return false;
+  const href = typeof anchor.href === "string" && anchor.href
+    ? anchor.href
+    : typeof anchor.getAttribute === "function"
+      ? anchor.getAttribute("href")
+      : null;
+  if (!href) return false;
+  const paneEl = typeof anchor.closest === "function" ? anchor.closest("[data-t3-split-chat]") : null;
+  const chatKey = paneEl?.dataset?.t3SplitChat
+    ?? (typeof paneEl?.getAttribute === "function" ? paneEl.getAttribute("data-t3-split-chat") : null)
+    ?? null;
+  const handled = openRightPanelDeepLink({ chatKey, href, panels });
+  if (handled) {
+    event.preventDefault?.();
+    event.stopPropagation?.();
+  }
+  return handled;
+}
+
+function syncLinkInterceptor(documentImpl = globalThis.document ?? null) {
+  if (rightPanelOpenersByChat.size > 0) {
+    if (!linkInterceptorListener && documentImpl && typeof documentImpl.addEventListener === "function") {
+      linkInterceptorListener = (event) => {
+        handleRightPanelDocumentClick(event);
+      };
+      linkInterceptorDoc = documentImpl;
+      documentImpl.addEventListener("click", linkInterceptorListener, true);
+    }
+  } else if (linkInterceptorListener) {
+    try {
+      linkInterceptorDoc?.removeEventListener?.("click", linkInterceptorListener, true);
+    } catch {
+      // Ignore detach errors.
+    }
+    linkInterceptorDoc = null;
+    linkInterceptorListener = null;
+  }
+}
+
+export function registerRightPanelOpener(chatKey, opener, { documentImpl = globalThis.document ?? null } = {}) {
+  if (typeof chatKey !== "string" || !chatKey || typeof opener !== "function") {
+    return () => {};
+  }
+  rightPanelOpenersByChat.set(chatKey, opener);
+  syncLinkInterceptor(documentImpl);
+  return () => {
+    if (rightPanelOpenersByChat.get(chatKey) === opener) {
+      rightPanelOpenersByChat.delete(chatKey);
+      syncLinkInterceptor(documentImpl);
+    }
+  };
+}
+
+export function resetRightPanelDeepLinksForTests() {
+  rightPanelOpenersByChat.clear();
+  warmRightPanelFrames.clear();
+  pendingRightPanelDeepLinks.clear();
+  syncLinkInterceptor(null);
 }
 
 export function buildRightPanelContextMessage({
@@ -516,6 +809,7 @@ export function RightPanelSurfaceFrame({
     };
   const mountUrlRef = React.useRef(new Map());
   const activeOriginRef = React.useRef(null);
+  const frameLoadedRef = React.useRef(false);
 
   const scope = deriveWidgetScope({ threadTitle });
   const effectiveProjectKey = deriveProjectKey(projectKey, workspacePath) ?? projectName ?? null;
@@ -537,6 +831,8 @@ export function RightPanelSurfaceFrame({
 
   const resolvedPanel = React.useMemo(() => {
     if (!activePanel) return null;
+    const frameKey = panelFrameKey(chatKey, activePanel.id);
+    const pending = pendingRightPanelDeepLinks.get(frameKey) ?? null;
     const parsed = resolveRightPanelUrl(activePanel, {
       scope,
       projectKey: effectiveProjectKey,
@@ -545,11 +841,15 @@ export function RightPanelSurfaceFrame({
       environmentId,
       chatKey,
       theme: effectiveTheme,
+      deepLink: pending ? pending.path : null,
     });
     if (!parsed) return null;
     const cacheKey = `${activePanel.id}\0${activePanel.url}`;
     if (!mountUrlRef.current.has(cacheKey)) {
       mountUrlRef.current.set(cacheKey, parsed.url);
+      if (pending && pending.origin === parsed.origin) {
+        pending.appliedToSrc = true;
+      }
     }
     return {
       url: mountUrlRef.current.get(cacheKey),
@@ -558,6 +858,24 @@ export function RightPanelSurfaceFrame({
   }, [activePanel?.id, activePanel?.url]);
 
   activeOriginRef.current = resolvedPanel?.origin ?? null;
+
+  React.useEffect(() => {
+    if (!activePanel || !chatKey) return;
+    const key = panelFrameKey(chatKey, activePanel.id);
+    const entry = {
+      getWindow: () => iframeRef.current?.contentWindow ?? iframeWindowRef.current ?? null,
+      getOrigin: () => activeOriginRef.current,
+      isLoaded: () => frameLoadedRef.current,
+    };
+    warmRightPanelFrames.set(key, entry);
+    return () => {
+      if (warmRightPanelFrames.get(key) === entry) {
+        warmRightPanelFrames.delete(key);
+      }
+      pendingRightPanelDeepLinks.delete(key);
+      frameLoadedRef.current = false;
+    };
+  }, [chatKey, activePanel?.id]);
 
   React.useEffect(() => {
     if (!visible || !activePanel || !resolvedPanel) return;
@@ -621,14 +939,192 @@ export function RightPanelSurfaceFrame({
         backgroundColor: "transparent",
       },
       onLoad: () => {
+        frameLoadedRef.current = true;
         const frame = iframeRef.current;
         if (frame?.contentWindow) {
           iframeWindowRef.current = frame.contentWindow;
           if (activeOriginRef.current) {
             postToPanel(frame.contentWindow, activeOriginRef.current, currentContext);
+            if (chatKey && activePanel?.id) {
+              const key = panelFrameKey(chatKey, activePanel.id);
+              const pending = pendingRightPanelDeepLinks.get(key) ?? null;
+              if (pending) {
+                pendingRightPanelDeepLinks.delete(key);
+                if (!pending.appliedToSrc && pending.origin === activeOriginRef.current) {
+                  const navPayload = buildWidgetNavigateMessage({ path: pending.path, url: pending.url });
+                  if (navPayload) {
+                    postToPanel(frame.contentWindow, activeOriginRef.current, navPayload);
+                  }
+                }
+              }
+            }
           }
         }
       },
     }),
+  });
+}
+
+const CHUNK_LOAD_ERROR_PATTERNS = [
+  "Failed to fetch dynamically imported module",
+  "error loading dynamically imported module",
+  "Importing a module script failed",
+  "Unable to preload CSS",
+  "Loading chunk",
+  "ChunkLoadError",
+];
+
+export function isChunkLoadError(error) {
+  if (!error) return false;
+  const name = typeof error?.name === "string" ? error.name : "";
+  const message = typeof error?.message === "string" ? error.message : String(error);
+  return CHUNK_LOAD_ERROR_PATTERNS.some((pattern) => name.includes(pattern) || message.includes(pattern));
+}
+
+const cachedErrorBoundaryClasses = new WeakMap();
+
+function getRightPanelErrorBoundaryClass(React) {
+  const BaseComponent = React?.Component;
+  if (typeof BaseComponent !== "function") return null;
+  let BoundaryClass = cachedErrorBoundaryClasses.get(BaseComponent);
+  if (!BoundaryClass) {
+    BoundaryClass = class RightPanelSurfaceErrorBoundary extends BaseComponent {
+      constructor(props) {
+        super(props);
+        this.state = { error: null };
+      }
+
+      static getDerivedStateFromError(error) {
+        return { error: error ?? new Error("Panel failed to render") };
+      }
+
+      componentDidCatch(error, info) {
+        try {
+          console.error("[t3-infinity] Right panel surface error:", error, info?.componentStack ?? "");
+        } catch {
+          // Ignore logging failures.
+        }
+      }
+
+      componentDidUpdate(prevProps) {
+        if (this.state.error !== null && prevProps.resetKey !== this.props.resetKey) {
+          this.setState({ error: null });
+        }
+      }
+
+      render() {
+        const { error } = this.state;
+        const { jsx, jsxs, Component, componentProps, children, surface, onCloseSurface, onReload } = this.props;
+        if (!error) {
+          return Component ? jsx(Component, componentProps) : (children ?? null);
+        }
+        const renderMulti = jsxs ?? jsx;
+        const isChunkErr = isChunkLoadError(error);
+        const surfaceLabel = typeof surface?.title === "string" && surface.title.trim()
+          ? surface.title.trim()
+          : typeof surface?.kind === "string" && surface.kind.trim()
+            ? surface.kind.trim()
+            : "Panel";
+        const heading = isChunkErr
+          ? `Reload needed for ${surfaceLabel}`
+          : `${surfaceLabel} failed to load`;
+        const detail = isChunkErr
+          ? "This panel could not load its bundle (a newer T3 frontend may have been deployed or the network dropped). Your chat and draft are safe."
+          : "This side panel hit an error. Your chat and draft are safe.";
+        const actions = [];
+        if (!isChunkErr) {
+          actions.push(
+            jsx("button", {
+              key: "retry",
+              type: "button",
+              className: "t3-right-panel-error-btn",
+              onClick: () => this.setState({ error: null }),
+              children: "Retry",
+            }),
+          );
+        }
+        actions.push(
+          jsx("button", {
+            key: "reload",
+            type: "button",
+            className: "t3-right-panel-error-btn t3-right-panel-error-btn-primary",
+            onClick: () => {
+              if (typeof onReload === "function") {
+                onReload();
+              } else {
+                globalThis.window?.location?.reload?.();
+              }
+            },
+            children: "Reload app",
+          }),
+        );
+        if (typeof onCloseSurface === "function") {
+          actions.push(
+            jsx("button", {
+              key: "close",
+              type: "button",
+              className: "t3-right-panel-error-btn",
+              onClick: () => onCloseSurface(surface),
+              children: "Close panel",
+            }),
+          );
+        }
+        return jsx("div", {
+          className: "t3-right-panel-surface t3-right-panel-error",
+          role: "alert",
+          "data-t3-right-panel-error": isChunkErr ? "chunk" : "runtime",
+          children: renderMulti("div", {
+            className: "t3-right-panel-error-card",
+            children: [
+              jsx("div", {
+                key: "title",
+                className: "t3-right-panel-error-title",
+                children: heading,
+              }),
+              jsx("p", {
+                key: "detail",
+                className: "t3-right-panel-error-detail",
+                children: detail,
+              }),
+              renderMulti("div", {
+                key: "actions",
+                className: "t3-right-panel-error-actions",
+                children: actions,
+              }),
+            ],
+          }),
+        });
+      }
+    };
+    cachedErrorBoundaryClasses.set(BaseComponent, BoundaryClass);
+  }
+  return BoundaryClass;
+}
+
+export function RightPanelErrorBoundary({
+  React,
+  jsx,
+  jsxs = null,
+  Component = null,
+  children = null,
+  resetKey = null,
+  onReload = null,
+  ...restProps
+} = {}) {
+  const BoundaryClass = getRightPanelErrorBoundaryClass(React);
+  const derivedResetKey = resetKey ?? `${restProps.customPanelContext?.chatKey ?? ""}:${restProps.threadRef?.environmentId ?? ""}:${restProps.threadRef?.threadId ?? ""}:${restProps.surface?.id ?? ""}:${restProps.surface?.kind ?? ""}`;
+  if (!BoundaryClass) {
+    return Component ? jsx(Component, restProps) : (children ?? null);
+  }
+  return jsx(BoundaryClass, {
+    jsx,
+    jsxs,
+    Component,
+    componentProps: restProps,
+    surface: restProps.surface ?? null,
+    onCloseSurface: restProps.onCloseSurface ?? null,
+    onReload,
+    resetKey: derivedResetKey,
+    children,
   });
 }

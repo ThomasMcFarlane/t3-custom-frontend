@@ -672,12 +672,16 @@ class PatcherTests(unittest.TestCase):
         )
 
         preload_sample = (
+            "var e=`t3code:chunk-load-reloaded`;"
+            "function t(t=()=>window.sessionStorage,n=()=>window.location.reload(),r=`0.1.17-abc`){"
+            "let i;try{let n=t();i=n.getItem(e)===r,i||n.setItem(e,r)}catch{return!1}return!i&&(n(),!0)}"
             "var i={reloadScheduled:!1},a=0,o=new WeakSet,s=new WeakSet;"
-            "function t(){return!0}"
             "function d(){return t()?(i.reloadScheduled=!0,!0):!1}"
             "function f(){window.addEventListener(`vite:preloadError`,e=>{let t=e.payload;"
             "a>0&&typeof t==`object`&&t?setTimeout(()=>{(!o.has(t)||s.has(t))&&d()},0):"
             "d()&&e.preventDefault()})}"
+            "function p(e){let t=new Event(`vite:preloadError`,{cancelable:!0});"
+            "if(t.payload=e,window.dispatchEvent(t),!t.defaultPrevented)throw e}"
         )
         router_sample = (
             "function Q3(e,t){let n,r,i,a,o=()=>(n||=e().then(e=>{n=void 0,r=e[t??`default`]}).catch(e=>{"
@@ -694,10 +698,12 @@ class PatcherTests(unittest.TestCase):
         self.assertFalse(ns["is_router_reload_bundle"](preload_sample))
 
         patched_preload = ns["PRELOAD_IMPORTS"] + ns["patch_preload_helper_reload"](preload_sample)
+        self.assertIn("trialAllowChunkReload(", patched_preload)
         self.assertIn("trialGetSharedReloadGuard();", patched_preload)
         self.assertIn("trialGuardedReload(", patched_preload)
         self.assertIn("reason:`vite:preloadError`", patched_preload)
         self.assertIn("return Boolean(trialRes.reloaded&&trialRes.result)", patched_preload)
+        self.assertIn("return new Promise(()=>{})", patched_preload)
         self.assertNotIn("trialRes.deferred", patched_preload)
 
         patched_router = ns["ROUTER_IMPORTS"] + ns["patch_router_lazy_reload"](router_sample)
@@ -1456,6 +1462,15 @@ store.reset();
         self.assertNotIn(".t3-hidden-sections-row", css)
         self.assertNotIn(".t3-hidden-sections-btn", css)
         self.assertIn("isOrchestratorThread(thread)||(orchGroup&&orchGroup.children.length>0)", build_assets)
+
+    def test_mo_d4u97z_chat_splits_wires_right_panel_opener_and_cleanup(self):
+        chat_splits = (SRC / "chat_splits.py").read_text()
+        self.assertIn("registerRightPanelOpener", chat_splits)
+        self.assertIn(
+            "const disposePanelOpener=registerRightPanelOpener(O,p=>{if(!ia)return!1;ih.getState().openCustomPanel(ia,p);return!0});",
+            chat_splits,
+        )
+        self.assertIn("disposePanelOpener()", chat_splits)
 
 
 if __name__ == "__main__":
