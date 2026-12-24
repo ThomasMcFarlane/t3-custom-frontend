@@ -1,0 +1,647 @@
+export const WIDGET_PROTOCOL = "t3.widget.v1";
+
+export const ALLOWED_APPROVAL_DECISIONS = Object.freeze([
+  "accept",
+  "acceptForSession",
+  "decline",
+  "cancel",
+]);
+
+const ALLOWED_DECISION_SET = new Set(ALLOWED_APPROVAL_DECISIONS);
+
+const APPROVAL_KIND_LABELS = Object.freeze({
+  command: "Command approval",
+  "file-change": "File change approval",
+  "file-read": "File read approval",
+  permission: "App permission approval",
+  "mcp-elicitation": "App access approval",
+});
+
+const EMPTY_APPROVALS = Object.freeze([]);
+const DEFAULT_GLOBAL_KEY = "__t3HostApprovalsStore";
+
+function cleanString(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed || null;
+}
+
+function normaliseOptions(options) {
+  if (!Array.isArray(options) || options.length === 0) return null;
+  const result = [];
+  for (const opt of options) {
+    if (!opt || typeof opt !== "object") continue;
+    const decision = cleanString(opt.decision);
+    if (!decision) continue;
+    const label = cleanString(opt.label) ?? decision;
+    const entry = { decision, label };
+    const scope = cleanString(opt.scope);
+    if (scope) entry.scope = scope;
+    const warning = cleanString(opt.warning);
+    if (warning) entry.warning = warning;
+    result.push(Object.freeze(entry));
+  }
+  return result.length > 0 ? Object.freeze(result) : null;
+}
+
+export function serialiseHostApproval(
+  approval,
+  {
+    chatKey,
+    environmentId = null,
+    threadId = null,
+    threadTitle = null,
+    source = "thread",
+    canOperate = true,
+    isResponding = false,
+  } = {},
+) {
+  if (!approval || typeof approval !== "object") return null;
+  const requestId = cleanString(approval.requestId);
+  const resolvedChatKey = cleanString(chatKey);
+  if (!requestId || !resolvedChatKey) return null;
+
+  const requestKind = cleanString(approval.requestKind) ?? "command";
+  const title = approval.pushHooks
+    ? "Push hooks approval"
+    : (APPROVAL_KIND_LABELS[requestKind] ?? "Approval required");
+  const detail = typeof approval.detail === "string" ? approval.detail : "";
+  const reason = cleanString(approval.reason);
+  const appName = cleanString(approval.appName);
+  const responseCapability = cleanString(approval.responseCapability) ?? "live";
+  const canRespond = responseCapability === "live" && Boolean(canOperate);
+  const options = normaliseOptions(approval.options);
+
+  return Object.freeze({
+    requestId,
+    chatKey: resolvedChatKey,
+    environmentId: cleanString(environmentId),
+    threadId: cleanString(threadId),
+    threadTitle: cleanString(threadTitle),
+    source: source === "child" ? "child" : "thread",
+    requestKind,
+    title,
+    detail,
+    reason,
+    appName,
+    responseCapability,
+    canRespond,
+    isResponding: Boolean(isResponding),
+    ...(options ? { options } : {}),
+  });
+}
+
+export function buildHostApprovalsMessage({ chatKey = null, approvals = EMPTY_APPROVALS } = {}) {
+  return {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:host_approvals",
+    chatKey: cleanString(chatKey),
+    approvals: Array.isArray(approvals) ? approvals : [],
+  };
+}
+
+export function buildApprovalResultMessage({ requestId = null, ok = false, error = null } = {}) {
+  const payload = {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:approval_result",
+    requestId: cleanString(requestId),
+    ok: Boolean(ok),
+  };
+  if (!payload.ok && typeof error === "string" && error.trim()) {
+    payload.error = error.trim();
+  }
+  return payload;
+}
+
+export function isHostApprovalsReadyMessage(data) {
+  if (!data || typeof data !== "object") return false;
+  if (data.protocol !== WIDGET_PROTOCOL || data.type !== "t3:widget_ready") return false;
+  return Boolean(data.capabilities?.hostApprovals === true || data.supportsHostApprovals === true);
+}
+
+function isAllowedDecisionForApproval(approval, decision) {
+  if (ALLOWED_DECISION_SET.has(decision)) return true;
+  if (Array.isArray(approval?.options)) {
+    return approval.options.some((opt) => opt && opt.decision === decision);
+  }
+  return false;
+}
+
+function extractRpcError(result) {
+  if (!result || typeof result !== "object") return null;
+  if (result.ok === true) return null;
+  if (typeof result.error === "string" && result.error.trim()) return result.error.trim();
+  if (result._tag === "Failure") {
+    const cause = result.cause;
+    if (cause && typeof cause === "object") {
+      const err = cause.error ?? cause.defect ?? null;
+      if (err instanceof Error && err.message) return err.message;
+      if (typeof err === "string" && err.trim()) return err.trim();
+      if (err && typeof err.message === "string" && err.message.trim()) return err.message.trim();
+    }
+    return "Failed to submit approval decision.";
+  }
+  return null;
+}
+
+export function createHostApprovalsStore() {
+  const frames = new Map();
+  const readinessListeners = new Set();
+  const approvalListeners = new Set();
+  const readyChatKeys = new Set();
+
+  // Map<chatKey, Map<ownerToken, { approvals, signature, respond }>>
+  const threadSources = new Map();
+  // Map<parentChatKey, Map<ownerToken, { approvals, signature, respond }>>
+  const childSources = new Map();
+  // Cached merged frozen arrays per chatKey for referential stability in useSyncExternalStore.
+  const mergedCache = new Map();
+
+  const getActiveOwnerEntry = (sourceMap, chatKey) => {
+    const owners = sourceMap.get(chatKey);
+    if (!owners || owners.size === 0) return null;
+    let latest = null;
+    for (const entry of owners.values()) {
+      latest = entry;
+    }
+    return latest;
+  };
+
+  const notifyReadiness = () => {
+    for (const listener of [...readinessListeners]) {
+      try {
+        listener();
+      } catch {
+        // Ignore subscriber errors.
+      }
+    }
+  };
+
+  const notifyApprovals = () => {
+    for (const listener of [...approvalListeners]) {
+      try {
+        listener();
+      } catch {
+        // Ignore subscriber errors.
+      }
+    }
+  };
+
+  const recomputeReadyChatKeys = () => {
+    const nextReady = new Set();
+    for (const frame of frames.values()) {
+      if (frame.ready && frame.active && frame.chatKey) {
+        nextReady.add(frame.chatKey);
+      }
+    }
+    let changed = nextReady.size !== readyChatKeys.size;
+    if (!changed) {
+      for (const key of nextReady) {
+        if (!readyChatKeys.has(key)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
+    readyChatKeys.clear();
+    for (const key of nextReady) readyChatKeys.add(key);
+    notifyReadiness();
+  };
+
+  const recomputeMerged = (chatKey) => {
+    const threadEntry = getActiveOwnerEntry(threadSources, chatKey);
+    const childEntry = getActiveOwnerEntry(childSources, chatKey);
+    const threadList = threadEntry?.approvals ?? EMPTY_APPROVALS;
+    const childList = childEntry?.approvals ?? EMPTY_APPROVALS;
+    if (threadList.length === 0 && childList.length === 0) {
+      mergedCache.delete(chatKey);
+      return;
+    }
+    const seen = new Set();
+    const merged = [];
+    for (const item of threadList) {
+      if (seen.has(item.requestId)) continue;
+      seen.add(item.requestId);
+      merged.push(item);
+    }
+    for (const item of childList) {
+      if (seen.has(item.requestId)) continue;
+      seen.add(item.requestId);
+      merged.push(item);
+    }
+    mergedCache.set(chatKey, Object.freeze(merged));
+  };
+
+  const setFrameStatus = (frameId, { chatKey = null, ready = false, active = true } = {}) => {
+    if (!frameId) return;
+    const key = cleanString(chatKey);
+    frames.set(frameId, {
+      chatKey: key,
+      ready: Boolean(ready),
+      active: Boolean(active),
+    });
+    recomputeReadyChatKeys();
+  };
+
+  const removeFrame = (frameId) => {
+    if (!frameId || !frames.has(frameId)) return;
+    frames.delete(frameId);
+    recomputeReadyChatKeys();
+  };
+
+  const isHostApprovalsReady = (chatKey) => {
+    const key = cleanString(chatKey);
+    return Boolean(key && readyChatKeys.has(key));
+  };
+
+  const DEFAULT_OWNER_TOKEN = Symbol("default-owner");
+
+  const publishSource = (sourceMap, chatKey, approvals, respond, ownerToken) => {
+    const key = cleanString(chatKey);
+    if (!key) return;
+    const token = ownerToken ?? DEFAULT_OWNER_TOKEN;
+    const list = Array.isArray(approvals) ? approvals.filter(Boolean) : [];
+    const signature = JSON.stringify(list);
+    let owners = sourceMap.get(key);
+    const prevActive = getActiveOwnerEntry(sourceMap, key);
+    if (list.length === 0) {
+      if (!owners || !owners.has(token)) return;
+      owners.delete(token);
+      if (owners.size === 0) sourceMap.delete(key);
+      const nextActive = getActiveOwnerEntry(sourceMap, key);
+      if ((prevActive?.signature ?? "[]") !== (nextActive?.signature ?? "[]")) {
+        recomputeMerged(key);
+        notifyApprovals();
+      }
+      return;
+    }
+    if (!owners) {
+      owners = new Map();
+      sourceMap.set(key, owners);
+    }
+    // Re-insert so the most recently updated owner is last in iteration order.
+    owners.delete(token);
+    owners.set(token, {
+      approvals: Object.freeze(list),
+      signature,
+      respond: typeof respond === "function" ? respond : null,
+    });
+    if ((prevActive?.signature ?? "[]") !== signature) {
+      recomputeMerged(key);
+      notifyApprovals();
+    }
+  };
+
+  const clearSource = (sourceMap, chatKey, ownerToken) => {
+    const key = cleanString(chatKey);
+    if (!key) return;
+    const owners = sourceMap.get(key);
+    if (!owners) return;
+    const token = ownerToken ?? DEFAULT_OWNER_TOKEN;
+    if (!owners.has(token)) return;
+    const prevActive = getActiveOwnerEntry(sourceMap, key);
+    owners.delete(token);
+    if (owners.size === 0) sourceMap.delete(key);
+    const nextActive = getActiveOwnerEntry(sourceMap, key);
+    if ((prevActive?.signature ?? "[]") !== (nextActive?.signature ?? "[]")) {
+      recomputeMerged(key);
+      notifyApprovals();
+    }
+  };
+
+  const publishThreadApprovals = (chatKey, approvals, respond, ownerToken = null) => {
+    publishSource(threadSources, chatKey, approvals, respond, ownerToken);
+  };
+
+  const clearThreadApprovals = (chatKey, ownerToken = null) => {
+    clearSource(threadSources, chatKey, ownerToken);
+  };
+
+  const publishChildApprovals = (parentChatKey, approvals, respond, ownerToken = null) => {
+    publishSource(childSources, parentChatKey, approvals, respond, ownerToken);
+  };
+
+  const clearChildApprovals = (parentChatKey, ownerToken = null) => {
+    clearSource(childSources, parentChatKey, ownerToken);
+  };
+
+  const getApprovalsForChat = (chatKey) => {
+    const key = cleanString(chatKey);
+    if (!key) return EMPTY_APPROVALS;
+    return mergedCache.get(key) ?? EMPTY_APPROVALS;
+  };
+
+  const submitApprovalDecision = async ({
+    owningChatKey = null,
+    targetChatKey = null,
+    requestId = null,
+    decision = null,
+    feedback = undefined,
+  } = {}) => {
+    const ownerKey = cleanString(owningChatKey);
+    const targetKey = cleanString(targetChatKey);
+    const reqId = cleanString(requestId);
+    const dec = cleanString(decision);
+
+    if (!reqId) {
+      return buildApprovalResultMessage({ requestId: null, ok: false, error: "Missing requestId." });
+    }
+    if (!dec) {
+      return buildApprovalResultMessage({ requestId: reqId, ok: false, error: "Missing approval decision." });
+    }
+    if (!ownerKey) {
+      return buildApprovalResultMessage({ requestId: reqId, ok: false, error: "No active thread context." });
+    }
+
+    // Only allow resolving approvals that belong to owningChatKey's active thread
+    // or owningChatKey's child approval tray (strict multi-pane isolation).
+    let matchedApproval = null;
+    let matchedRespond = null;
+
+    const threadEntry = getActiveOwnerEntry(threadSources, ownerKey);
+    if (threadEntry) {
+      const candidate = threadEntry.approvals.find((a) => a.requestId === reqId) ?? null;
+      if (candidate) {
+        if (targetKey && targetKey !== ownerKey && targetKey !== candidate.chatKey) {
+          return buildApprovalResultMessage({
+            requestId: reqId,
+            ok: false,
+            error: "Approval target thread mismatch.",
+          });
+        }
+        matchedApproval = candidate;
+        matchedRespond = threadEntry.respond;
+      }
+    }
+
+    if (!matchedApproval) {
+      const childEntry = getActiveOwnerEntry(childSources, ownerKey);
+      if (childEntry) {
+        const candidate = childEntry.approvals.find((a) => a.requestId === reqId) ?? null;
+        if (candidate) {
+          if (targetKey && targetKey !== candidate.chatKey && targetKey !== ownerKey) {
+            return buildApprovalResultMessage({
+              requestId: reqId,
+              ok: false,
+              error: "Approval target thread mismatch.",
+            });
+          }
+          matchedApproval = candidate;
+          matchedRespond = childEntry.respond;
+        }
+      }
+    }
+
+    if (!matchedApproval) {
+      return buildApprovalResultMessage({
+        requestId: reqId,
+        ok: false,
+        error: "Approval request is no longer pending.",
+      });
+    }
+
+    if (!isAllowedDecisionForApproval(matchedApproval, dec)) {
+      return buildApprovalResultMessage({
+        requestId: reqId,
+        ok: false,
+        error: `Unsupported approval decision: ${dec}`,
+      });
+    }
+
+    if (!matchedApproval.canRespond) {
+      return buildApprovalResultMessage({
+        requestId: reqId,
+        ok: false,
+        error: matchedApproval.responseCapability !== "live"
+          ? "Provider process is gone. Interrupt or restart the run to respond."
+          : "Cannot respond to this approval in the current thread.",
+      });
+    }
+
+    if (typeof matchedRespond !== "function") {
+      return buildApprovalResultMessage({
+        requestId: reqId,
+        ok: false,
+        error: "Approval responder is unavailable.",
+      });
+    }
+
+    try {
+      const result = await matchedRespond(reqId, dec, feedback, matchedApproval);
+      const err = extractRpcError(result);
+      if (err) {
+        return buildApprovalResultMessage({ requestId: reqId, ok: false, error: err });
+      }
+      if (result === undefined) {
+        return buildApprovalResultMessage({
+          requestId: reqId,
+          ok: false,
+          error: "Approval decision could not be submitted.",
+        });
+      }
+      return buildApprovalResultMessage({ requestId: reqId, ok: true });
+    } catch (err) {
+      return buildApprovalResultMessage({
+        requestId: reqId,
+        ok: false,
+        error: err instanceof Error && err.message ? err.message : "Failed to submit approval decision.",
+      });
+    }
+  };
+
+  return {
+    setFrameStatus,
+    removeFrame,
+    isHostApprovalsReady,
+    publishThreadApprovals,
+    clearThreadApprovals,
+    publishChildApprovals,
+    clearChildApprovals,
+    getApprovalsForChat,
+    submitApprovalDecision,
+    subscribeReadiness(listener) {
+      if (typeof listener !== "function") return () => {};
+      readinessListeners.add(listener);
+      return () => readinessListeners.delete(listener);
+    },
+    subscribeApprovals(listener) {
+      if (typeof listener !== "function") return () => {};
+      approvalListeners.add(listener);
+      return () => approvalListeners.delete(listener);
+    },
+  };
+}
+
+export function getHostApprovalsStore() {
+  if (!globalThis[DEFAULT_GLOBAL_KEY]) {
+    globalThis[DEFAULT_GLOBAL_KEY] = createHostApprovalsStore();
+  }
+  return globalThis[DEFAULT_GLOBAL_KEY];
+}
+
+export function useHostApprovalsReady(React, chatKey, store = getHostApprovalsStore()) {
+  const { useCallback, useSyncExternalStore } = React;
+  const subscribe = useCallback(
+    (listener) => store.subscribeReadiness(listener),
+    [store],
+  );
+  const getSnapshot = useCallback(
+    () => store.isHostApprovalsReady(chatKey),
+    [store, chatKey],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, () => false);
+}
+
+export function usePublishThreadApprovals(
+  React,
+  {
+    chatKey = null,
+    environmentId = null,
+    threadId = null,
+    approvals = EMPTY_APPROVALS,
+    respondingRequestIds = EMPTY_APPROVALS,
+    canOperate = true,
+    onRespond = null,
+    store = getHostApprovalsStore(),
+  } = {},
+) {
+  const { useEffect, useRef } = React;
+  const ownerTokenRef = useRef(null);
+  if (!ownerTokenRef.current) ownerTokenRef.current = Symbol("thread-approvals");
+  const respondRef = useRef(onRespond);
+  respondRef.current = onRespond;
+
+  const respondingSet = new Set(Array.isArray(respondingRequestIds) ? respondingRequestIds : []);
+  const serialised = [];
+  if (chatKey && Array.isArray(approvals)) {
+    for (const approval of approvals) {
+      const item = serialiseHostApproval(approval, {
+        chatKey,
+        environmentId,
+        threadId,
+        source: "thread",
+        canOperate,
+        isResponding: respondingSet.has(approval?.requestId),
+      });
+      if (item) serialised.push(item);
+    }
+  }
+  const signature = JSON.stringify(serialised);
+
+  useEffect(() => {
+    if (!chatKey) return;
+    store.publishThreadApprovals(
+      chatKey,
+      serialised,
+      (requestId, decision, feedback) => respondRef.current?.(requestId, decision, feedback),
+      ownerTokenRef.current,
+    );
+  }, [store, chatKey, signature]);
+
+  useEffect(() => {
+    const token = ownerTokenRef.current;
+    if (!chatKey) return undefined;
+    return () => {
+      store.clearThreadApprovals(chatKey, token);
+    };
+  }, [store, chatKey]);
+}
+
+export function usePublishChildApprovals(
+  React,
+  {
+    parentChatKey = null,
+    entries = EMPTY_APPROVALS,
+    canOperateEnv = null,
+    respondRpc = null,
+    store = getHostApprovalsStore(),
+  } = {},
+) {
+  const { useEffect, useRef, useState } = React;
+  const ownerTokenRef = useRef(null);
+  if (!ownerTokenRef.current) ownerTokenRef.current = Symbol("child-approvals");
+  const respondRpcRef = useRef(respondRpc);
+  respondRpcRef.current = respondRpc;
+  const canOperateRef = useRef(canOperateEnv);
+  canOperateRef.current = canOperateEnv;
+  const [respondingIds, setRespondingIds] = useState(() => []);
+
+  const respondingSet = new Set(respondingIds);
+  const entryByRequestId = new Map();
+  const serialised = [];
+  if (parentChatKey && Array.isArray(entries)) {
+    for (const entry of entries) {
+      const approval = entry?.approval;
+      const thread = entry?.thread;
+      if (!approval || !thread?.environmentId || !thread?.threadId) continue;
+      const childChatKey = `${thread.environmentId}:${thread.threadId}`;
+      const canOp = typeof canOperateRef.current === "function"
+        ? Boolean(canOperateRef.current(thread.environmentId))
+        : true;
+      const item = serialiseHostApproval(approval, {
+        chatKey: childChatKey,
+        environmentId: thread.environmentId,
+        threadId: thread.threadId,
+        threadTitle: entry.title ?? null,
+        source: "child",
+        canOperate: canOp,
+        isResponding: respondingSet.has(approval.requestId),
+      });
+      if (item) {
+        serialised.push(item);
+        entryByRequestId.set(item.requestId, entry);
+      }
+    }
+  }
+  const entryMapRef = useRef(entryByRequestId);
+  entryMapRef.current = entryByRequestId;
+  const signature = JSON.stringify(serialised);
+
+  useEffect(() => {
+    if (!parentChatKey) return;
+    store.publishChildApprovals(
+      parentChatKey,
+      serialised,
+      async (requestId, decision, feedback) => {
+        const entry = entryMapRef.current.get(requestId);
+        if (!entry || !entry.thread) {
+          return { ok: false, error: "Child approval request is no longer pending." };
+        }
+        const canOp = typeof canOperateRef.current === "function"
+          ? Boolean(canOperateRef.current(entry.thread.environmentId))
+          : true;
+        if (!canOp) {
+          return { ok: false, error: "Cannot respond to this child thread approval." };
+        }
+        const rpc = respondRpcRef.current;
+        if (typeof rpc !== "function") {
+          return { ok: false, error: "Approval RPC is unavailable." };
+        }
+        setRespondingIds((prev) => (prev.includes(requestId) ? prev : [...prev, requestId]));
+        try {
+          return await rpc({
+            environmentId: entry.thread.environmentId,
+            input: {
+              threadId: entry.thread.threadId,
+              requestId,
+              decision,
+              ...(feedback === undefined ? {} : { feedback }),
+            },
+          });
+        } finally {
+          setRespondingIds((prev) => prev.filter((id) => id !== requestId));
+        }
+      },
+      ownerTokenRef.current,
+    );
+  }, [store, parentChatKey, signature]);
+
+  useEffect(() => {
+    const token = ownerTokenRef.current;
+    if (!parentChatKey) return undefined;
+    return () => {
+      store.clearChildApprovals(parentChatKey, token);
+    };
+  }, [store, parentChatKey]);
+}

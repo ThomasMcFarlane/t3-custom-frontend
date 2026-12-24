@@ -64,6 +64,7 @@ class PatcherTests(unittest.TestCase):
             modules,
             [
                 ("pending-requests.js", "trial-pending-requests.js"),
+                ("host-approvals.mjs", "host-approvals.mjs"),
                 ("group-icons.mjs", "group-icons.mjs"),
                 ("sidebar-sections.js", "trial-sidebar-sections.js"),
                 ("sidebar-search.mjs", "trial-sidebar-search.mjs"),
@@ -73,6 +74,12 @@ class PatcherTests(unittest.TestCase):
         for _, count, prefix in bundles:
             self.assertGreater(count, 0)
             self.assertIn("import ", prefix)
+        chat_prefix = bundles[1][2]
+        timeline_prefix = bundles[2][2]
+        self.assertIn("usePublishThreadApprovals", chat_prefix)
+        self.assertIn("usePublishChildApprovals", chat_prefix)
+        self.assertIn("useHostApprovalsReady", chat_prefix)
+        self.assertIn("useHostApprovalsReady", timeline_prefix)
 
     def test_patch_provider_order_registers_expected_modules_and_bundles(self):
         ns = runpy.run_path(str(SRC / "patch-provider-order.py"))
