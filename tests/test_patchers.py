@@ -1044,7 +1044,7 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('openCustomPanel:(t,n)=>', patched_store)
         self.assertIn('if(e.kind===`custom-panel`){', patched_store)
         self.assertIn(
-            'import {beginActiveVoiceSession,endActiveVoiceSession,hasActiveVoiceSessionTarget,routeActiveVoiceTranscript} from "./voice-dock.mjs";',
+            'import {beginActiveVoiceSession,endActiveVoiceSession,hasActiveVoiceSessionTarget,notifyActiveVoiceSessionState,routeActiveVoiceTranscript} from "./voice-dock.mjs";',
             patched_store,
         )
         self.assertIn(
@@ -1058,6 +1058,7 @@ class PatcherTests(unittest.TestCase):
             patched_store,
         )
         self.assertIn('routeActiveVoiceTranscript(e,{chatKey:this.target?.ownerKey??null,final:!1})', patched_store)
+        self.assertIn('notifyActiveVoiceSessionState(this.target?.ownerKey??null,{phase:`listening`})', patched_store)
         self.assertIn('endActiveVoiceSession(this.target?.ownerKey??null,{phase:`idle`,reason:e.errorCode===`no-speech`?`no-speech`:`error`', patched_store)
 
         # 3. patch_right_panel_tabs uses unique menuKey, guards Browser profile menu, and omits empty aria-keyshortcuts.

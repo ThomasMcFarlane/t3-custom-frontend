@@ -77,7 +77,7 @@ def patch_routes(code: str) -> str:
 def patch_right_panel_store(code: str) -> str:
     """Register `custom-panel` surfaces in T3's native right-panel Zustand store and voice transcript routing."""
     code = (
-        'import {beginActiveVoiceSession,endActiveVoiceSession,hasActiveVoiceSessionTarget,routeActiveVoiceTranscript}'
+        'import {beginActiveVoiceSession,endActiveVoiceSession,hasActiveVoiceSessionTarget,notifyActiveVoiceSessionState,routeActiveVoiceTranscript}'
         ' from "./voice-dock.mjs";\n'
         + code
     )
@@ -134,7 +134,7 @@ def patch_right_panel_store(code: str) -> str:
     code = replace_once(
         code,
         'if(e.phase!==`recording`&&e.phase!==`transcribing`&&this.publishActivity(TR),e.phase===`error`)this.pendingSubmission=null;else if(e.phase===`idle`&&this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}',
-        'if(e.phase!==`recording`&&e.phase!==`transcribing`&&this.publishActivity(TR),e.phase===`error`){endActiveVoiceSession(this.target?.ownerKey??null,{phase:`idle`,reason:e.errorCode===`no-speech`?`no-speech`:`error`,errorCode:e.errorCode??null,error:e.error??null});this.pendingSubmission=null}else if(e.phase===`idle`){endActiveVoiceSession(this.target?.ownerKey??null,{phase:`idle`,reason:`cancelled`});if(this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}}',
+        'if(e.phase!==`recording`&&e.phase!==`transcribing`&&this.publishActivity(TR),e.phase===`recording`)notifyActiveVoiceSessionState(this.target?.ownerKey??null,{phase:`listening`});else if(e.phase===`error`){endActiveVoiceSession(this.target?.ownerKey??null,{phase:`idle`,reason:e.errorCode===`no-speech`?`no-speech`:`error`,errorCode:e.errorCode??null,error:e.error??null});this.pendingSubmission=null}else if(e.phase===`idle`){endActiveVoiceSession(this.target?.ownerKey??null,{phase:`idle`,reason:`cancelled`});if(this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}}',
     )
     return code
 

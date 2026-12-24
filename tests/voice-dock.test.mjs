@@ -864,7 +864,7 @@ test("mo-xaky5p R2: thread switch during active recording unbinds bottom-pill se
   assert.equal(store.routeTranscript("final for A", { chatKey: "env:A", final: true }), false);
   assert.equal(warmWin.posted.length, 1);
 
-  // Right-panel targets are not affected by bottom-pill thread switch.
+  // Right-panel targets are not affected by bottom-pill thread switch (even with panelWin or null filter).
   const panelWin = makeFakeWindow();
   store.setActiveVoiceTarget({
     iframeWindow: panelWin,
@@ -876,7 +876,102 @@ test("mo-xaky5p R2: thread switch during active recording unbinds bottom-pill se
   });
   assert.equal(store.beginVoiceSession("env:B"), true);
   assert.equal(store.clearBottomPillTargetForThreadSwitch("env:C", warmWin), false);
+  assert.equal(store.clearBottomPillTargetForThreadSwitch("env:C", panelWin), false);
+  assert.equal(store.clearBottomPillTargetForThreadSwitch("env:C", null), false);
   assert.equal(store.hasVoiceSessionTarget("env:B"), true);
+  assert.equal(panelWin.posted.length, 0);
+
+  store.reset();
+});
+
+test("mo-w185dg: notifyVoiceSessionState emits deduplicated t3:voice_state phase: listening to bound session only", () => {
+  const store = createVoiceDockStore({ documentImpl: null });
+  const winA = makeFakeWindow();
+  const winB = makeFakeWindow();
+  const origin = "https://momento.example.test";
+
+  store.registerVoiceController("env:A", {
+    ownerKey: "owner:A",
+    getPhase: () => "idle",
+    start: () => {},
+  });
+
+  // Unbound chat -> no-op.
+  assert.equal(store.notifyVoiceSessionState("owner:A", { phase: "listening" }), false);
+  assert.equal(winA.posted.length, 0);
+
+  // Bind chat A target and start session.
+  store.setActiveVoiceTarget({
+    iframeWindow: winA,
+    origin,
+    targetId: "q-listen-1",
+    chatKey: "env:A",
+    widgetId: "momento",
+    surface: "composer-embed",
+  });
+  assert.equal(store.beginVoiceSession("owner:A"), true);
+
+  // First listening transition emits t3:voice_state to exact bound origin.
+  assert.equal(store.notifyVoiceSessionState("owner:A", { phase: "listening" }), true);
+  assert.deepEqual(winA.posted, [
+    {
+      origin,
+      payload: {
+        protocol: "t3.widget.v1",
+        type: "t3:voice_state",
+        targetId: "q-listen-1",
+        phase: "listening",
+      },
+    },
+  ]);
+
+  // Repeated listening notifications for the same bound session are deduplicated.
+  assert.equal(store.notifyVoiceSessionState("owner:A", { phase: "listening" }), false);
+  assert.equal(winA.posted.length, 1);
+
+  // Another chat with an active (non-session) target must NOT receive listening.
+  store.setActiveVoiceTarget({
+    iframeWindow: winB,
+    origin,
+    targetId: "q-other",
+    chatKey: "env:B",
+    panelId: "momento",
+    surface: "right-panel",
+  });
+  assert.equal(store.notifyVoiceSessionState("env:B", { phase: "listening" }), false);
+  assert.equal(winB.posted.length, 0);
+
+  // Ending session emits idle and clears phase tracking so a new session can emit listening again.
+  assert.equal(store.endVoiceSession("owner:A", { phase: "idle", reason: "completed" }), true);
+  assert.equal(winA.posted.length, 2);
+  assert.deepEqual(winA.posted[1].payload, {
+    protocol: "t3.widget.v1",
+    type: "t3:voice_state",
+    targetId: "q-listen-1",
+    phase: "idle",
+    reason: "completed",
+  });
+
+  // After unbind on thread switch, listening is no longer emitted.
+  store.setActiveVoiceTarget({
+    iframeWindow: winA,
+    origin,
+    targetId: "q-listen-2",
+    chatKey: "env:A",
+    widgetId: "momento",
+    surface: "composer-embed",
+  });
+  assert.equal(store.beginVoiceSession("owner:A"), true);
+  assert.equal(store.notifyVoiceSessionState("owner:A", { phase: "listening" }), true);
+  assert.equal(winA.posted.length, 3);
+  assert.equal(winA.posted[2].payload.targetId, "q-listen-2");
+  assert.equal(winA.posted[2].payload.phase, "listening");
+
+  store.clearBottomPillTargetForThreadSwitch("env:B", winA);
+  assert.equal(store.notifyVoiceSessionState("owner:A", { phase: "listening" }), false);
+  assert.equal(winA.posted.length, 4);
+  assert.equal(winA.posted[3].payload.phase, "idle");
+  assert.equal(winA.posted[3].payload.reason, "thread-switch");
 
   store.reset();
 });

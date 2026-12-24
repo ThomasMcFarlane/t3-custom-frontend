@@ -164,6 +164,7 @@ export function createVoiceDockStore({
   const controllerByChat = new Map();
   const chatKeyByOwner = new Map();
   const sessionTargetByChat = new Map();
+  const sessionPhaseByChat = new Map();
   let activeTarget = null;
   const listeners = new Set();
   let version = 0;
@@ -318,6 +319,29 @@ export function createVoiceDockStore({
     return true;
   }
 
+  function postVoiceStateToTarget(target, {
+    phase = "idle",
+    reason = null,
+    errorCode = null,
+    error = null,
+  } = {}) {
+    if (!target || !target.iframeWindow || target.iframeWindow.closed) return false;
+    const payload = buildVoiceStateMessage({
+      targetId: target.targetId,
+      phase,
+      reason,
+      errorCode,
+      error,
+    });
+    if (!payload) return false;
+    try {
+      target.iframeWindow.postMessage(payload, target.origin);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function clearTargetForIframe(iframeWindow, { targetId = null, reason = "blur" } = {}) {
     if (!iframeWindow) return false;
     let cleared = false;
@@ -328,6 +352,7 @@ export function createVoiceDockStore({
         && (!targetId || bound.targetId === targetId)
       ) {
         sessionTargetByChat.set(sessionChatKey, null);
+        sessionPhaseByChat.delete(sessionChatKey);
         cleared = true;
       }
     }
@@ -347,21 +372,12 @@ export function createVoiceDockStore({
       if (!bound || bound.surface !== "composer-embed") continue;
       if (iframeWindow && bound.iframeWindow !== iframeWindow) continue;
       if (bound.chatKey && nextChatKey && bound.chatKey === nextChatKey) continue;
-      if (bound.iframeWindow && !bound.iframeWindow.closed) {
-        const payload = buildVoiceStateMessage({
-          targetId: bound.targetId,
-          phase: "idle",
-          reason: "thread-switch",
-        });
-        if (payload) {
-          try {
-            bound.iframeWindow.postMessage(payload, bound.origin);
-          } catch {
-            // Ignore postMessage errors during iframe teardown.
-          }
-        }
-      }
+      postVoiceStateToTarget(bound, {
+        phase: "idle",
+        reason: "thread-switch",
+      });
       sessionTargetByChat.set(sessionChatKey, null);
+      sessionPhaseByChat.delete(sessionChatKey);
       cleared = true;
     }
     if (
@@ -414,11 +430,51 @@ export function createVoiceDockStore({
     if (!resolvedChatKey) return false;
     const target = getActiveVoiceTarget();
     if (target && target.chatKey && target.chatKey === resolvedChatKey) {
+      const prev = sessionTargetByChat.get(resolvedChatKey);
+      const sameBound = prev
+        && prev.iframeWindow === target.iframeWindow
+        && prev.origin === target.origin
+        && prev.targetId === target.targetId;
       sessionTargetByChat.set(resolvedChatKey, target);
+      if (!sameBound) {
+        sessionPhaseByChat.delete(resolvedChatKey);
+      }
       return true;
     }
     sessionTargetByChat.set(resolvedChatKey, null);
+    sessionPhaseByChat.delete(resolvedChatKey);
     return false;
+  }
+
+  function notifyVoiceSessionState(chatOrOwnerKey, {
+    phase,
+    reason = null,
+    errorCode = null,
+    error = null,
+  } = {}) {
+    const resolvedChatKey = resolveChatKey(chatOrOwnerKey);
+    if (!resolvedChatKey) return false;
+    if (!sessionTargetByChat.has(resolvedChatKey)) return false;
+    const bound = sessionTargetByChat.get(resolvedChatKey);
+    if (!bound) return false;
+    if (bound.iframeWindow?.closed) {
+      sessionTargetByChat.set(resolvedChatKey, null);
+      sessionPhaseByChat.delete(resolvedChatKey);
+      return false;
+    }
+    const nextPhase = typeof phase === "string" && phase ? phase : null;
+    if (!nextPhase) return false;
+    if (sessionPhaseByChat.get(resolvedChatKey) === nextPhase) return false;
+    const sent = postVoiceStateToTarget(bound, {
+      phase: nextPhase,
+      reason,
+      errorCode,
+      error,
+    });
+    if (sent) {
+      sessionPhaseByChat.set(resolvedChatKey, nextPhase);
+    }
+    return sent;
   }
 
   function hasVoiceSessionTarget(chatOrOwnerKey) {
@@ -429,6 +485,7 @@ export function createVoiceDockStore({
       if (!bound) return false;
       if (bound.iframeWindow?.closed) {
         sessionTargetByChat.set(resolvedChatKey, null);
+        sessionPhaseByChat.delete(resolvedChatKey);
         return false;
       }
       return true;
@@ -448,23 +505,13 @@ export function createVoiceDockStore({
     if (!sessionTargetByChat.has(resolvedChatKey)) return false;
     const bound = sessionTargetByChat.get(resolvedChatKey);
     sessionTargetByChat.delete(resolvedChatKey);
-    if (!bound || !bound.iframeWindow || bound.iframeWindow.closed) return false;
-
-    const payload = buildVoiceStateMessage({
-      targetId: bound.targetId,
+    sessionPhaseByChat.delete(resolvedChatKey);
+    return postVoiceStateToTarget(bound, {
       phase,
       reason,
       errorCode,
       error,
     });
-    if (!payload) return false;
-
-    try {
-      bound.iframeWindow.postMessage(payload, bound.origin);
-      return true;
-    } catch {
-      return false;
-    }
   }
 
   function handleVoiceRequestMessage(data, {
@@ -581,6 +628,7 @@ export function createVoiceDockStore({
     controllerByChat.clear();
     chatKeyByOwner.clear();
     sessionTargetByChat.clear();
+    sessionPhaseByChat.clear();
     clearActiveVoiceTarget("reset");
     notify();
   }
@@ -599,6 +647,7 @@ export function createVoiceDockStore({
     clearBottomPillTargetForThreadSwitch,
     getActiveVoiceTarget,
     beginVoiceSession,
+    notifyVoiceSessionState,
     hasVoiceSessionTarget,
     endVoiceSession,
     handleVoiceTargetMessage,
@@ -620,6 +669,10 @@ export function getVoiceDockStore() {
 
 export function beginActiveVoiceSession(chatOrOwnerKey) {
   return getVoiceDockStore().beginVoiceSession(chatOrOwnerKey);
+}
+
+export function notifyActiveVoiceSessionState(chatOrOwnerKey, options = {}) {
+  return getVoiceDockStore().notifyVoiceSessionState(chatOrOwnerKey, options);
 }
 
 export function hasActiveVoiceSessionTarget(chatOrOwnerKey) {
