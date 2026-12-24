@@ -1034,3 +1034,123 @@ test("mo-vb06ul: usePublishThreadApprovals bridges Keywarden SSH userInputs to t
     },
   ]);
 });
+
+test("mo-vb06ul R1: rejects ordinary questions, previews, message-mode, and unmappable extra options; preserves raw values and clean titles/descriptions", async () => {
+  // R1-F2 false-positive regressions: none of these should be captured as host approvals.
+  const falsePositives = [
+    {
+      requestId: "fp-1",
+      responseCapability: "live",
+      questions: [{
+        id: "deploy_gate",
+        header: "Deploy gate",
+        question: "Should the deploy job need manual approval?",
+        options: [{ label: "Yes, add a gate" }, { label: "No, deploy on green" }],
+      }],
+    },
+    {
+      requestId: "fp-2",
+      responseCapability: "live",
+      questions: [{
+        id: "inbound",
+        header: "Firewall",
+        question: "Default inbound policy?",
+        options: [{ label: "Allow all" }, { label: "Deny all" }],
+      }],
+    },
+    {
+      requestId: "fp-3",
+      responseCapability: "live",
+      questions: [{
+        id: "design",
+        header: "Design review",
+        question: "Is this design right?",
+        options: [{ label: "Approve" }, { label: "Reject" }, { label: "Approve with changes" }],
+      }],
+    },
+    {
+      requestId: "fp-4",
+      responseCapability: "live",
+      questions: [{
+        id: "order",
+        header: "Approval flow",
+        question: "Which part first?",
+        options: [
+          { label: "Acceptance tests first" },
+          { label: "Notification first" },
+          { label: "Cancel button first" },
+        ],
+      }],
+    },
+    // R1-F3: option with preview must remain in the native drawer.
+    {
+      requestId: "fp-preview",
+      responseCapability: "live",
+      questions: [{
+        id: "ssh",
+        header: "Keywarden T3 SSH approval v1",
+        question: "Approve SSH?",
+        options: [
+          { label: "Approve", preview: "ssh hq0 journalctl -u foo" },
+          { label: "Refuse" },
+        ],
+      }],
+    },
+    // R1 minor: message-mode prompts are natively dismissible.
+    {
+      requestId: "fp-message",
+      responseCapability: "message",
+      questions: [{
+        id: "ssh",
+        header: "Keywarden T3 SSH approval v1",
+        question: "Approve SSH?",
+        options: [{ label: "Approve" }, { label: "Refuse" }],
+      }],
+    },
+    // R1 minor: unmappable extra option ("Ask me later") stays in native drawer.
+    {
+      requestId: "fp-extra",
+      responseCapability: "live",
+      questions: [{
+        id: "ssh",
+        header: "Keywarden T3 SSH approval v1",
+        question: "Approve SSH?",
+        options: [
+          { label: "Approve" },
+          { label: "Refuse" },
+          { label: "Ask me later" },
+        ],
+      }],
+    },
+  ];
+
+  for (const candidate of falsePositives) {
+    assert.equal(isApprovalUserInput(candidate), false, `Expected ${candidate.requestId} to stay in native drawer`);
+    assert.equal(serialiseApprovalUserInput(candidate, { chatKey: "hq0:t-1" }), null);
+  }
+
+  // Concise two-option toolless prompt ("Allow 16G" / "Deny") still matches.
+  const conciseRaise = {
+    requestId: "ok-raise",
+    responseCapability: "live",
+    questions: [{
+      id: "mem",
+      header: "Question 1",
+      question: "Allow 16G memory limit?",
+      options: [
+        { label: "Allow 16G", value: "  Allow 16G  ", description: "Allow 16G" },
+        { label: "Deny", value: "Deny", description: "Keep current 8G cap" },
+      ],
+    }],
+  };
+  assert.equal(isApprovalUserInput(conciseRaise), true);
+  const serialised = serialiseApprovalUserInput(conciseRaise, { chatKey: "hq0:t-1" });
+  assert.ok(serialised);
+  // Generic "Question 1" header falls back to "Permission approval".
+  assert.equal(serialised.item.title, "Permission approval");
+  // Repeated description equal to label is skipped; distinct description is kept.
+  assert.equal(serialised.item.reason, "Deny: Keep current 8G cap");
+  // Raw untrimmed opt.value is preserved verbatim.
+  assert.equal(serialised.decisionToAnswerValue.accept, "  Allow 16G  ");
+  assert.equal(serialised.decisionToAnswerValue.decline, "Deny");
+});
