@@ -178,6 +178,7 @@
   max-width: 100%;
   border: 0;
   background: transparent;
+  color-scheme: inherit;
   max-height: min(45dvh, 360px);
   overflow-x: clip;
 }

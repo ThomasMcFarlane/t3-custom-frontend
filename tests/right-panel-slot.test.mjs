@@ -682,3 +682,165 @@ test("mo-fwuy2f: non-OK runtime config response retries cleanly, URL cache track
   });
   assert.equal(unavailableTree.props.children, "Momento is unavailable");
 });
+
+test("mo-ntdih9: RightPanelSurfaceFrame, PinnedWidgetCard, theme store, and CSS enforce theme colorScheme and transparent iframe background", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const path = await import("node:path");
+  const { RightPanelSurfaceFrame } = await import("../src/right-panel-slot.mjs");
+  const {
+    ComposerWidgetSlot,
+    createThemeStore,
+    detectDocumentTheme,
+    injectDefaultColorSchemeMeta,
+  } = await import("../src/composer-widget-slot.mjs");
+  const srcDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src");
+
+  const mockReact = {
+    useRef: (init) => ({ current: init }),
+    useMemo: (fn) => fn(),
+    useEffect: () => {},
+    useState: (init) => [typeof init === "function" ? init() : init, () => {}],
+    useCallback: (fn) => fn,
+    useSyncExternalStore: (_sub, getSnap) => getSnap(),
+  };
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
+  const darkStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+  const lightStore = { subscribe: () => () => {}, getSnapshot: () => "light" };
+
+  // Non-string theme (e.g. accidental function prop) falls back to themeStore ("dark").
+  const darkTree = RightPanelSurfaceFrame({
+    React: mockReact,
+    jsx,
+    surface: { id: "custom-panel:momento", kind: "custom-panel", panelId: "momento", title: "Momento" },
+    visible: true,
+    theme: () => {},
+    themeStore: darkStore,
+    panels: [{ id: "momento", title: "Momento", url: "https://momento.dynacom.dev/embed/panel" }],
+    panelsLoaded: true,
+  });
+  assert.equal(darkTree.props.style.colorScheme, "dark");
+  assert.equal(darkTree.props.children.props.style.colorScheme, "dark");
+  assert.equal(darkTree.props.children.props.style.backgroundColor, "transparent");
+
+  // Light theme store propagates "light" colorScheme and live switches cleanly.
+  let activeTheme = "dark";
+  const listeners = new Set();
+  const mutableStore = {
+    subscribe: (fn) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    getSnapshot: () => activeTheme,
+  };
+  const switchedDark = RightPanelSurfaceFrame({
+    React: mockReact,
+    jsx,
+    surface: { id: "custom-panel:momento", kind: "custom-panel", panelId: "momento", title: "Momento" },
+    visible: true,
+    themeStore: mutableStore,
+    panels: [{ id: "momento", title: "Momento", url: "https://momento.dynacom.dev/embed/panel" }],
+    panelsLoaded: true,
+  });
+  assert.equal(switchedDark.props.style.colorScheme, "dark");
+  activeTheme = "light";
+  const switchedLight = RightPanelSurfaceFrame({
+    React: mockReact,
+    jsx,
+    surface: { id: "custom-panel:momento", kind: "custom-panel", panelId: "momento", title: "Momento" },
+    visible: true,
+    themeStore: mutableStore,
+    panels: [{ id: "momento", title: "Momento", url: "https://momento.dynacom.dev/embed/panel" }],
+    panelsLoaded: true,
+  });
+  assert.equal(switchedLight.props.style.colorScheme, "light");
+  assert.equal(switchedLight.props.children.props.style.colorScheme, "light");
+  assert.equal(switchedLight.props.children.props.style.backgroundColor, "transparent");
+
+  // detectDocumentTheme respects root computed color-scheme for .dark-only hosts (light T3 + dark OS).
+  let hasDarkClass = false;
+  let rootColorScheme = "light";
+  const fakeDoc = {
+    documentElement: {
+      getAttribute: () => null,
+      classList: { contains: (cls) => cls === "dark" && hasDarkClass },
+    },
+  };
+  const fakeWin = {
+    getComputedStyle: () => ({ colorScheme: rootColorScheme, getPropertyValue: () => rootColorScheme }),
+    matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+  };
+  assert.equal(detectDocumentTheme(fakeDoc, fakeWin), "light");
+  hasDarkClass = true;
+  rootColorScheme = "dark";
+  assert.equal(detectDocumentTheme(fakeDoc, fakeWin), "dark");
+
+  // createThemeStore refreshes stale theme when re-attaching after a 0-subscriber gap.
+  const store = createThemeStore({ documentImpl: fakeDoc, windowImpl: fakeWin });
+  assert.equal(store.getSnapshot(), "dark");
+  const unsub1 = store.subscribe(() => {});
+  unsub1();
+  // Theme changes while no subscribers are attached.
+  hasDarkClass = false;
+  rootColorScheme = "light";
+  const unsub2 = store.subscribe(() => {});
+  assert.equal(store.getSnapshot(), "light");
+  unsub2();
+
+  // injectDefaultColorSchemeMeta inserts <meta name="color-scheme" content="light dark"> cleanly.
+  assert.equal(
+    injectDefaultColorSchemeMeta("<!doctype html><html><head><title>x</title></head><body>hi</body></html>"),
+    '<!doctype html><html><head><meta name="color-scheme" content="light dark"><title>x</title></head><body>hi</body></html>',
+  );
+  assert.equal(
+    injectDefaultColorSchemeMeta("<!DOCTYPE html><div>hi</div>"),
+    '<!DOCTYPE html><meta name="color-scheme" content="light dark"><div>hi</div>',
+  );
+  assert.equal(
+    injectDefaultColorSchemeMeta("<div>hi</div>"),
+    '<meta name="color-scheme" content="light dark"><div>hi</div>',
+  );
+  const existingMeta = '<meta name="color-scheme" content="dark"><div>hi</div>';
+  assert.equal(injectDefaultColorSchemeMeta(existingMeta), existingMeta);
+
+  // PinnedWidgetCard applies inline colorScheme/transparent bg and injects color-scheme meta into srcDoc.
+  const pinnedSlot = ComposerWidgetSlot({
+    React: mockReact,
+    jsx,
+    chatKey: "hq0:thr-1",
+    themeStore: lightStore,
+    pinnedStore: {
+      subscribe: () => () => {},
+      getForChat: () => [{
+        widgetId: "html-1",
+        kind: "html",
+        title: "Card",
+        html: "<!doctype html><div>Body</div>",
+        height: 120,
+        collapsed: false,
+      }],
+      toggleCollapsed: () => {},
+      unpin: () => {},
+    },
+    runtimeConfigStore: { subscribe: () => () => {}, getSnapshot: () => [] },
+  });
+  const cardElement = pinnedSlot.props.children[0];
+  const cardTree = cardElement.type(cardElement.props);
+  const pinnedIframe = cardTree.props.children[1];
+  assert.equal(pinnedIframe.props.style.colorScheme, "light");
+  assert.equal(pinnedIframe.props.style.backgroundColor, "transparent");
+  assert.match(pinnedIframe.props.srcDoc, /^<!doctype html><meta name="color-scheme" content="light dark">/i);
+
+  // CSS sheets use color-scheme: inherit (matching .dark-only hosts) and transparent iframe backgrounds.
+  const rightCss = readFileSync(path.join(srcDir, "right-panel-slot.css"), "utf8");
+  assert.match(rightCss, /\.t3-right-panel-surface\s*\{[^}]*background:\s*var\(--background,\s*transparent\)/);
+  assert.match(rightCss, /\.t3-right-panel-surface\s*\{[^}]*color-scheme:\s*inherit/);
+  assert.match(rightCss, /\.t3-right-panel-frame\s*\{[^}]*color-scheme:\s*inherit/);
+  assert.match(rightCss, /\.t3-right-panel-frame\s*\{[^}]*background:\s*transparent/);
+
+  const composerCss = readFileSync(path.join(srcDir, "composer-widget-slot.css"), "utf8");
+  assert.match(composerCss, /\.t3-composer-embed-frame\s*\{[^}]*color-scheme:\s*inherit/);
+  assert.match(composerCss, /\.t3-composer-embed-frame\s*\{[^}]*background:\s*transparent/);
+  assert.match(composerCss, /\.t3-composer-pinned-frame\s*\{[^}]*color-scheme:\s*inherit/);
+  assert.match(composerCss, /\.t3-composer-pinned-frame\s*\{[^}]*background:\s*transparent/);
+});

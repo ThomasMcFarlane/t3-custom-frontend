@@ -361,6 +361,23 @@ export function detectDocumentTheme(
     if (dataTheme === "light" || dataTheme === "dark") return dataTheme;
     if (root.classList?.contains?.("dark")) return "dark";
     if (root.classList?.contains?.("light")) return "light";
+    if (typeof windowImpl?.getComputedStyle === "function") {
+      try {
+        const computed = windowImpl.getComputedStyle(root);
+        const rawScheme = (
+          typeof computed?.colorScheme === "string" && computed.colorScheme.trim()
+            ? computed.colorScheme
+            : computed?.getPropertyValue?.("color-scheme") ?? ""
+        ).trim().toLowerCase();
+        const tokens = rawScheme.split(/\s+/).filter(Boolean);
+        const hasLight = tokens.includes("light");
+        const hasDark = tokens.includes("dark");
+        if (hasDark && !hasLight) return "dark";
+        if (hasLight && !hasDark) return "light";
+      } catch {
+        // Ignore getComputedStyle errors in restricted runtimes.
+      }
+    }
   }
   if (typeof windowImpl?.matchMedia === "function") {
     try {
@@ -404,6 +421,7 @@ export function createThemeStore({
         mediaQuery = null;
       }
     }
+    sync();
   }
 
   function detach() {
@@ -1243,7 +1261,30 @@ function EmbedWidgetFrame({
   });
 }
 
-function PinnedWidgetCard({ jsx, widget, onToggle, onUnpin }) {
+const COLOR_SCHEME_META_TAG = '<meta name="color-scheme" content="light dark">';
+const HAS_COLOR_SCHEME_META_PATTERN = /<meta\b[^>]*\bname\s*=\s*(?:"color-scheme"|'color-scheme'|color-scheme)(?=[\s/>])/i;
+const HEAD_OPEN_TAG_PATTERN = /<head\b[^>]*>/i;
+const DOCTYPE_TAG_PATTERN = /^\s*<!doctype\b[^>]*>/i;
+
+export function injectDefaultColorSchemeMeta(html) {
+  if (typeof html !== "string" || !html) return html;
+  if (HAS_COLOR_SCHEME_META_PATTERN.test(html)) return html;
+  const headMatch = HEAD_OPEN_TAG_PATTERN.exec(html);
+  if (headMatch) {
+    const insertAt = headMatch.index + headMatch[0].length;
+    return `${html.slice(0, insertAt)}${COLOR_SCHEME_META_TAG}${html.slice(insertAt)}`;
+  }
+  const doctypeMatch = DOCTYPE_TAG_PATTERN.exec(html);
+  if (doctypeMatch) {
+    const insertAt = doctypeMatch.index + doctypeMatch[0].length;
+    return `${html.slice(0, insertAt)}${COLOR_SCHEME_META_TAG}${html.slice(insertAt)}`;
+  }
+  return `${COLOR_SCHEME_META_TAG}${html}`;
+}
+
+function PinnedWidgetCard({ jsx, widget, theme = "dark", onToggle, onUnpin }) {
+  const colorScheme = theme === "light" ? "light" : "dark";
+  const srcDoc = injectDefaultColorSchemeMeta(widget.html);
   return jsx("div", {
     className: "t3-composer-pinned-card",
     "data-t3-pinned-widget": widget.widgetId,
@@ -1285,8 +1326,12 @@ function PinnedWidgetCard({ jsx, widget, onToggle, onUnpin }) {
         sandbox: "allow-scripts",
         referrerPolicy: "no-referrer",
         title: widget.title,
-        srcDoc: widget.html,
-        style: { height: `${Math.max(MIN_WIDGET_HEIGHT, widget.height)}px` },
+        srcDoc,
+        style: {
+          height: `${Math.max(MIN_WIDGET_HEIGHT, widget.height)}px`,
+          colorScheme,
+          backgroundColor: "transparent",
+        },
       }, "frame"),
     ],
   });
@@ -1373,6 +1418,7 @@ export function ComposerWidgetSlot({
         : jsx(PinnedWidgetCard, {
             jsx,
             widget,
+            theme,
             onToggle: () => pinnedStore.toggleCollapsed(chatKey, widget.widgetId),
             onUnpin: () => pinnedStore.unpin(chatKey, widget.widgetId),
           }, `pinned:${widget.widgetId}`)

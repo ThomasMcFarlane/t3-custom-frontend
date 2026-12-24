@@ -13,7 +13,8 @@
   max-width: 100%;
   overflow-x: clip;
   overflow-y: hidden;
-  background: transparent;
+  background: var(--background, transparent);
+  color-scheme: inherit;
   box-sizing: border-box;
 }
 
