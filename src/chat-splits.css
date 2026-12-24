@@ -1094,6 +1094,15 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   margin-top: 4px;
 }
 
+li[role="option"] {
+  scroll-margin-top: calc(
+    var(--t3-inbox-offset, 0px) +
+    var(--t3-multiselect-offset, 0px) +
+    (var(--t3-pinned-header-count, 0) + 1) * var(--t3-section-header-h, 2rem) +
+    4px
+  );
+}
+
 [data-t3-search-highlighted="true"] {
   border-radius: 6px;
   outline: 1.5px solid color-mix(in srgb, var(--ring, var(--primary, #60a5fa)) 70%, transparent);

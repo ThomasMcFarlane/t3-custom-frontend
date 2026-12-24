@@ -148,6 +148,7 @@ export function filterSearchCandidatePool(threads, { scopedProjectKeys = null } 
     const lineage = thread.lineage ?? thread.source?.lineage;
     if (lineage?.sideChat === true) continue;
     if (
+      lineage?.workflowStep === true ||
       lineage?.kind === "workflow" ||
       lineage?.kind === "workflow_step" ||
       lineage?.relationshipToParent === "workflow"

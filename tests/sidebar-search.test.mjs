@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
   buildVisibleSearchNavThreads,
@@ -429,18 +430,31 @@ test("mo-vjkx3m R1: patched onThreadClick/onThreadActivate use Gi and TJ.getStat
   assert.match(src, /!isNestedChildShelf\(inTrialShelf\)&&trialSearchNav\.keyToIndex\.has\(i\)/);
 });
 
-test("mo-vjkx3m R2: filterSearchCandidatePool keeps delegated, subagent, and archived threads while respecting project scope and exclusions", () => {
+test("mo-vjkx3m R2/R3: filterSearchCandidatePool keeps delegated, subagent, and archived threads while respecting project scope and upstream exclusions", () => {
   const delegatedOrch = { environmentId: "hq0", projectId: "p1", id: "t1", title: "Zebra Orchestrator", delegatedFrom: { threadId: "inbox" } };
   const subagent = { environmentId: "hq0", projectId: "p1", id: "thread:delegated-task:1", title: "Zebra subagent" };
   const archivedP1 = { environmentId: "hq0", projectId: "p1", id: "t-arch-1", title: "Zebra archived 1", archivedAt: 1700000000 };
   const archivedP2 = { environmentId: "hq0", projectId: "p2", id: "t-arch-2", title: "Zebra archived 2", archivedAt: 1700000001 };
   const sideChat = { environmentId: "hq0", projectId: "p1", id: "t-side", title: "Zebra side", lineage: { sideChat: true } };
-  const workflow = { environmentId: "hq0", projectId: "p1", id: "t-wf", title: "Zebra workflow", lineage: { kind: "workflow_step" } };
+  const workflowNull = {
+    environmentId: "hq0",
+    projectId: "p1",
+    id: "t-wf-null",
+    title: "Zebra workflow null",
+    lineage: { parentThreadId: "t1", relationshipToParent: null, rootThreadId: "t1", workflowStep: true },
+  };
+  const workflowSubagent = {
+    environmentId: "hq0",
+    projectId: "p1",
+    id: "t-wf-sub",
+    title: "Zebra workflow subagent",
+    lineage: { parentThreadId: "t1", relationshipToParent: "subagent", rootThreadId: "t1", workflowStep: true },
+  };
   const departed = { environmentId: "hq0", projectId: "p1", id: "t-dep", title: "Zebra departed", handoff: { state: "departed" } };
 
-  const all = [delegatedOrch, subagent, archivedP1, archivedP2, sideChat, workflow, departed];
+  const all = [delegatedOrch, subagent, archivedP1, archivedP2, sideChat, workflowNull, workflowSubagent, departed];
 
-  // Unscoped (En === null): keeps delegated orchestrator, subagent, and BOTH archived threads; drops side/workflow/departed.
+  // Unscoped (En === null): keeps delegated orchestrator, subagent, and BOTH archived threads; drops side/workflowStep/departed.
   const unscoped = filterSearchCandidatePool(all, { scopedProjectKeys: null });
   assert.deepEqual(
     unscoped.map((t) => t.id),
@@ -453,4 +467,8 @@ test("mo-vjkx3m R2: filterSearchCandidatePool keeps delegated, subagent, and arc
     scoped.map((t) => t.id),
     ["t1", "thread:delegated-task:1", "t-arch-1"],
   );
+
+  // R3-S1: search option rows declare scroll-margin-top to clear sticky headers on ArrowUp.
+  const css = readFileSync(new URL("../src/chat-splits.css", import.meta.url), "utf8");
+  assert.match(css, /li\[role="option"\]\s*\{[^}]*scroll-margin-top:/s);
 });
