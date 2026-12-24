@@ -87,6 +87,8 @@ export function serialiseHostApproval(
     responseCapability,
     canRespond,
     isResponding: Boolean(isResponding),
+    fullAccessOverride: Boolean(approval.fullAccessOverride),
+    supportsFeedback: Boolean(approval.supportsFeedback),
     ...(options ? { options } : {}),
   });
 }
@@ -120,11 +122,22 @@ export function isHostApprovalsReadyMessage(data) {
 }
 
 function isAllowedDecisionForApproval(approval, decision) {
-  if (ALLOWED_DECISION_SET.has(decision)) return true;
-  if (Array.isArray(approval?.options)) {
+  if (Array.isArray(approval?.options) && approval.options.length > 0) {
     return approval.options.some((opt) => opt && opt.decision === decision);
   }
-  return false;
+  return ALLOWED_DECISION_SET.has(decision);
+}
+
+function extractMessageFromValue(value) {
+  if (!value) return null;
+  if (value instanceof Error && value.message) return value.message;
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (typeof value === "object") {
+    if (typeof value.message === "string" && value.message.trim()) return value.message.trim();
+    const nested = value.error ?? value.defect ?? null;
+    if (nested) return extractMessageFromValue(nested);
+  }
+  return null;
 }
 
 function extractRpcError(result) {
@@ -134,10 +147,14 @@ function extractRpcError(result) {
   if (result._tag === "Failure") {
     const cause = result.cause;
     if (cause && typeof cause === "object") {
-      const err = cause.error ?? cause.defect ?? null;
-      if (err instanceof Error && err.message) return err.message;
-      if (typeof err === "string" && err.trim()) return err.trim();
-      if (err && typeof err.message === "string" && err.message.trim()) return err.message.trim();
+      const direct = extractMessageFromValue(cause.error ?? cause.defect ?? null);
+      if (direct) return direct;
+      if (Array.isArray(cause.reasons)) {
+        for (const reason of cause.reasons) {
+          const msg = extractMessageFromValue(reason);
+          if (msg) return msg;
+        }
+      }
     }
     return "Failed to submit approval decision.";
   }
@@ -156,6 +173,8 @@ export function createHostApprovalsStore() {
   const childSources = new Map();
   // Cached merged frozen arrays per chatKey for referential stability in useSyncExternalStore.
   const mergedCache = new Map();
+  // Guard against duplicate concurrent submissions for the same requestId.
+  const inFlightRequests = new Set();
 
   const getActiveOwnerEntry = (sourceMap, chatKey) => {
     const owners = sourceMap.get(chatKey);
@@ -340,6 +359,7 @@ export function createHostApprovalsStore() {
     feedback = undefined,
   } = {}) => {
     const ownerKey = cleanString(owningChatKey);
+    const hasExplicitTarget = targetChatKey !== null && targetChatKey !== undefined;
     const targetKey = cleanString(targetChatKey);
     const reqId = cleanString(requestId);
     const dec = cleanString(decision);
@@ -353,6 +373,13 @@ export function createHostApprovalsStore() {
     if (!ownerKey) {
       return buildApprovalResultMessage({ requestId: reqId, ok: false, error: "No active thread context." });
     }
+    if (hasExplicitTarget && !targetKey) {
+      return buildApprovalResultMessage({ requestId: reqId, ok: false, error: "Invalid approval target chatKey." });
+    }
+    if (feedback !== undefined && feedback !== null && typeof feedback !== "string") {
+      return buildApprovalResultMessage({ requestId: reqId, ok: false, error: "Invalid approval feedback." });
+    }
+    const normalisedFeedback = typeof feedback === "string" ? feedback : undefined;
 
     // Only allow resolving approvals that belong to owningChatKey's active thread
     // or owningChatKey's child approval tray (strict multi-pane isolation).
@@ -419,6 +446,14 @@ export function createHostApprovalsStore() {
       });
     }
 
+    if (matchedApproval.isResponding || inFlightRequests.has(reqId)) {
+      return buildApprovalResultMessage({
+        requestId: reqId,
+        ok: false,
+        error: "Approval decision is already being submitted.",
+      });
+    }
+
     if (typeof matchedRespond !== "function") {
       return buildApprovalResultMessage({
         requestId: reqId,
@@ -427,8 +462,9 @@ export function createHostApprovalsStore() {
       });
     }
 
+    inFlightRequests.add(reqId);
     try {
-      const result = await matchedRespond(reqId, dec, feedback, matchedApproval);
+      const result = await matchedRespond(reqId, dec, normalisedFeedback, matchedApproval);
       const err = extractRpcError(result);
       if (err) {
         return buildApprovalResultMessage({ requestId: reqId, ok: false, error: err });
@@ -447,6 +483,8 @@ export function createHostApprovalsStore() {
         ok: false,
         error: err instanceof Error && err.message ? err.message : "Failed to submit approval decision.",
       });
+    } finally {
+      inFlightRequests.delete(reqId);
     }
   };
 
@@ -644,4 +682,62 @@ export function usePublishChildApprovals(
       store.clearChildApprovals(parentChatKey, token);
     };
   }, [store, parentChatKey]);
+}
+
+function ChildEnvPermissionWatcher({ React, envId, useCanOperate, onPermissionChange }) {
+  const { useEffect } = React;
+  const allowed = Boolean(typeof useCanOperate === "function" ? useCanOperate(envId) : true);
+  useEffect(() => {
+    onPermissionChange(envId, allowed);
+  }, [envId, allowed, onPermissionChange]);
+  return null;
+}
+
+export function TrialChildApprovalsBridge({
+  React,
+  jsx,
+  parentChatKey = null,
+  entries = EMPTY_APPROVALS,
+  useCanOperate = null,
+  fallbackCanOperateEnv = null,
+  respondRpc = null,
+  store = getHostApprovalsStore(),
+}) {
+  const { useCallback, useState } = React;
+  const [envPermissions, setEnvPermissions] = useState(() => ({}));
+  const handlePermissionChange = useCallback((envId, allowed) => {
+    setEnvPermissions((prev) => (prev[envId] === allowed ? prev : { ...prev, [envId]: allowed }));
+  }, []);
+
+  const uniqueEnvIds = [];
+  const seenEnvs = new Set();
+  if (Array.isArray(entries)) {
+    for (const entry of entries) {
+      const envId = cleanString(entry?.thread?.environmentId);
+      if (!envId || seenEnvs.has(envId)) continue;
+      seenEnvs.add(envId);
+      uniqueEnvIds.push(envId);
+    }
+  }
+
+  usePublishChildApprovals(React, {
+    parentChatKey,
+    entries,
+    canOperateEnv: (envId) => {
+      if (Object.prototype.hasOwnProperty.call(envPermissions, envId)) {
+        return Boolean(envPermissions[envId]);
+      }
+      return typeof fallbackCanOperateEnv === "function" ? Boolean(fallbackCanOperateEnv(envId)) : true;
+    },
+    respondRpc,
+    store,
+  });
+
+  if (typeof jsx !== "function" || uniqueEnvIds.length === 0) return null;
+  return uniqueEnvIds.map((envId) => jsx(ChildEnvPermissionWatcher, {
+    React,
+    envId,
+    useCanOperate,
+    onPermissionChange: handlePermissionChange,
+  }, envId));
 }

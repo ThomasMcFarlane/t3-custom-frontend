@@ -77,7 +77,7 @@ class PatcherTests(unittest.TestCase):
         chat_prefix = bundles[1][2]
         timeline_prefix = bundles[2][2]
         self.assertIn("usePublishThreadApprovals", chat_prefix)
-        self.assertIn("usePublishChildApprovals", chat_prefix)
+        self.assertIn("TrialChildApprovalsBridge", chat_prefix)
         self.assertIn("useHostApprovalsReady", chat_prefix)
         self.assertIn("useHostApprovalsReady", timeline_prefix)
 

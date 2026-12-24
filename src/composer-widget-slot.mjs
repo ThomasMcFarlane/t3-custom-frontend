@@ -1853,13 +1853,27 @@ function EmbedWidgetFrame({
   );
   const frameSrcRef = useRef(frameSrc.src);
   frameSrcRef.current = frameSrc.src;
+  const approvalLoadStateRef = useRef({
+    src: frameSrc.src,
+    hasLoadedOnce: false,
+    readyForNextLoad: false,
+    readyConsumedForCurrentLoad: false,
+  });
+  if (approvalLoadStateRef.current.src !== frameSrc.src) {
+    approvalLoadStateRef.current = {
+      src: frameSrc.src,
+      hasLoadedOnce: false,
+      readyForNextLoad: false,
+      readyConsumedForCurrentLoad: false,
+    };
+  }
 
   useEffect(() => {
     if (!widget.isDefault) return;
     hostApprovalsStore?.setFrameStatus?.(approvalFrameIdRef.current, {
       chatKey: context.chatKey,
       ready: hostApprovalsSupported,
-      active: !forceHidden && !suspendContext,
+      active: !forceHidden && !suspendContext && Boolean(state.visible),
     });
   }, [
     hostApprovalsStore,
@@ -1868,6 +1882,7 @@ function EmbedWidgetFrame({
     hostApprovalsSupported,
     forceHidden,
     suspendContext,
+    state.visible,
   ]);
 
   useEffect(() => {
@@ -2026,6 +2041,14 @@ function EmbedWidgetFrame({
           if (activeWidget.isDefault) {
             const supports = isHostApprovalsReadyMessage(readyData);
             const currentSrc = frameSrcRef.current;
+            const loadState = approvalLoadStateRef.current;
+            if (loadState.src === currentSrc) {
+              if (!loadState.hasLoadedOnce || loadState.readyConsumedForCurrentLoad) {
+                loadState.readyForNextLoad = true;
+              } else {
+                loadState.readyConsumedForCurrentLoad = true;
+              }
+            }
             setHostApprovalsSupport((prev) => (
               prev.src === currentSrc && prev.supported === supports
                 ? prev
@@ -2105,6 +2128,35 @@ function EmbedWidgetFrame({
     };
   }, [widget.origin, widget.widgetId, postContext, postHostApprovals, voiceDockStore, hostApprovalsStore]);
 
+  const handleIframeLoad = useCallback(() => {
+    if (widget.isDefault) {
+      const currentSrc = frameSrcRef.current;
+      const loadState = approvalLoadStateRef.current;
+      if (loadState.src !== currentSrc) {
+        approvalLoadStateRef.current = {
+          src: currentSrc,
+          hasLoadedOnce: true,
+          readyForNextLoad: false,
+          readyConsumedForCurrentLoad: false,
+        };
+        setHostApprovalsSupport((prev) => (
+          prev.src === currentSrc && !prev.supported ? prev : { src: currentSrc, supported: false }
+        ));
+      } else if (loadState.readyForNextLoad) {
+        loadState.hasLoadedOnce = true;
+        loadState.readyForNextLoad = false;
+        loadState.readyConsumedForCurrentLoad = true;
+      } else {
+        loadState.hasLoadedOnce = true;
+        loadState.readyConsumedForCurrentLoad = false;
+        setHostApprovalsSupport((prev) => (
+          prev.src === currentSrc && !prev.supported ? prev : { src: currentSrc, supported: false }
+        ));
+      }
+    }
+    postContext();
+  }, [widget.isDefault, postContext]);
+
   const effectiveVisible = !forceHidden && state.visible;
   const accessibleTitle = state.title ?? widget.title ?? widget.widgetId;
   const canUnpin = !widget.isDefault && typeof onUnpin === "function";
@@ -2125,7 +2177,7 @@ function EmbedWidgetFrame({
         referrerPolicy: "no-referrer",
         "data-t3-composer-embed": widget.widgetId,
         "data-t3-composer-embed-origin": widget.origin,
-        onLoad: postContext,
+        onLoad: handleIframeLoad,
         style: {
           height: effectiveVisible ? `${Math.max(MIN_WIDGET_HEIGHT, state.height)}px` : "0px",
           colorScheme,
@@ -2187,7 +2239,7 @@ function WarmEmbedOverlayItem({
   untaggedStateGraceMs,
   box,
 }) {
-  const { useCallback, useEffect, useRef, useState, useSyncExternalStore } = React;
+  const { useCallback, useEffect, useRef, useState } = React;
   const useLayoutEffectHook = React.useLayoutEffect ?? useEffect;
   const [rect, setRect] = useState(null);
   const lastWidthRef = useRef(0);
@@ -2662,6 +2714,7 @@ export function ComposerWidgetSlot({
   embedStateCache = getEmbedWidgetStateCache(),
   warmEmbedRegistry = getWarmEmbedHostRegistry(),
   voiceDockStore = getVoiceDockStore(),
+  hostApprovalsStore = getHostApprovalsStore(),
   viewportJoinStore = getViewportJoinStore(),
   openThread = undefined,
   now = () => Date.now(),
@@ -2893,6 +2946,7 @@ export function ComposerWidgetSlot({
         openThread,
         embedStateCache,
         voiceDockStore,
+        hostApprovalsStore,
         now,
         untaggedStateGraceMs,
       }, widget.isDefault ? `embed:default:${widget.widgetId}` : `embed:${chatKey}:${widget.widgetId}`);
