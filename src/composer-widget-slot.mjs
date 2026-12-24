@@ -1849,9 +1849,10 @@ function WarmEmbedOverlayItem({
   untaggedStateGraceMs,
   box,
 }) {
-  const { useCallback, useEffect, useState } = React;
+  const { useCallback, useEffect, useRef, useState } = React;
   const useLayoutEffectHook = React.useLayoutEffect ?? useEffect;
   const [rect, setRect] = useState(null);
+  const lastWidthRef = useRef(0);
   const [reportedVisible, setReportedVisible] = useState(() => {
     const cached = embedStateCache?.get?.(context.chatKey, widget.widgetId);
     return Boolean(cached?.visible);
@@ -1870,18 +1871,63 @@ function WarmEmbedOverlayItem({
       if (
         !placeholderEl
         || !layerEl
+        || placeholderEl.isConnected === false
         || typeof placeholderEl.getBoundingClientRect !== "function"
         || typeof layerEl.getBoundingClientRect !== "function"
       ) {
+        setRect(null);
+        return;
+      }
+      const containerEl = layerEl.closest?.(".t3-split-root") ?? layerEl;
+      if (typeof containerEl.getBoundingClientRect !== "function") {
+        setRect(null);
         return;
       }
       const pRect = placeholderEl.getBoundingClientRect();
-      const lRect = layerEl.getBoundingClientRect();
+      const lRect = containerEl.getBoundingClientRect();
+      const rawWidth = Math.max(0, Math.round(pRect.width * 100) / 100);
+      const rawHeight = Math.max(0, Math.round(pRect.height * 100) / 100);
+      if (rawWidth > 0) {
+        lastWidthRef.current = rawWidth;
+      }
+      if (rawWidth <= 0 || rawHeight <= 0) {
+        setRect(null);
+        return;
+      }
+
+      let clipPath = null;
+      const clipHost = placeholderEl.closest?.("[data-t3-split-chat]")
+        ?? placeholderEl.closest?.(".t3-split-pane")
+        ?? null;
+      if (clipHost && typeof clipHost.getBoundingClientRect === "function") {
+        const hRect = clipHost.getBoundingClientRect();
+        const pRight = pRect.right ?? (pRect.left + pRect.width);
+        const pBottom = pRect.bottom ?? (pRect.top + pRect.height);
+        const hRight = hRect.right ?? (hRect.left + hRect.width);
+        const hBottom = hRect.bottom ?? (hRect.top + hRect.height);
+        const visLeft = Math.max(pRect.left, hRect.left);
+        const visRight = Math.min(pRight, hRight);
+        const visTop = Math.max(pRect.top, hRect.top);
+        const visBottom = Math.min(pBottom, hBottom);
+        if (visRight <= visLeft || visBottom <= visTop) {
+          setRect(null);
+          return;
+        }
+        const clipTop = Math.max(0, Math.round((visTop - pRect.top) * 100) / 100);
+        const clipRight = Math.max(0, Math.round((pRight - visRight) * 100) / 100);
+        const clipBottom = Math.max(0, Math.round((pBottom - visBottom) * 100) / 100);
+        const clipLeft = Math.max(0, Math.round((visLeft - pRect.left) * 100) / 100);
+        if (clipTop > 0 || clipRight > 0 || clipBottom > 0 || clipLeft > 0) {
+          clipPath = `inset(${clipTop}px ${clipRight}px ${clipBottom}px ${clipLeft}px)`;
+        }
+      }
+
       const next = {
         left: Math.round((pRect.left - lRect.left) * 100) / 100,
         top: Math.round((pRect.top - lRect.top) * 100) / 100,
-        width: Math.max(0, Math.round(pRect.width * 100) / 100),
-        height: Math.max(0, Math.round(pRect.height * 100) / 100),
+        width: rawWidth,
+        height: rawHeight,
+        clipPath,
       };
       setRect((prev) => (
         prev
@@ -1889,6 +1935,7 @@ function WarmEmbedOverlayItem({
         && prev.top === next.top
         && prev.width === next.width
         && prev.height === next.height
+        && prev.clipPath === next.clipPath
           ? prev
           : next
       ));
@@ -1932,7 +1979,8 @@ function WarmEmbedOverlayItem({
           depth += 1;
         }
       }
-      if (layerRef.current) resizeObserver.observe(layerRef.current);
+      const splitRootEl = layerRef.current?.closest?.(".t3-split-root") ?? null;
+      if (splitRootEl) resizeObserver.observe(splitRootEl);
     }
 
     const mutationTarget = paneHost ?? placeholderEl?.parentElement ?? null;
@@ -1982,22 +2030,38 @@ function WarmEmbedOverlayItem({
     box?.height,
   ]);
 
-  const overlayStyle = rect && rect.width > 0
+  const hasMeasuredRect = Boolean(
+    placeholderEl
+    && placeholderEl.isConnected !== false
+    && rect
+    && rect.width > 0
+    && rect.height > 0,
+  );
+  const effectiveVisible = itemVisible && hasMeasuredRect;
+  const hiddenWidth = lastWidthRef.current > 0 ? `${lastWidthRef.current}px` : "100%";
+  const overlayStyle = effectiveVisible
     ? {
         left: `${rect.left}px`,
         top: `${rect.top}px`,
         width: `${rect.width}px`,
+        height: `${rect.height}px`,
+        ...(rect.clipPath ? { clipPath: rect.clipPath } : {}),
+        pointerEvents: "auto",
       }
     : {
         left: "0px",
         top: "0px",
-        width: "100%",
+        width: hiddenWidth,
+        height: "0px",
+        pointerEvents: "none",
       };
 
   return jsx("div", {
     className: "t3-warm-embed-item",
     "data-t3-warm-embed-widget": widget.widgetId,
-    "data-visible": itemVisible ? "true" : "false",
+    "data-visible": effectiveVisible ? "true" : "false",
+    "aria-hidden": !effectiveVisible || undefined,
+    inert: !effectiveVisible || undefined,
     style: overlayStyle,
     children: jsx(EmbedWidgetFrame, {
       React,
@@ -2085,14 +2149,9 @@ export function WarmComposerEmbedLayer({
     theme,
   };
 
-  const layerStyle = box
-    ? {
-        left: `${box.x}%`,
-        top: `${box.y}%`,
-        width: `${box.width}%`,
-        height: `${box.height}%`,
-      }
-    : undefined;
+  const layerStyle = {
+    pointerEvents: "none",
+  };
 
   const isPaneActive = Boolean(paneVisible && !modalOpen);
 
