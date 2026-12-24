@@ -560,7 +560,7 @@ test("manual Reload now falls back to window.location.reload when deferred run()
   guard.uninstall();
 });
 
-test("mo-9lgv8c: allowChunkReload enforces cooldown across repeated rollouts and ignores legacy static version strings", () => {
+test("mo-9lgv8c: allowChunkReload enforces cooldown, deduplicates same failing chunk key, and ignores legacy static version strings", () => {
   const store = new Map();
   const storage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
@@ -575,28 +575,42 @@ test("mo-9lgv8c: allowChunkReload enforces cooldown across repeated rollouts and
     allowChunkReload(() => storage, () => { reloads += 1; }, "t3code:chunk-load-reloaded", {
       cooldownMs: DEFAULT_CHUNK_RELOAD_COOLDOWN_MS,
       now: () => clock,
+      chunkKey: new Error("Failed to fetch dynamically imported module: https://t3.dynacom.dev/assets/DiffPanel-v1.js"),
     }),
     true,
   );
   assert.equal(reloads, 1);
 
-  // Within cooldown window -> suppressed to prevent reload loops.
+  // Within cooldown window -> suppressed even for a different chunk.
   clock += 5_000;
   assert.equal(
     allowChunkReload(() => storage, () => { reloads += 1; }, "t3code:chunk-load-reloaded", {
       cooldownMs: DEFAULT_CHUNK_RELOAD_COOLDOWN_MS,
       now: () => clock,
+      chunkKey: new Error("Failed to fetch dynamically imported module: https://t3.dynacom.dev/assets/FilesPanel-v1.js"),
     }),
     false,
   );
   assert.equal(reloads, 1);
 
-  // After cooldown window expires -> allows recovery on a later frontend deploy.
+  // After cooldown expires -> the SAME failing chunk must NOT trigger a reload loop!
   clock += DEFAULT_CHUNK_RELOAD_COOLDOWN_MS;
   assert.equal(
     allowChunkReload(() => storage, () => { reloads += 1; }, "t3code:chunk-load-reloaded", {
       cooldownMs: DEFAULT_CHUNK_RELOAD_COOLDOWN_MS,
       now: () => clock,
+      chunkKey: new Error("Failed to fetch dynamically imported module: https://t3.dynacom.dev/assets/DiffPanel-v1.js"),
+    }),
+    false,
+  );
+  assert.equal(reloads, 1);
+
+  // After cooldown expires -> a DIFFERENT failing chunk (e.g. next deploy hash) DOES trigger recovery.
+  assert.equal(
+    allowChunkReload(() => storage, () => { reloads += 1; }, "t3code:chunk-load-reloaded", {
+      cooldownMs: DEFAULT_CHUNK_RELOAD_COOLDOWN_MS,
+      now: () => clock,
+      chunkKey: new Error("Failed to fetch dynamically imported module: https://t3.dynacom.dev/assets/DiffPanel-v2.js"),
     }),
     true,
   );

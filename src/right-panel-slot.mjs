@@ -640,7 +640,6 @@ const CHUNK_LOAD_ERROR_PATTERNS = [
   "Unable to preload CSS",
   "Loading chunk",
   "ChunkLoadError",
-  "reading 'default'",
 ];
 
 export function isChunkLoadError(error) {
@@ -695,19 +694,24 @@ function getRightPanelErrorBoundaryClass(React) {
             ? surface.kind.trim()
             : "Panel";
         const heading = isChunkErr
-          ? `Update needed for ${surfaceLabel}`
+          ? `Reload needed for ${surfaceLabel}`
           : `${surfaceLabel} failed to load`;
         const detail = isChunkErr
-          ? "A newer T3 frontend was deployed while this tab stayed open. Your chat and draft are safe."
+          ? "This panel could not load its bundle (a newer T3 frontend may have been deployed or the network dropped). Your chat and draft are safe."
           : "This side panel hit an error. Your chat and draft are safe.";
-        const actions = [
-          jsx("button", {
-            key: "retry",
-            type: "button",
-            className: "t3-right-panel-error-btn",
-            onClick: () => this.setState({ error: null }),
-            children: "Retry",
-          }),
+        const actions = [];
+        if (!isChunkErr) {
+          actions.push(
+            jsx("button", {
+              key: "retry",
+              type: "button",
+              className: "t3-right-panel-error-btn",
+              onClick: () => this.setState({ error: null }),
+              children: "Retry",
+            }),
+          );
+        }
+        actions.push(
           jsx("button", {
             key: "reload",
             type: "button",
@@ -721,14 +725,14 @@ function getRightPanelErrorBoundaryClass(React) {
             },
             children: "Reload app",
           }),
-        ];
+        );
         if (typeof onCloseSurface === "function") {
           actions.push(
             jsx("button", {
               key: "close",
               type: "button",
               className: "t3-right-panel-error-btn",
-              onClick: () => onCloseSurface(),
+              onClick: () => onCloseSurface(surface),
               children: "Close panel",
             }),
           );

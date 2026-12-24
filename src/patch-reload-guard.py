@@ -78,8 +78,8 @@ def patch_preload_helper_reload(code: str) -> str:
     ver_replacement = (
         f"var {key_var}=`t3code:chunk-load-reloaded`;"
         f"function {fn_name}({storage_arg}=()=>window.sessionStorage,"
-        f"{reload_arg}=()=>window.location.reload(),{ver_arg}=`0`){{"
-        f"return trialAllowChunkReload({storage_arg},{reload_arg},{key_var})}}"
+        f"{reload_arg}=()=>window.location.reload(),{ver_arg}=``){{"
+        f"return trialAllowChunkReload({storage_arg},{reload_arg},{key_var},{{chunkKey:{ver_arg}}})}}"
     )
     code = code[: ver_match.start()] + ver_replacement + code[ver_match.end() :]
 
@@ -88,16 +88,16 @@ def patch_preload_helper_reload(code: str) -> str:
         match.groups()
     )
     replacement = (
-        f"function {trigger_fn}(){{"
-        f"const trialRes=trialGuardedReload(()=>({reload_once_fn}()?({state_var}.reloadScheduled=!0,!0):!1),{{reason:`vite:preloadError`}});"
+        f"function {trigger_fn}(trialPayload){{"
+        f"const trialRes=trialGuardedReload(()=>({reload_once_fn}(void 0,void 0,trialPayload)?({state_var}.reloadScheduled=!0,!0):!1),{{reason:`vite:preloadError`}});"
         f"return Boolean(trialRes.reloaded&&trialRes.result)}}"
         f"function {install_fn}(){{"
         f"trialGetSharedReloadGuard();"
         f"window.addEventListener(`vite:preloadError`,{ev_var}=>{{"
         f"let {payload_var}={ev_var}.payload;"
         f"{depth_var}>0&&typeof {payload_var}==`object`&&{payload_var}?"
-        f"setTimeout(()=>{{(!{ignored_set}.has({payload_var})||{forced_set}.has({payload_var}))&&{trigger_fn}()}},0):"
-        f"{trigger_fn}()&&{ev_var}.preventDefault()}})}}"
+        f"setTimeout(()=>{{(!{ignored_set}.has({payload_var})||{forced_set}.has({payload_var}))&&{trigger_fn}({payload_var})}},0):"
+        f"{trigger_fn}({payload_var})&&{ev_var}.preventDefault()}})}}"
     )
     code = code[: match.start()] + replacement + code[match.end() :]
 

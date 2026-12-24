@@ -20,12 +20,48 @@ export const DEFAULT_IDLE_RELOAD_DELAY_MS = 2_000;
 export const DEFAULT_POLL_INTERVAL_MS = 1_000;
 export const DEFAULT_CHUNK_RELOAD_COOLDOWN_MS = 15_000;
 export const RELOAD_BANNER_ID = "t3-reload-guard-banner";
+const MAX_FAILED_CHUNK_KEYS = 20;
+
+function normaliseChunkKey(chunkKey) {
+  if (typeof chunkKey === "string") return chunkKey.trim().slice(0, 512);
+  if (chunkKey && typeof chunkKey === "object") {
+    const candidate =
+      typeof chunkKey.href === "string"
+        ? chunkKey.href
+        : typeof chunkKey.url === "string"
+          ? chunkKey.url
+          : typeof chunkKey.message === "string"
+            ? chunkKey.message
+            : "";
+    return candidate.trim().slice(0, 512);
+  }
+  return "";
+}
+
+function readChunkReloadState(raw) {
+  if (raw === null || raw === "") {
+    return { ts: NaN, keys: [] };
+  }
+  if (raw.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(raw);
+      const ts = Number(parsed?.ts);
+      const keys = Array.isArray(parsed?.keys)
+        ? parsed.keys.filter((item) => typeof item === "string" && item.length > 0).slice(-MAX_FAILED_CHUNK_KEYS)
+        : [];
+      return { ts, keys };
+    } catch {
+      return { ts: NaN, keys: [] };
+    }
+  }
+  return { ts: Number(raw), keys: [] };
+}
 
 export function allowChunkReload(
   getStorage = () => globalThis.window?.sessionStorage,
   triggerReload = () => globalThis.window?.location?.reload?.(),
   storageKey = "t3code:chunk-load-reloaded",
-  { cooldownMs = DEFAULT_CHUNK_RELOAD_COOLDOWN_MS, now = () => Date.now() } = {},
+  { cooldownMs = DEFAULT_CHUNK_RELOAD_COOLDOWN_MS, now = () => Date.now(), chunkKey = "" } = {},
 ) {
   let storage;
   try {
@@ -34,8 +70,11 @@ export function allowChunkReload(
       return false;
     }
     const currentTime = now();
-    const raw = storage.getItem(storageKey);
-    const lastTs = raw !== null && raw !== "" ? Number(raw) : NaN;
+    const { ts: lastTs, keys: seenKeys } = readChunkReloadState(storage.getItem(storageKey));
+    const normalizedKey = normaliseChunkKey(chunkKey);
+    if (normalizedKey && seenKeys.includes(normalizedKey)) {
+      return false;
+    }
     if (
       Number.isFinite(lastTs) &&
       lastTs > 0 &&
@@ -44,7 +83,10 @@ export function allowChunkReload(
     ) {
       return false;
     }
-    storage.setItem(storageKey, String(currentTime));
+    const nextKeys = normalizedKey
+      ? [...seenKeys, normalizedKey].slice(-MAX_FAILED_CHUNK_KEYS)
+      : seenKeys;
+    storage.setItem(storageKey, JSON.stringify({ ts: currentTime, keys: nextKeys }));
   } catch {
     return false;
   }
