@@ -29,7 +29,8 @@
   gap: 0;
 }
 
-.t3-composer-widget-slot[data-voice-dock-active="true"][data-has-expanded="true"] {
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-has-expanded="true"],
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-has-pinned="true"] {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
@@ -81,6 +82,11 @@
  * dock's separate outer chrome and merge it as the right-hand Voice section of
  * the exact same pill with a subtle vertical divider. */
 @media (min-width: 481px) {
+  .t3-composer-widget-slot[data-voice-dock-active="true"][data-has-pinned="true"] .t3-composer-pill-widgets {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
   .t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-joined="true"] {
     gap: 0;
   }
@@ -267,7 +273,14 @@
   -webkit-app-region: no-drag !important;
 }
 
-.t3-composer-embed-unpin {
+.t3-composer-embed-item[data-pinned="true"] {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card, var(--background));
+}
+
+.t3-composer-embed-unpin,
+.t3-composer-embed-collapse {
   position: absolute;
   top: 4px;
   right: 4px;
@@ -287,8 +300,14 @@
   transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 
+.t3-composer-embed-collapse {
+  right: 26px;
+}
+
 .t3-composer-embed-unpin:hover,
-.t3-composer-embed-unpin:focus-visible {
+.t3-composer-embed-unpin:focus-visible,
+.t3-composer-embed-collapse:hover,
+.t3-composer-embed-collapse:focus-visible {
   opacity: 1;
   background: var(--accent);
   color: var(--foreground);

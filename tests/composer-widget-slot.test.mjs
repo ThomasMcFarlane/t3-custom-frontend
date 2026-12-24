@@ -5563,3 +5563,247 @@ test("mo-48k2at + mo-99ace9 R1 fixes: collapsedHeight cap, thread-switch expande
     globalThis.window = prevWin;
   }
 });
+
+test("mo-1bru8n: pinned URL widget renders underneath bottom pill with collapse/unpin, context pinnedWidgetIds, and self-unpin", () => {
+  const ctxMsg = buildWidgetContextMessage({
+    chatKey: "hq0:inbox",
+    pinnedWidgetIds: ["momento-project-tree"],
+    pinned: true,
+  });
+  assert.deepEqual(ctxMsg.pinnedWidgetIds, ["momento-project-tree"]);
+  assert.equal(ctxMsg.pinned, true);
+
+  // Self-unpin via handleEmbedWidgetMessage works for non-default pinned widgets, rejects default or mismatched ids.
+  const fakeWin = { postMessage() {} };
+  let unpinnedCount = 0;
+  const selfUnpinOk = handleEmbedWidgetMessage(
+    {
+      source: fakeWin,
+      origin: "https://momento.dynacom.dev",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:unpin_widget", id: "momento-project-tree" },
+    },
+    {
+      iframeWindow: fakeWin,
+      widgetOrigin: "https://momento.dynacom.dev",
+      widgetId: "momento-project-tree",
+      chatKey: "hq0:inbox",
+      isDefault: false,
+      onUnpin: () => { unpinnedCount += 1; },
+    },
+  );
+  assert.equal(selfUnpinOk, true);
+  assert.equal(unpinnedCount, 1);
+
+  const mismatchedUnpin = handleEmbedWidgetMessage(
+    {
+      source: fakeWin,
+      origin: "https://momento.dynacom.dev",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:unpin_widget", id: "other-widget" },
+    },
+    {
+      iframeWindow: fakeWin,
+      widgetOrigin: "https://momento.dynacom.dev",
+      widgetId: "momento-project-tree",
+      chatKey: "hq0:inbox",
+      isDefault: false,
+      onUnpin: () => { unpinnedCount += 1; },
+    },
+  );
+  assert.equal(mismatchedUnpin, false);
+  assert.equal(unpinnedCount, 1);
+
+  const defaultUnpin = handleEmbedWidgetMessage(
+    {
+      source: fakeWin,
+      origin: "https://momento.dynacom.dev",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:unpin_widget", id: "momento-questions" },
+    },
+    {
+      iframeWindow: fakeWin,
+      widgetOrigin: "https://momento.dynacom.dev",
+      widgetId: "momento-questions",
+      chatKey: "hq0:inbox",
+      isDefault: true,
+      onUnpin: () => { unpinnedCount += 1; },
+    },
+  );
+  assert.equal(defaultUnpin, false);
+  assert.equal(unpinnedCount, 1);
+
+  // ComposerWidgetSlot orders default bottom pill first, pinned project tree underneath, sets data-has-pinned, and toggles collapse.
+  const storageMap = new Map();
+  const pinnedStore = createPinnedWidgetStore({
+    windowImpl: null,
+    documentImpl: null,
+    storage: {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => { storageMap.set(k, String(v)); },
+      removeItem: (k) => { storageMap.delete(k); },
+    },
+  });
+  pinnedStore.pin("hq0:inbox", {
+    id: "momento-project-tree",
+    url: "https://momento.dynacom.dev/embed/project-tree",
+    title: "Core Projects Tree",
+    height: 320,
+  });
+  const themeStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+  const runtimeConfigStore = {
+    subscribe: () => () => {},
+    getSnapshot: () => [{
+      widgetId: "momento-questions",
+      kind: "url",
+      title: "Momento",
+      url: "https://momento.dynacom.dev/embed/pinned-feed?scope={scope}",
+    }],
+  };
+  const jsx = (type, props, key) => ({ type, props, key });
+  const renderSlot = () => ComposerWidgetSlot({
+    React: {
+      useState(init) { return [typeof init === "function" ? init() : init, () => {}]; },
+      useRef(init) { return { current: init }; },
+      useCallback(fn) { return fn; },
+      useEffect() {},
+      useLayoutEffect() {},
+      useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+    },
+    jsx,
+    chatKey: "hq0:inbox",
+    threadId: "inbox",
+    environmentId: "hq0",
+    threadTitle: "Inbox",
+    themeStore,
+    pinnedStore,
+    runtimeConfigStore,
+  });
+
+  const slotExpanded = renderSlot();
+  assert.equal(slotExpanded.props["data-has-pinned"], "true");
+  const children = slotExpanded.props.children[0].props.children;
+  assert.equal(children[0].key, "embed:default:momento-questions");
+  assert.equal(children[1].key, "embed:hq0:inbox:momento-project-tree");
+  assert.deepEqual(children[1].props.context.pinnedWidgetIds, ["momento-project-tree"]);
+
+  // Render expanded pinned frame -> has unpin + collapse buttons.
+  const hooks = [];
+  let hIdx = 0;
+  const frameReact = {
+    useRef(init) {
+      if (hIdx >= hooks.length) hooks.push({ current: init });
+      return hooks[hIdx++];
+    },
+    useState(init) {
+      if (hIdx >= hooks.length) hooks.push(typeof init === "function" ? init() : init);
+      const i = hIdx++;
+      return [hooks[i], (next) => { hooks[i] = typeof next === "function" ? next(hooks[i]) : next; }];
+    },
+    useCallback(fn) { return fn; },
+    useEffect() {},
+  };
+  const expandedTree = children[1].type({ ...children[1].props, React: frameReact, jsx });
+  assert.equal(expandedTree.props["data-pinned"], "true");
+  assert.equal(expandedTree.props.children[1].props.className, "t3-composer-embed-unpin");
+  assert.equal(expandedTree.props.children[2].props.className, "t3-composer-embed-collapse");
+
+  // Click collapse -> pinnedStore persists collapsed=true -> renders compact collapsed card.
+  expandedTree.props.children[2].props.onClick();
+  const slotCollapsed = renderSlot();
+  const collapsedChild = slotCollapsed.props.children[0].props.children[1];
+  hIdx = 0;
+  const collapsedTree = collapsedChild.type({ ...collapsedChild.props, React: frameReact, jsx });
+  assert.equal(collapsedTree.props.className, "t3-composer-pinned-card");
+  assert.equal(collapsedTree.props["data-collapsed"], "true");
+  assert.equal(collapsedTree.props["data-pinned"], "true");
+
+  // Reopen a widget that started collapsed -> context reports expanded: true (mo-1bru8n R1 #5).
+  const restoredStore = createPinnedWidgetStore({
+    windowImpl: null,
+    documentImpl: null,
+    storage: {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => { storageMap.set(k, String(v)); },
+      removeItem: (k) => { storageMap.delete(k); },
+    },
+  });
+  const postedContexts = [];
+  const restoredHooks = [];
+  let rIdx = 0;
+  const restoredEffects = [];
+  const restoredReact = {
+    useRef(init) {
+      if (rIdx >= restoredHooks.length) restoredHooks.push({ current: init });
+      return restoredHooks[rIdx++];
+    },
+    useState(init) {
+      if (rIdx >= restoredHooks.length) restoredHooks.push(typeof init === "function" ? init() : init);
+      const i = rIdx++;
+      return [restoredHooks[i], (next) => { restoredHooks[i] = typeof next === "function" ? next(restoredHooks[i]) : next; }];
+    },
+    useCallback(fn) { return fn; },
+    useEffect(fn) { restoredEffects.push(fn); },
+  };
+  const collapsedWidget = restoredStore.getForChat("hq0:inbox")[0];
+  assert.equal(collapsedWidget.collapsed, true);
+  const baseFrameProps = {
+    React: restoredReact,
+    jsx,
+    context: { chatKey: "hq0:inbox", threadId: "inbox", environmentId: "hq0", scope: "inbox", theme: "dark", pinnedWidgetIds: ["momento-project-tree"] },
+    onVisibilityChange: () => {},
+    onUnpin: () => {},
+    onToggle: () => {},
+  };
+  // Initial render while collapsed.
+  rIdx = 0;
+  collapsedChild.type({ ...baseFrameProps, widget: collapsedWidget });
+  // Expand the persisted widget -> mounted iframe receives expanded: true.
+  restoredStore.toggleCollapsed("hq0:inbox", "momento-project-tree");
+  const reopenedWidget = restoredStore.getForChat("hq0:inbox")[0];
+  assert.equal(reopenedWidget.collapsed, false);
+  rIdx = 0;
+  restoredEffects.length = 0;
+  const reopenedTree = collapsedChild.type({ ...baseFrameProps, widget: reopenedWidget });
+  const iframeEl = reopenedTree.props.children[0];
+  iframeEl.props.ref({
+    contentWindow: {
+      closed: false,
+      postMessage: (msg) => postedContexts.push(msg),
+    },
+  });
+  const prevWindow = globalThis.window;
+  globalThis.window = { addEventListener() {}, removeEventListener() {} };
+  try {
+    for (const eff of restoredEffects) eff();
+  } finally {
+    globalThis.window = prevWindow;
+  }
+  const ctxMsgs = postedContexts.filter((m) => m?.type === "t3:widget_context");
+  assert.ok(ctxMsgs.length > 0, "reopened pinned widget should post t3:widget_context");
+  assert.equal(ctxMsgs.at(-1).expanded, true, "reopened collapsed pinned widget must report expanded: true");
+
+  // Hidden pinned widget (embedVisibility = false) sets data-has-pinned="false" (mo-1bru8n R1 #4).
+  const hiddenSlot = ComposerWidgetSlot({
+    React: {
+      useState(init) {
+        const val = typeof init === "function" ? init() : init;
+        if (val && typeof val === "object" && !Array.isArray(val)) {
+          return [{ "hq0:inbox\0momento-project-tree": false }, () => {}];
+        }
+        return [val, () => {}];
+      },
+      useRef(init) { return { current: init }; },
+      useCallback(fn) { return fn; },
+      useEffect() {},
+      useLayoutEffect() {},
+      useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+    },
+    jsx,
+    chatKey: "hq0:inbox",
+    threadId: "inbox",
+    environmentId: "hq0",
+    threadTitle: "Inbox",
+    themeStore,
+    pinnedStore: restoredStore,
+    runtimeConfigStore,
+  });
+  assert.equal(hiddenSlot.props["data-has-pinned"], "false", "hidden pinned widget must not set data-has-pinned=true");
+});

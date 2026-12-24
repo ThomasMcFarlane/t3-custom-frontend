@@ -2101,7 +2101,7 @@ export function buildComposerResultMessage({
   return payload;
 }
 
-function isEmbedWidgetFrame(source, documentImpl) {
+export function isEmbedWidgetFrame(source, documentImpl = globalThis.document ?? null) {
   const frame = findIframeElement(source, documentImpl);
   if (!frame) return false;
   const embedOrigin = frame.dataset?.t3ComposerEmbedOrigin

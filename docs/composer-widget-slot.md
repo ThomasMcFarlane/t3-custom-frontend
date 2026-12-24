@@ -57,6 +57,24 @@ window.parent.postMessage({
 Calling `t3:pin_widget` with an existing `id` or `widgetId` updates that widget
 in place. Frames outside a `[data-t3-split-chat]` pane are ignored.
 
+### Right-Panel Pinning & Self-Unpinning
+
+Configured custom right-panel embeds (`RightPanelSurfaceFrame`) can also pin
+same-origin URL widgets into the active chat pane below the default bottom pill:
+
+- `t3:pin_widget` from a right panel requires a `url` matching the panel's own
+  origin (HTML payloads and cross-origin `url` / `attentionFeed` values are
+  rejected).
+- `t3:unpin_widget` from a right panel requires an explicit `id` / `widgetId`
+  and only unpins URL widgets whose origin matches the panel's origin.
+- Pinned URL embeds (`EmbedWidgetFrame`, non-default) can unpin themselves by
+  posting `t3:unpin_widget` with their own `id` / `widgetId` (or omitting `id`)
+  and support persisted collapse/expand (`collapsed: true` renders a compact
+  header card).
+- Both `RightPanelSurfaceFrame` and `EmbedWidgetFrame` include `pinnedWidgetIds`
+  (and `pinned` on `EmbedWidgetFrame`) inside `t3:widget_context` so embeds can
+  reflect live pin state.
+
 ## Mechanism B: Assistant Chat Directives
 
 Agents can emit directives directly in assistant messages outside fenced and

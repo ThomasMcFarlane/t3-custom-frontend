@@ -20,9 +20,12 @@ import {
 import { getHostThreadIdResolver } from "./widget-attention.mjs";
 import {
   deriveProjectKey,
+  getPinnedWidgetStore,
+  getRuntimeConfigStore,
   getThemeStore,
   parseAllowedWidgetUrl,
   readHostThemeCssVars,
+  resolveWidgetId,
 } from "./composer-widget-slot.mjs";
 import { getVoiceDockStore } from "./voice-dock.mjs";
 
@@ -408,6 +411,7 @@ export function buildRightPanelContextMessage({
   projectKey = null,
   threadId = null,
   theme = "dark",
+  pinnedWidgetIds = null,
   cssVars = null,
 } = {}) {
   const effectiveProject = projectKey ?? null;
@@ -422,6 +426,9 @@ export function buildRightPanelContextMessage({
     theme: theme === "light" ? "light" : "dark",
     expanded: true,
   };
+  if (Array.isArray(pinnedWidgetIds)) {
+    payload.pinnedWidgetIds = pinnedWidgetIds.filter((id) => typeof id === "string" && id.trim().length > 0);
+  }
   if (cssVars && typeof cssVars === "object" && !Array.isArray(cssVars) && Object.keys(cssVars).length > 0) {
     payload.cssVars = cssVars;
   }
@@ -448,6 +455,8 @@ export async function handleRightPanelMessage(event, {
   openThreadHandler = undefined,
   resolveThreadId = null,
   voiceDockStore = null,
+  pinnedStore = null,
+  runtimeConfigStore = null,
   composerBridge = null,
   composerDeliver = deliverComposerMessage,
   documentImpl = globalThis.document ?? null,
@@ -544,6 +553,60 @@ export async function handleRightPanelMessage(event, {
       surface: "right-panel",
     });
     return Boolean(res?.handled);
+  }
+
+  if (type === "t3:pin_widget") {
+    if (typeof chatKey !== "string" || !chatKey.trim()) return false;
+    const trimmedChatKey = chatKey.trim();
+    const rawUrl = event.data.url;
+    if (typeof rawUrl !== "string" || !rawUrl.trim()) return false;
+    const parsed = parseAllowedWidgetUrl(rawUrl);
+    if (!parsed || parsed.origin !== expectedOrigin) return false;
+    const targetId = resolveWidgetId(event.data) ?? "pinned-widget";
+    const store = pinnedStore ?? getPinnedWidgetStore();
+    const existing = store?.getForChat?.(trimmedChatKey)?.find?.((item) => item?.widgetId === targetId) ?? null;
+    if (existing && (existing.kind !== "url" || existing.origin !== expectedOrigin)) {
+      return false;
+    }
+    const configStore = runtimeConfigStore ?? getRuntimeConfigStore();
+    const defaultWidgets = configStore?.getSnapshot?.() ?? [];
+    if (Array.isArray(defaultWidgets)) {
+      const matchingDefault = defaultWidgets.find((def) => def?.widgetId === targetId) ?? null;
+      if (matchingDefault) {
+        const parsedDefault = parseAllowedWidgetUrl(matchingDefault.url);
+        if (!parsedDefault || parsedDefault.origin !== expectedOrigin) {
+          return false;
+        }
+      }
+    }
+    let validatedAttentionFeed;
+    if (event.data.attentionFeed !== undefined && event.data.attentionFeed !== null) {
+      const feedRaw = event.data.attentionFeed;
+      if (!feedRaw || typeof feedRaw !== "object" || Array.isArray(feedRaw)) return false;
+      if (typeof feedRaw.url !== "string" || !feedRaw.url.trim()) return false;
+      const parsedFeed = parseAllowedWidgetUrl(feedRaw.url);
+      if (!parsedFeed || parsedFeed.origin !== expectedOrigin) return false;
+      validatedAttentionFeed = { ...feedRaw, url: parsedFeed.url };
+    }
+    const sanitizedPayload = {
+      ...event.data,
+      url: parsed.url,
+      html: undefined,
+      attentionFeed: validatedAttentionFeed,
+    };
+    return Boolean(store?.pin?.(trimmedChatKey, sanitizedPayload));
+  }
+
+  if (type === "t3:unpin_widget") {
+    if (typeof chatKey !== "string" || !chatKey.trim()) return false;
+    const targetId = resolveWidgetId(event.data);
+    if (!targetId) return false;
+    const store = pinnedStore ?? getPinnedWidgetStore();
+    const existing = store?.getForChat?.(chatKey.trim())?.find?.((item) => item?.widgetId === targetId) ?? null;
+    if (!existing || existing.kind !== "url" || existing.origin !== expectedOrigin) {
+      return false;
+    }
+    return Boolean(store?.unpin?.(chatKey.trim(), targetId));
   }
 
   return false;
@@ -754,6 +817,8 @@ export function getRightPanelIconComponent(jsxs, jsx, panel) {
   return comp;
 }
 
+const EMPTY_PINNED_WIDGETS = Object.freeze([]);
+
 export function RightPanelSurfaceFrame({
   React,
   jsx,
@@ -769,6 +834,7 @@ export function RightPanelSurfaceFrame({
   theme = null,
   themeStore = getThemeStore(),
   voiceDockStore = getVoiceDockStore(),
+  pinnedStore = getPinnedWidgetStore(),
   panels = null,
   panelsLoaded = false,
 } = {}) {
@@ -791,6 +857,23 @@ export function RightPanelSurfaceFrame({
     ? React.useSyncExternalStore(subscribeTheme, getThemeSnapshot, getThemeSnapshot)
     : `${themeStore.getSnapshot()}:${themeStore.getRevision?.() ?? 0}`;
   const storeTheme = storeThemeSnapshot.startsWith("light:") ? "light" : "dark";
+
+  const subscribePinned = typeof React.useCallback === "function"
+    ? React.useCallback((listener) => (pinnedStore?.subscribe ? pinnedStore.subscribe(listener) : () => {}), [pinnedStore])
+    : (listener) => (pinnedStore?.subscribe ? pinnedStore.subscribe(listener) : () => {});
+  const getPinnedSnapshot = typeof React.useCallback === "function"
+    ? React.useCallback(
+      () => (chatKey && pinnedStore?.getForChat ? pinnedStore.getForChat(chatKey) : EMPTY_PINNED_WIDGETS),
+      [pinnedStore, chatKey],
+    )
+    : () => (chatKey && pinnedStore?.getForChat ? pinnedStore.getForChat(chatKey) : EMPTY_PINNED_WIDGETS);
+  const pinnedWidgets = typeof React.useSyncExternalStore === "function"
+    ? React.useSyncExternalStore(subscribePinned, getPinnedSnapshot, getPinnedSnapshot)
+    : getPinnedSnapshot();
+  const pinnedWidgetIds = Array.isArray(pinnedWidgets)
+    ? pinnedWidgets.map((item) => item?.widgetId).filter((id) => typeof id === "string" && id.length > 0)
+    : [];
+  const pinnedWidgetIdsKey = pinnedWidgetIds.join("\0");
 
   const iframeRef = React.useRef(null);
   const iframeWindowRef = React.useRef(null);
@@ -825,9 +908,10 @@ export function RightPanelSurfaceFrame({
       projectKey: effectiveProjectKey,
       threadId: threadId ?? null,
       theme: effectiveTheme,
+      pinnedWidgetIds,
       cssVars,
     });
-  }, [activePanel?.id, panelId, scope, effectiveProjectKey, threadId, effectiveTheme, storeThemeSnapshot]);
+  }, [activePanel?.id, panelId, scope, effectiveProjectKey, threadId, effectiveTheme, storeThemeSnapshot, pinnedWidgetIdsKey]);
 
   const resolvedPanel = React.useMemo(() => {
     if (!activePanel) return null;
@@ -897,13 +981,14 @@ export function RightPanelSurfaceFrame({
         getContext: () => currentContext,
         resolveThreadId: getHostThreadIdResolver(),
         voiceDockStore,
+        pinnedStore,
       });
     };
     globalThis.window?.addEventListener("message", onMessage);
     return () => {
       globalThis.window?.removeEventListener("message", onMessage);
     };
-  }, [activePanel?.id, resolvedPanel?.origin, chatKey, currentContext, voiceDockStore]);
+  }, [activePanel?.id, resolvedPanel?.origin, chatKey, currentContext, voiceDockStore, pinnedStore]);
 
   React.useEffect(() => () => {
     const win = iframeWindowRef.current ?? iframeRef.current?.contentWindow ?? null;
