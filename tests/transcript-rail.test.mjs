@@ -1031,8 +1031,17 @@ test("mo-z2zyvl: createTranscriptRailView sets initial percentage top on .tl-src
       contains(target) {
         return target === el || el.children.some((c) => c.contains?.(target));
       },
-      addEventListener() {},
+      addEventListener(type, fn) {
+        if (!el._listeners) el._listeners = new Map();
+        const list = el._listeners.get(type) ?? [];
+        list.push(fn);
+        el._listeners.set(type, list);
+      },
       removeEventListener() {},
+      matches() { return true; },
+      dispatch(type, event = {}) {
+        for (const fn of el._listeners?.get(type) ?? []) fn(event);
+      },
       remove() {},
       getBoundingClientRect() {
         return { width: el._width ?? 0, height: el._height ?? 0, top: 0, bottom: el._height ?? 0 };
@@ -1174,8 +1183,17 @@ test("mo-asfpqn: setModel reconciles .tl-src DOM nodes in place, skips identical
       contains(target) {
         return target === el || el.children.some((c) => c.contains?.(target));
       },
-      addEventListener() {},
+      addEventListener(type, fn) {
+        if (!el._listeners) el._listeners = new Map();
+        const list = el._listeners.get(type) ?? [];
+        list.push(fn);
+        el._listeners.set(type, list);
+      },
       removeEventListener() {},
+      matches() { return true; },
+      dispatch(type, event = {}) {
+        for (const fn of el._listeners?.get(type) ?? []) fn(event);
+      },
       remove() {
         if (!el.parentElement) return;
         const idx = el.parentElement.children.indexOf(el);
@@ -1263,5 +1281,65 @@ test("mo-asfpqn: setModel reconciles .tl-src DOM nodes in place, skips identical
     `expected only px top writes, got ${JSON.stringify(afterStreamIcons[1]._topWrites)}`,
   );
 
+  // 3. R1 #1: failed img replaced by fallback monogram must not leave two graphics when a new iconUrl arrives.
+  const imgIcon = createFakeElement("span");
+  const failingImg = createFakeElement("img");
+  const fallbackSvg = createFakeElement("svg");
+  let firstGraphic = true;
+  const view2 = createTranscriptRailView({
+    container,
+    documentImpl: fakeDoc,
+    windowImpl: {},
+    renderIcon: () => {
+      if (firstGraphic) {
+        firstGraphic = false;
+        return failingImg;
+      }
+      return createFakeElement("img");
+    },
+  });
+  view2.marks._height = 200;
+  view2.setModel(buildRailModel([
+    { id: "a0", rowIndex: 0, role: "anchor", source: { sourceId: "alpha", label: "Alpha", state: "needs", summary: "Old summary", iconUrl: "https://example.com/bad.png" } },
+    { id: "a1", rowIndex: 1, role: "user", text: "Turn 2" },
+  ]));
+  const alphaIcon = view2.marks.children.find((c) => c.className === "tl-src");
+  // Simulate img error handler replacing failingImg with fallbackSvg directly in DOM.
+  failingImg.replaceWith(fallbackSvg);
+  assert.equal(alphaIcon.children.length, 2, "expected [fallbackSvg, dot]");
+
+  // Now a new iconUrl arrives: fallbackSvg must be removed so only [newImg, dot] remain.
+  view2.setModel(buildRailModel([
+    { id: "a0", rowIndex: 0, role: "anchor", source: { sourceId: "alpha", label: "Alpha", state: "seen", summary: "New summary", iconUrl: "https://example.com/good.png" } },
+    { id: "a1", rowIndex: 1, role: "user", text: "Turn 2" },
+  ]));
+  assert.equal(alphaIcon.children.length, 2, "must never leave duplicate graphics after error fallback");
+  assert.equal(alphaIcon.children[0].tagName, "IMG");
+  assert.equal(alphaIcon.children[1].tagName, "I");
+
+  // 4. R1 #3 & #4: equal model keeps model reference synced AND updateSourceState updates tick aria-label.
+  const tick0 = view2.marks.children.find((c) => c.className.startsWith("tl-tick"));
+  const freshEqualModel = buildRailModel([
+    { id: "a0", rowIndex: 0, role: "anchor", source: { sourceId: "alpha", label: "Alpha", state: "seen", summary: "New summary", iconUrl: "https://example.com/good.png" } },
+    { id: "a1", rowIndex: 1, role: "user", text: "Turn 2" },
+  ]);
+  view2.setModel(freshEqualModel);
+  view2.updateSourceState("alpha", "needs");
+  assert.equal(freshEqualModel.srcTurns[0].source.state, "needs", "no-op setModel must sync model ref");
+  assert.match(tick0.getAttribute("aria-label"), /Needs you|needs/i, "updateSourceState must update tick aria-label");
+
+  // 5. R1 #2: open preview refreshes content on same-structure model update.
+  tick0.dispatch("focus");
+  const preview = view2.rail.children.find((c) => c.className === "tl-pop");
+  assert.equal(preview.hidden, false, "preview should be open after focus");
+  assert.equal(preview.dataset.state, "needs");
+  view2.setModel(buildRailModel([
+    { id: "a0", rowIndex: 0, role: "anchor", source: { sourceId: "alpha", label: "Alpha", state: "seen", summary: "Refreshed summary", iconUrl: "https://example.com/good.png" } },
+    { id: "a1", rowIndex: 1, role: "user", text: "Turn 2" },
+  ]));
+  assert.equal(preview.hidden, false, "preview should stay open across same-structure update");
+  assert.equal(preview.dataset.state, "seen", "open preview must refresh state");
+  assert.equal(preview.children[2].textContent, "Refreshed summary", "open preview must refresh summary");
+  view2.destroy();
   view.destroy();
 });

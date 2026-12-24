@@ -201,9 +201,9 @@ export function createTranscriptRailView({
     }
   }
 
-  function showPreview(index) {
+  function showPreview(index, { force = false } = {}) {
     const intervals = model.intervals;
-    if (previewIndex === index) return;
+    if (!force && previewIndex === index) return;
     if (previewIndex >= 0) {
       for (
         let i = Math.max(0, previewIndex - 2);
@@ -359,6 +359,7 @@ export function createTranscriptRailView({
     if (destroyed) return;
     const resolvedModel = nextModel ?? { turns: [], intervals: 0, srcTurns: [], naturalHeight: 0 };
     if (railModelsEqual(model, resolvedModel)) {
+      model = resolvedModel;
       return;
     }
     const prevModel = model;
@@ -401,6 +402,8 @@ export function createTranscriptRailView({
       }
       if (previewIndex >= turns.length) {
         showPreview(-1);
+      } else if (previewIndex >= 0) {
+        showPreview(previewIndex, { force: true });
       }
     } else {
       showPreview(-1);
@@ -503,14 +506,14 @@ export function createTranscriptRailView({
           const graphic =
             (typeof renderIcon === "function" ? renderIcon(turn, documentImpl) : null) ??
             defaultRenderIcon(turn, documentImpl);
-          if (existing.graphic && existing.graphic.parentElement === el) {
-            if (graphic) {
-              existing.graphic.replaceWith(graphic);
-            } else {
-              existing.graphic.remove();
+          for (const child of Array.from(el.childNodes ?? el.children ?? [])) {
+            if (child !== dot) {
+              if (typeof child.remove === "function") child.remove();
+              else el.removeChild?.(child);
             }
-          } else if (graphic) {
-            if (dot && typeof el.insertBefore === "function") {
+          }
+          if (graphic) {
+            if (dot && dot.parentElement === el && typeof el.insertBefore === "function") {
               el.insertBefore(graphic, dot);
             } else {
               el.prepend?.(graphic) ?? el.append(graphic);
@@ -601,6 +604,12 @@ export function createTranscriptRailView({
       turn.source.state = nextState;
       if (srcIcons[i]) {
         srcIcons[i].dataset.state = nextState;
+      }
+      if (ticks[turn.index]) {
+        const nextLabel = buildTickAriaLabel(turn);
+        if (ticks[turn.index].getAttribute("aria-label") !== nextLabel) {
+          ticks[turn.index].setAttribute("aria-label", nextLabel);
+        }
       }
       if (previewIndex === turn.index && !preview.hidden) {
         const stateLabel = SRC_STATE_LABELS[nextState] ?? SRC_STATE_LABELS.seen;
