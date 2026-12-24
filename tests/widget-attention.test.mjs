@@ -1282,8 +1282,8 @@ test("mo-apx9sr: scoped EmbedWidgetFrame replace snapshots never wipe global Att
     ["env-1:t-aftermath", "env-1:t-incredibles", "env-1:t-momento"],
   );
 
-  // 3) Switching to Blacksky emits mode:"replace" with only Blacksky.
-  // Must keep all other projects intact while adding Blacksky (additive patch, no duplicates).
+  // 3) Stale or scoped EmbedWidgetFrame emitting mode:"replace" with needs_input
+  // must NEVER inject or resurrect entries into the global AttentionFeedFrame source.
   handleEmbedWidgetMessage({
     source: embedWin,
     origin: "https://momento.dynacom.dev",
@@ -1306,7 +1306,7 @@ test("mo-apx9sr: scoped EmbedWidgetFrame replace snapshots never wipe global Att
   });
   assert.deepEqual(
     store.getSnapshot().map((e) => e.chatKey).sort(),
-    ["env-1:t-aftermath", "env-1:t-blacksky", "env-1:t-incredibles", "env-1:t-momento"],
+    ["env-1:t-aftermath", "env-1:t-incredibles", "env-1:t-momento"],
   );
 
   // 4) Answering Momento in the bottom pill emits mode:"patch" with state:"none".
@@ -1333,7 +1333,7 @@ test("mo-apx9sr: scoped EmbedWidgetFrame replace snapshots never wipe global Att
   });
   assert.deepEqual(
     store.getSnapshot().map((e) => e.chatKey).sort(),
-    ["env-1:t-aftermath", "env-1:t-blacksky", "env-1:t-incredibles"],
+    ["env-1:t-aftermath", "env-1:t-incredibles"],
   );
 
   // 5) Standalone widget with NO global attention feed still honours mode:"replace" normally.
@@ -1379,7 +1379,7 @@ test("mo-apx9sr: scoped EmbedWidgetFrame replace snapshots never wipe global Att
   // Global feed entries remain completely untouched.
   assert.deepEqual(
     store.getSnapshot().map((e) => e.chatKey).sort(),
-    ["env-1:t-aftermath", "env-1:t-blacksky", "env-1:t-incredibles"],
+    ["env-1:t-aftermath", "env-1:t-incredibles"],
   );
 
   // 6) Once a global feed is unregistered from the registry, standalone replace works cleanly
@@ -1591,4 +1591,181 @@ test("mo-reba48: parseChatKey rejects bare mcp:/thread: IDs, parseThreadTarget p
 
   assert.equal(parseThreadTarget({ environmentId: "mcp", threadId: "launch:abc123" }).ok, false);
   assert.equal(parseThreadTarget({ href: "t3-thread://v2/mcp/launch:abc123" }).ok, false);
+});
+
+test("mo-f9jzfi: backedByGlobalFeed blocks stale EmbedWidgetFrame needs_input resurrection while allowing explicit clears", () => {
+  const store = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  const feedRegistry = createAttentionFeedRegistry({
+    windowImpl: { location: { origin: "https://t3.example.com" }, addEventListener() {}, removeEventListener() {} },
+    storage: makeMemoryStorage(),
+    isTrustedFrame: () => true,
+  });
+  feedRegistry.register({
+    id: "momento-dock",
+    url: "https://momento.dynacom.dev/embed/attention-feed",
+  });
+
+  const feedWin = { closed: false, postMessage() {} };
+  const inboxEmbedWin = { closed: false, postMessage() {} };
+  const threadEmbedWin = { closed: false, postMessage() {} };
+
+  // 1) Global AttentionFeedFrame publishes Roamora + Border Break + Aftermath.
+  handleAttentionFeedMessage({
+    source: feedWin,
+    origin: "https://momento.dynacom.dev",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "replace",
+      items: [
+        { chatKey: "env-1:t-roamora", state: "needs_input", count: 1, label: "Roamora Q" },
+        { chatKey: "env-1:t-border", state: "needs_input", count: 1, label: "Border Break Q" },
+        { chatKey: "env-1:t-aftermath", state: "needs_input", count: 1, label: "Aftermath Q" },
+      ],
+    },
+  }, {
+    iframeWindow: feedWin,
+    feedId: "momento-dock",
+    feedOrigin: "https://momento.dynacom.dev",
+    attentionStore: store,
+  });
+  assert.deepEqual(
+    store.getSnapshot().map((e) => e.chatKey).sort(),
+    ["env-1:t-aftermath", "env-1:t-border", "env-1:t-roamora"],
+  );
+
+  // 2) Global AttentionFeedFrame removes Roamora after it is answered.
+  handleAttentionFeedMessage({
+    source: feedWin,
+    origin: "https://momento.dynacom.dev",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "replace",
+      items: [
+        { chatKey: "env-1:t-border", state: "needs_input", count: 1, label: "Border Break Q" },
+        { chatKey: "env-1:t-aftermath", state: "needs_input", count: 1, label: "Aftermath Q" },
+      ],
+    },
+  }, {
+    iframeWindow: feedWin,
+    feedId: "momento-dock",
+    feedOrigin: "https://momento.dynacom.dev",
+    attentionStore: store,
+  });
+  assert.deepEqual(
+    store.getSnapshot().map((e) => e.chatKey).sort(),
+    ["env-1:t-aftermath", "env-1:t-border"],
+  );
+
+  // 3) Stale Inbox/warm EmbedWidgetFrame posts replace, patch, and single needs_input for Roamora.
+  // None of them may resurrect Roamora into Pending.
+  for (const data of [
+    {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "replace",
+      items: [{ chatKey: "env-1:t-roamora", state: "needs_input", count: 1, label: "Roamora Q" }],
+    },
+    {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "patch",
+      items: [{ chatKey: "env-1:t-roamora", state: "needs_input", count: 1, label: "Roamora Q" }],
+    },
+    {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      chatKey: "env-1:t-roamora",
+      state: "needs_input",
+      count: 1,
+      label: "Roamora Q",
+    },
+  ]) {
+    handleEmbedWidgetMessage({
+      source: inboxEmbedWin,
+      origin: "https://momento.dynacom.dev",
+      data,
+    }, {
+      iframeWindow: inboxEmbedWin,
+      widgetOrigin: "https://momento.dynacom.dev",
+      widgetId: "momento-dock",
+      chatKey: "env-1:t-inbox",
+      attentionStore: store,
+      attentionFeedRegistry: feedRegistry,
+    });
+  }
+  assert.deepEqual(
+    store.getSnapshot().map((e) => e.chatKey).sort(),
+    ["env-1:t-aftermath", "env-1:t-border"],
+  );
+
+  // 4) Border Break embed answers its question and emits chatKey-tagged empty replace:
+  // clears Border Break immediately without touching Aftermath.
+  handleEmbedWidgetMessage({
+    source: threadEmbedWin,
+    origin: "https://momento.dynacom.dev",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "replace",
+      chatKey: "env-1:t-border",
+      items: [],
+    },
+  }, {
+    iframeWindow: threadEmbedWin,
+    widgetOrigin: "https://momento.dynacom.dev",
+    widgetId: "momento-dock",
+    chatKey: "env-1:t-border",
+    attentionStore: store,
+    attentionFeedRegistry: feedRegistry,
+  });
+  assert.deepEqual(
+    store.getSnapshot().map((e) => e.chatKey).sort(),
+    ["env-1:t-aftermath"],
+  );
+
+  // 5) Untagged empty replace on Aftermath (e.g. during thread switch before load) does NOT clear Aftermath.
+  handleEmbedWidgetMessage({
+    source: threadEmbedWin,
+    origin: "https://momento.dynacom.dev",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "replace",
+      items: [],
+    },
+  }, {
+    iframeWindow: threadEmbedWin,
+    widgetOrigin: "https://momento.dynacom.dev",
+    widgetId: "momento-dock",
+    chatKey: "env-1:t-aftermath",
+    attentionStore: store,
+    attentionFeedRegistry: feedRegistry,
+  });
+  assert.deepEqual(
+    store.getSnapshot().map((e) => e.chatKey).sort(),
+    ["env-1:t-aftermath"],
+  );
+
+  // 6) Explicit single state:"none" on Aftermath clears Aftermath immediately.
+  handleEmbedWidgetMessage({
+    source: threadEmbedWin,
+    origin: "https://momento.dynacom.dev",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      chatKey: "env-1:t-aftermath",
+      state: "none",
+      count: 0,
+    },
+  }, {
+    iframeWindow: threadEmbedWin,
+    widgetOrigin: "https://momento.dynacom.dev",
+    widgetId: "momento-dock",
+    chatKey: "env-1:t-aftermath",
+    attentionStore: store,
+    attentionFeedRegistry: feedRegistry,
+  });
+  assert.deepEqual(store.getSnapshot(), []);
 });

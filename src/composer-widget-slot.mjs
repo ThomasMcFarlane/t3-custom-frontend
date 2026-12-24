@@ -16,12 +16,14 @@ import {
   isTrustedComposerFrame,
   mergeDefaultWidgetLists,
   normaliseRequestId,
+  parseChatKey,
   validateDefaultWidgetEntry,
 } from "./t3-composer-bridge.mjs";
 import {
   getAttentionFeedRegistry,
   getHostThreadIdResolver,
   getWidgetAttentionStore,
+  parseWidgetAttentionMessage,
 } from "./widget-attention.mjs";
 import { getVoiceDockStore } from "./voice-dock.mjs";
 
@@ -1492,26 +1494,65 @@ export function handleEmbedWidgetMessage(event, {
     const store = attentionStore ?? getWidgetAttentionStore();
     const sourceId = widgetId ?? "embed-widget";
     const registry = attentionFeedRegistry ?? getAttentionFeedRegistry();
+    const activeResolve = resolveThreadId ?? getHostThreadIdResolver();
     const backedByGlobalFeed = Boolean(
       widgetId && registry?.getFeeds?.().some((feed) => feed?.id === widgetId),
     );
-    let effectiveData = data;
-    if (backedByGlobalFeed && Array.isArray(data.items)) {
-      const mode = data.mode === undefined || data.mode === null ? "replace" : data.mode;
-      if (mode === "replace") {
-        // Thread/project-scoped embeds must never wipe cross-project entries
-        // owned by the global background AttentionFeedFrame. Convert replace
-        // snapshots into additive needs_input patches (and ignore empty ones).
-        const needsInputItems = data.items.filter(
-          (item) => item && typeof item === "object" && item.state === "needs_input",
+    if (backedByGlobalFeed) {
+      // Global AttentionFeedFrame is the sole authoritative writer of
+      // needs_input entries for this sourceId. Scoped EmbedWidgetFrames must
+      // never wipe cross-project entries or re-inject stale needs_input items
+      // from warm/Inbox panes; only explicit state:"none" clears (and
+      // chatKey-tagged replace snapshots omitting chatKey) are applied.
+      if (Array.isArray(data.items)) {
+        const mode = data.mode === undefined || data.mode === null ? "replace" : data.mode;
+        const clearItems = data.items.filter(
+          (item) => item && typeof item === "object" && item.state === "none",
         );
-        if (needsInputItems.length === 0) return true;
-        effectiveData = { ...data, mode: "patch", items: needsInputItems };
+        if (clearItems.length > 0) {
+          store?.applyMessage?.(sourceId, { ...data, mode: "patch", items: clearItems }, {
+            defaultChatKey: chatKey,
+            resolveThreadId: activeResolve,
+          });
+        }
+        if (
+          mode === "replace"
+          && typeof chatKey === "string"
+          && chatKey.trim()
+          && typeof data.chatKey === "string"
+          && data.chatKey.trim() === chatKey.trim()
+        ) {
+          const parsed = parseWidgetAttentionMessage(data, {
+            defaultChatKey: chatKey,
+            resolveThreadId: activeResolve,
+          });
+          const parsedChat = parseChatKey(chatKey);
+          const hasNeedsInputForChat = Boolean(
+            parsed?.kind === "batch"
+            && parsed.items.some((item) =>
+              item.state === "needs_input"
+              && (
+                item.chatKey === chatKey
+                || (parsedChat && item.chatKey === null && item.threadId === parsedChat.threadId)
+              )),
+          );
+          if (!hasNeedsInputForChat) {
+            store?.clearSourceForChat?.(sourceId, chatKey);
+          }
+        }
+        return true;
       }
+      if (data.state === "none") {
+        store?.applyMessage?.(sourceId, data, {
+          defaultChatKey: chatKey,
+          resolveThreadId: activeResolve,
+        });
+      }
+      return true;
     }
-    store?.applyMessage?.(sourceId, effectiveData, {
+    store?.applyMessage?.(sourceId, data, {
       defaultChatKey: chatKey,
-      resolveThreadId: resolveThreadId ?? getHostThreadIdResolver(),
+      resolveThreadId: activeResolve,
     });
     return true;
   }
