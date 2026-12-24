@@ -284,6 +284,7 @@ export function buildWidgetContextMessage({
   maxHeight = null,
   voiceSupported = true,
   voiceDockActive = false,
+  voiceJoined = false,
   cssVars = null,
 } = {}) {
   const resolvedScope = deriveWidgetScope({ scope, threadTitle });
@@ -301,6 +302,7 @@ export function buildWidgetContextMessage({
     theme: theme === "light" ? "light" : "dark",
     expanded: Boolean(expanded),
     voiceDockActive: Boolean(voiceDockActive),
+    voiceJoined: Boolean(voiceJoined),
     capabilities: { voice: Boolean(voiceSupported) },
   };
   if (typeof maxHeight === "number" && Number.isFinite(maxHeight) && maxHeight > 0) {
@@ -499,6 +501,89 @@ export function createThemeStore({
   }
 
   return { subscribe, getSnapshot, getRevision, sync };
+}
+
+export const VOICE_JOIN_MEDIA_QUERY = "(min-width: 481px)";
+
+export function detectDesktopVoiceJoin(windowImpl = globalThis.window ?? null) {
+  if (typeof windowImpl?.matchMedia === "function") {
+    try {
+      return Boolean(windowImpl.matchMedia(VOICE_JOIN_MEDIA_QUERY).matches);
+    } catch {
+      // Fall through to innerWidth check when matchMedia throws.
+    }
+  }
+  if (typeof windowImpl?.innerWidth === "number" && Number.isFinite(windowImpl.innerWidth)) {
+    return windowImpl.innerWidth >= 481;
+  }
+  return true;
+}
+
+export function createViewportJoinStore({
+  windowImpl = globalThis.window ?? null,
+} = {}) {
+  let matches = detectDesktopVoiceJoin(windowImpl);
+  const listeners = new Set();
+  let mediaQuery = null;
+  let resizeAttached = false;
+
+  function sync() {
+    const next = detectDesktopVoiceJoin(windowImpl);
+    if (next === matches) return;
+    matches = next;
+    for (const listener of listeners) listener();
+  }
+
+  function attach() {
+    if (mediaQuery || resizeAttached) return;
+    if (typeof windowImpl?.matchMedia === "function") {
+      try {
+        mediaQuery = windowImpl.matchMedia(VOICE_JOIN_MEDIA_QUERY);
+        if (typeof mediaQuery.addEventListener === "function") {
+          mediaQuery.addEventListener("change", sync);
+        } else if (typeof mediaQuery.addListener === "function") {
+          mediaQuery.addListener(sync);
+        }
+      } catch {
+        mediaQuery = null;
+      }
+    }
+    if (!mediaQuery && typeof windowImpl?.addEventListener === "function") {
+      windowImpl.addEventListener("resize", sync);
+      resizeAttached = true;
+    }
+    sync();
+  }
+
+  function detach() {
+    if (mediaQuery) {
+      if (typeof mediaQuery.removeEventListener === "function") {
+        mediaQuery.removeEventListener("change", sync);
+      } else if (typeof mediaQuery.removeListener === "function") {
+        mediaQuery.removeListener(sync);
+      }
+      mediaQuery = null;
+    }
+    if (resizeAttached) {
+      windowImpl?.removeEventListener?.("resize", sync);
+      resizeAttached = false;
+    }
+  }
+
+  function subscribe(listener) {
+    if (listeners.size === 0) attach();
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0) detach();
+    };
+  }
+
+  function getSnapshot() {
+    return matches;
+  }
+
+  return { subscribe, getSnapshot, sync };
 }
 
 function resolveOwningChatKey(source, documentImpl) {
@@ -860,6 +945,12 @@ let sharedThemeStore = null;
 export function getThemeStore() {
   if (!sharedThemeStore) sharedThemeStore = createThemeStore();
   return sharedThemeStore;
+}
+
+let sharedViewportJoinStore = null;
+export function getViewportJoinStore() {
+  if (!sharedViewportJoinStore) sharedViewportJoinStore = createViewportJoinStore();
+  return sharedViewportJoinStore;
 }
 
 let sharedPinnedStore = null;
@@ -1709,6 +1800,7 @@ function EmbedWidgetFrame({
       maxHeight,
       voiceSupported: Boolean(widget.isDefault),
       voiceDockActive: Boolean(context.voiceDockActive),
+      voiceJoined: Boolean(widget.isDefault && context.voiceJoined && !effectiveExpanded),
       cssVars: hostCssVars,
     }),
     ...(explicitUrlScope ? { scope: explicitUrlScope } : {}),
@@ -1746,6 +1838,7 @@ function EmbedWidgetFrame({
     context.scope,
     context.theme,
     context.voiceDockActive,
+    context.voiceJoined,
     hostCssVarsKey,
     maxHeight,
   ]);
@@ -2294,6 +2387,8 @@ export function WarmComposerEmbedLayer({
     threadTitle: null,
     scope: "thread",
     theme,
+    voiceDockActive: false,
+    voiceJoined: false,
   };
 
   const layerStyle = {
@@ -2433,6 +2528,7 @@ export function ComposerWidgetSlot({
   embedStateCache = getEmbedWidgetStateCache(),
   warmEmbedRegistry = getWarmEmbedHostRegistry(),
   voiceDockStore = getVoiceDockStore(),
+  viewportJoinStore = getViewportJoinStore(),
   openThread = undefined,
   now = () => Date.now(),
   untaggedStateGraceMs = DEFAULT_UNTAGGED_STATE_GRACE_MS,
@@ -2476,6 +2572,19 @@ export function ComposerWidgetSlot({
   );
   useSyncExternalStore(subscribeVoiceDock, getVoiceDockVersion, getVoiceDockVersion);
   const voiceDockActive = Boolean(voiceDockStore?.isVoiceDockActive?.(chatKey));
+  const subscribeViewportJoin = useCallback(
+    (listener) => (viewportJoinStore?.subscribe ? viewportJoinStore.subscribe(listener) : () => {}),
+    [viewportJoinStore],
+  );
+  const getViewportJoinSnapshot = useCallback(
+    () => (viewportJoinStore?.getSnapshot ? Boolean(viewportJoinStore.getSnapshot()) : true),
+    [viewportJoinStore],
+  );
+  const isDesktopViewport = useSyncExternalStore(
+    subscribeViewportJoin,
+    getViewportJoinSnapshot,
+    getViewportJoinSnapshot,
+  );
   const voiceDockRef = useCallback((el) => {
     if (!chatKey || !voiceDockStore?.registerDockHost) return;
     voiceDockStore.registerDockHost(chatKey, el);
@@ -2504,7 +2613,7 @@ export function ComposerWidgetSlot({
 
   const resolvedProjectKey = deriveProjectKey(projectKey, workspacePath);
   const scope = deriveWidgetScope({ threadTitle });
-  const context = {
+  const baseContext = {
     chatKey,
     threadId,
     environmentId,
@@ -2517,7 +2626,41 @@ export function ComposerWidgetSlot({
     voiceDockActive,
   };
 
-  const slotWidgets = mergeDefaultAndPinnedWidgets(defaultWidgets, pinnedWidgets, context);
+  const slotWidgets = mergeDefaultAndPinnedWidgets(defaultWidgets, pinnedWidgets, baseContext);
+  const visibleWidgets = slotWidgets.filter((widget) => {
+    if (widget.kind === "html") return true;
+    const visKey = `${chatKey ?? ""}\0${widget.widgetId}`;
+    if (widget.isDefault) {
+      const cached = embedStateCache?.get?.(chatKey, widget.widgetId);
+      if (cached) return cached.visible === true;
+      return embedVisibility[visKey] === true;
+    }
+    return embedVisibility[visKey] !== false;
+  });
+  const hasVisibleWidgets = visibleWidgets.length > 0;
+  const hasVisible = hasVisibleWidgets || voiceDockActive;
+  let hasExpandedWidget = false;
+  for (const widget of visibleWidgets) {
+    if (widget.kind === "url" && widget.isDefault) {
+      const cached = embedStateCache?.get?.(chatKey, widget.widgetId) ?? null;
+      if (cached?.visible && cached?.expanded) {
+        hasExpandedWidget = true;
+      }
+    }
+  }
+  const isVoiceJoinCandidate = Boolean(
+    voiceDockActive
+    && isDesktopViewport
+    && !hasExpandedWidget
+    && visibleWidgets.length === 1
+    && visibleWidgets[0].kind === "url"
+    && visibleWidgets[0].isDefault
+  );
+  const context = {
+    ...baseContext,
+    voiceJoined: isVoiceJoinCandidate,
+  };
+
   const hostedDefaultWidgets = hostedPaneId
     ? slotWidgets.filter((widget) => widget.kind === "url" && widget.isDefault)
     : EMPTY_LIST;
@@ -2554,6 +2697,7 @@ export function ComposerWidgetSlot({
     scope,
     theme,
     voiceDockActive,
+    isVoiceJoinCandidate,
     openThread,
     hostedWidgetSignature,
   ]);
@@ -2562,35 +2706,8 @@ export function ComposerWidgetSlot({
     return null;
   }
 
-  const visibleWidgets = slotWidgets.filter((widget) => {
-    if (widget.kind === "html") return true;
-    const visKey = `${chatKey ?? ""}\0${widget.widgetId}`;
-    if (widget.isDefault) {
-      const cached = embedStateCache?.get?.(chatKey, widget.widgetId);
-      if (cached) return cached.visible === true;
-      return embedVisibility[visKey] === true;
-    }
-    return embedVisibility[visKey] !== false;
-  });
-  const hasVisibleWidgets = visibleWidgets.length > 0;
-  const hasVisible = hasVisibleWidgets || voiceDockActive;
-  let hasExpandedWidget = false;
-  for (const widget of visibleWidgets) {
-    if (widget.kind === "url" && widget.isDefault) {
-      const cached = embedStateCache?.get?.(chatKey, widget.widgetId) ?? null;
-      if (cached?.visible && cached?.expanded) {
-        hasExpandedWidget = true;
-      }
-    }
-  }
   let joinedPillWidth = null;
-  if (
-    voiceDockActive
-    && !hasExpandedWidget
-    && visibleWidgets.length === 1
-    && visibleWidgets[0].kind === "url"
-    && visibleWidgets[0].isDefault
-  ) {
+  if (isVoiceJoinCandidate) {
     const cached = embedStateCache?.get?.(chatKey, visibleWidgets[0].widgetId) ?? null;
     if (
       cached?.visible

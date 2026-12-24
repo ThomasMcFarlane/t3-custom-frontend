@@ -169,6 +169,7 @@ test("buildWidgetContextMessage emits full t3.widget.v1 payload including scope 
       theme: "dark",
       expanded: true,
       voiceDockActive: false,
+      voiceJoined: false,
       capabilities: { voice: true },
     },
   );
