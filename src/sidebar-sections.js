@@ -708,22 +708,44 @@ export function shouldKeepPendingInGroup(groupOrSectionId, customGroups = state.
 
 export function setKeepPendingInGroup(groupOrSectionId, keepPending) {
   const groupId = parseCustomGroupId(groupOrSectionId) ?? (typeof groupOrSectionId === "string" ? groupOrSectionId : null);
-  if (!groupId || !state.customGroups.groups.some((g) => g.id === groupId)) {
+  if (!groupId) return false;
+  // Re-read storage before writing so we never clobber groups or assignments created in another window.
+  const rawStoredGroups = readJson(customGroupsKey);
+  const hasStoredGroups = rawStoredGroups !== null && typeof rawStoredGroups === "object" && !Array.isArray(rawStoredGroups);
+  const storedCustomGroups = hasStoredGroups ? normaliseCustomGroups(rawStoredGroups) : null;
+  const baseGroups = storedCustomGroups ? storedCustomGroups.groups : state.customGroups.groups;
+  const baseAssignments = storedCustomGroups
+    ? { ...storedCustomGroups.assignments }
+    : { ...state.customGroups.assignments };
+  if (!baseGroups.some((g) => g.id === groupId)) {
     return false;
   }
   const nextValue = Boolean(keepPending);
-  const groups = state.customGroups.groups.map((g) =>
-    g.id === groupId ? { ...g, keepPendingInGroup: nextValue } : g);
-  update({ customGroups: { ...state.customGroups, groups } });
+  const storedIcons = normaliseCustomGroupIcons(readJson(customGroupIconsKey), baseGroups);
+  const groups = baseGroups.map((g) => ({
+    ...g,
+    icon: storedIcons[g.id] ?? g.icon ?? DEFAULT_CUSTOM_GROUP_ICON,
+    ...(g.id === groupId ? { keepPendingInGroup: nextValue } : {}),
+  }));
+  update({
+    customGroups: { groups, assignments: baseAssignments },
+    customGroupIcons: storedIcons,
+    order: normaliseOrder(readJson(orderKey) ?? state.order, groups),
+  });
   return nextValue;
 }
 
 export function toggleKeepPendingInGroup(groupOrSectionId) {
   const groupId = parseCustomGroupId(groupOrSectionId) ?? (typeof groupOrSectionId === "string" ? groupOrSectionId : null);
-  if (!groupId || !state.customGroups.groups.some((g) => g.id === groupId)) {
+  if (!groupId) return false;
+  const rawStoredGroups = readJson(customGroupsKey);
+  const hasStoredGroups = rawStoredGroups !== null && typeof rawStoredGroups === "object" && !Array.isArray(rawStoredGroups);
+  const storedCustomGroups = hasStoredGroups ? normaliseCustomGroups(rawStoredGroups) : null;
+  const baseGroups = storedCustomGroups ? storedCustomGroups.groups : state.customGroups.groups;
+  if (!baseGroups.some((g) => g.id === groupId)) {
     return false;
   }
-  return setKeepPendingInGroup(groupId, !shouldKeepPendingInGroup(groupId));
+  return setKeepPendingInGroup(groupId, !shouldKeepPendingInGroup(groupId, baseGroups));
 }
 
 export function shouldHideSectionWhenEmpty(id, hideMap = state.hideWhenEmpty) {
@@ -736,9 +758,13 @@ export function setHideSectionWhenEmpty(id, hide) {
   const key = normaliseSectionId(id);
   if (!key || !isBuiltInSectionId(key)) return false;
   const next = Boolean(hide);
+  // Re-read storage before writing so we never clobber hidden-section toggles from another window.
+  const rawStored = readJson(hideWhenEmptyKey);
+  const hasStored = rawStored !== null && typeof rawStored === "object" && !Array.isArray(rawStored);
+  const baseHideWhenEmpty = hasStored ? normaliseHideWhenEmpty(rawStored) : state.hideWhenEmpty;
   update({
     hideWhenEmpty: {
-      ...state.hideWhenEmpty,
+      ...baseHideWhenEmpty,
       [key]: next,
     },
   });
@@ -748,7 +774,10 @@ export function setHideSectionWhenEmpty(id, hide) {
 export function toggleHideSectionWhenEmpty(id) {
   const key = normaliseSectionId(id);
   if (!key || !isBuiltInSectionId(key)) return false;
-  return setHideSectionWhenEmpty(key, !shouldHideSectionWhenEmpty(key));
+  const rawStored = readJson(hideWhenEmptyKey);
+  const hasStored = rawStored !== null && typeof rawStored === "object" && !Array.isArray(rawStored);
+  const baseHideWhenEmpty = hasStored ? normaliseHideWhenEmpty(rawStored) : state.hideWhenEmpty;
+  return setHideSectionWhenEmpty(key, !shouldHideSectionWhenEmpty(key, baseHideWhenEmpty));
 }
 
 export function getHiddenWhenEmptyBuiltInSections(hideMap = state.hideWhenEmpty) {
@@ -2583,6 +2612,7 @@ export function getQualifyingSidebarSections({
   isSettled = false,
   isSnoozed = false,
   isPending = false,
+  hasPendingDescendant = false,
   customGroupId = null,
   keepPendingInGroup = false,
   isOrchestrator = false,
@@ -2598,7 +2628,7 @@ export function getQualifyingSidebarSections({
     sections.add("snoozed");
     return sections;
   }
-  if (isPending && keepPendingInGroup && typeof customGroupId === "string" && customGroupId) {
+  if ((isPending || hasPendingDescendant) && keepPendingInGroup && typeof customGroupId === "string" && customGroupId) {
     sections.add(customSectionId(customGroupId));
     return sections;
   }
@@ -2614,7 +2644,14 @@ export function getQualifyingSidebarSections({
 function capturePartitionSnapshot(result, getKey) {
   const customGroupKeys = [];
   for (const [groupId, entries] of result.customGroupThreads.entries()) {
-    customGroupKeys.push([groupId, entries.map((e) => ({ key: e.key, section: e.section }))]);
+    customGroupKeys.push([
+      groupId,
+      entries.map((e) => ({
+        key: e.key,
+        section: e.section,
+        ...(e.isPending ? { isPending: true } : {}),
+      })),
+    ]);
   }
   const orchestratorGroupKeys = result.orchestratorGroups.map((g) => ({
     key: g.key,
@@ -2626,6 +2663,7 @@ function capturePartitionSnapshot(result, getKey) {
       orchKey,
       grp.section,
       serializeChildTreeForSnapshot(grp.children),
+      Boolean(grp.isPending),
     ]);
   }
   const pendingPlacedKeys = result.pendingKeys instanceof Set ? [...result.pendingKeys] : [];
@@ -2668,6 +2706,7 @@ function reconstructFrozenPartition(
   subagentsExpandedMap,
   routeKey,
   getKey = (thread) => `${thread.environmentId}:${thread.id}`,
+  rawPendingSet = pendingSet,
 ) {
   const inboxKey = snapshot.inboxKey && liveByKey.has(snapshot.inboxKey) ? snapshot.inboxKey : null;
   const inboxThread = inboxKey ? liveByKey.get(inboxKey) : null;
@@ -2683,7 +2722,12 @@ function reconstructFrozenPartition(
     for (const entry of entries) {
       const liveThread = liveByKey.get(entry.key);
       if (!liveThread) continue;
-      rebuilt.push({ key: entry.key, thread: liveThread, section: entry.section });
+      rebuilt.push({
+        key: entry.key,
+        thread: liveThread,
+        section: entry.section,
+        ...(entry.isPending ? { isPending: true } : {}),
+      });
       customAssignedKeys.add(entry.key);
     }
     customGroupThreads.set(groupId, rebuilt);
@@ -2696,7 +2740,7 @@ function reconstructFrozenPartition(
     if (!liveChild) return null;
     nestedChildKeys.add(c.key);
     const grandChildren = (c.children ?? []).map(rebuildFrozenChildNode).filter(Boolean);
-    const isPending = Boolean(c.isPending || pendingSet?.has?.(c.key));
+    const isPending = Boolean(c.isPending || rawPendingSet?.has?.(c.key) || pendingSet?.has?.(c.key));
     const hasPendingDescendant = grandChildren.some((g) => g.isPending || g.hasPendingDescendant);
     const expanded = orchestratorExpanded[c.key] !== false;
     const vis = buildVisibilityForNode(c.key, grandChildren, {
@@ -2721,10 +2765,12 @@ function reconstructFrozenPartition(
       ...vis,
     };
   }
-  for (const [orchKey, section, childEntries] of snapshot.orchestratorChildrenByKey) {
+  for (const [orchKey, section, childEntries, snapIsPending] of snapshot.orchestratorChildrenByKey) {
     const liveOrch = liveByKey.get(orchKey);
     if (!liveOrch) continue;
     const children = (childEntries ?? []).map(rebuildFrozenChildNode).filter(Boolean);
+    const isPending = Boolean(snapIsPending || rawPendingSet?.has?.(orchKey) || pendingSet?.has?.(orchKey));
+    const hasPendingDescendant = children.some((c) => c.isPending || c.hasPendingDescendant);
     const expanded = orchestratorExpanded[orchKey] === true;
     const vis = buildVisibilityForNode(orchKey, children, {
       parentExpanded: expanded,
@@ -2739,6 +2785,8 @@ function reconstructFrozenPartition(
       key: orchKey,
       thread: liveOrch,
       section,
+      isPending,
+      hasPendingDescendant,
       expanded,
       isActive,
       hasActiveDescendant,
@@ -3141,6 +3189,77 @@ export function partitionSidebarThreads({
     }
   }
 
+  // Identify orchestrators assigned to a keepPendingInGroup custom group that have a pending
+  // descendant so they stay in their assigned custom group regardless of vertical section order
+  // (matching directly pending threads in keepPendingInGroup groups).
+  const keepPendingOrchAncestorKeys = new Set();
+  if (keepPendingGroupIds.size > 0 && rawPendingSet.size > 0) {
+    const preAncestorLookup = new Map();
+    for (const [k, t] of allListByKey.entries()) {
+      preAncestorLookup.set(k, { key: k, thread: t });
+      if (t?.environmentId && t?.id) {
+        preAncestorLookup.set(`${t.environmentId}:${t.id}`, { key: k, thread: t });
+      }
+    }
+    for (const [k, t] of candidateByKey.entries()) {
+      preAncestorLookup.set(k, { key: k, thread: t });
+      if (t?.environmentId && t?.id) {
+        preAncestorLookup.set(`${t.environmentId}:${t.id}`, { key: k, thread: t });
+      }
+    }
+    for (const startKey of rawPendingSet) {
+      if (startKey === inboxKey) continue;
+      const startAssigned = assignments[startKey];
+      if (startAssigned && keepPendingGroupIds.has(startAssigned)) continue;
+      let cursor = candidateByKey.get(startKey) ?? allListByKey.get(startKey);
+      if (!cursor) continue;
+      if (
+        isArchivedThread(cursor) ||
+        isSettledThread(cursor) ||
+        settledByKey.has(startKey) ||
+        isSnoozed(cursor) ||
+        snoozedByKey.has(startKey) ||
+        resolveIsOrchestrator(cursor, startKey)
+      ) {
+        continue;
+      }
+      const visited = new Set([startKey]);
+      for (let depth = 0; depth < 8 && cursor; depth++) {
+        const parentLookupKeys = getDirectParentLookupKeys(cursor);
+        if (!parentLookupKeys.length) break;
+        let parentEntry = null;
+        for (const pk of parentLookupKeys) {
+          const found = preAncestorLookup.get(pk);
+          if (!found || visited.has(found.key)) continue;
+          parentEntry = found;
+          break;
+        }
+        if (!parentEntry) break;
+        const { key: ancKey, thread: ancThread } = parentEntry;
+        visited.add(ancKey);
+        if (ancKey === inboxKey) break;
+        if (connected && !connected.has(ancThread.environmentId)) break;
+        if (
+          isArchivedThread(ancThread) ||
+          isSettledThread(ancThread) ||
+          settledByKey.has(ancKey) ||
+          isSnoozed(ancThread) ||
+          snoozedByKey.has(ancKey)
+        ) {
+          break;
+        }
+        if (resolveIsOrchestrator(ancThread, ancKey)) {
+          const ancAssigned = assignments[ancKey];
+          if (ancAssigned && validGroupIds.has(ancAssigned) && keepPendingGroupIds.has(ancAssigned)) {
+            keepPendingOrchAncestorKeys.add(ancKey);
+          }
+          break;
+        }
+        cursor = ancThread;
+      }
+    }
+  }
+
   for (const [key, thread] of candidateByKey.entries()) {
     const isSettledCandidate = settledByKey.has(key) || isSettledThread(thread);
     const isSnoozedCandidate = !isSettledCandidate && (snoozedByKey.has(key) || Boolean(isSnoozed(thread)));
@@ -3158,6 +3277,7 @@ export function partitionSidebarThreads({
       isSettled: isSettledCandidate,
       isSnoozed: isSnoozedCandidate,
       isPending: isPendingCandidate,
+      hasPendingDescendant: isOrchCandidate && keepPendingOrchAncestorKeys.has(key),
       customGroupId: validCustomGroupId,
       keepPendingInGroup: Boolean(validCustomGroupId && keepPendingGroupIds.has(validCustomGroupId)),
       isOrchestrator: isOrchCandidate,
@@ -3928,6 +4048,7 @@ export function partitionSidebarThreads({
       subagentsExpanded,
       routeKey,
       getKey,
+      rawPendingSet,
     );
   } else {
     lastPartitionSnapshot = freshSnapshot;

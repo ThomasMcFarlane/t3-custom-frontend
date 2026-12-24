@@ -6502,3 +6502,188 @@ test("mo-9w06bw: hideWhenEmpty hides empty built-in sections, restores immediate
     assert.deepEqual(clickedRect, { top: 10, right: 20, bottom: 30, left: 0 });
   });
 });
+
+test("mo-hvsm24 R1 regression 1: setKeepPendingInGroup and setHideSectionWhenEmpty re-read localStorage so concurrent writes from another window are preserved", () => {
+  withMemoryStorage((store) => {
+    // Window A creates group "Ops" and enables hideWhenEmpty on "pending".
+    const ops = createCustomGroup("Ops");
+    assert.equal(setHideSectionWhenEmpty("pending", true), true);
+
+    // Window B concurrently creates a new group "Games", assigns a thread to it,
+    // and enables hideWhenEmpty on "settled" directly in localStorage.
+    const storedCustom = JSON.parse(store.get(customGroupsKey));
+    storedCustom.groups.push({
+      id: "grp-win-b",
+      name: "Games",
+      expanded: true,
+      icon: "gamepad-2",
+      keepPendingInGroup: false,
+    });
+    storedCustom.assignments["hq0:t-win-b"] = "grp-win-b";
+    store.set(customGroupsKey, JSON.stringify(storedCustom));
+    store.set(hideWhenEmptyKey, JSON.stringify({ pending: true, settled: true }));
+
+    // Window A toggles keepPendingInGroup on Ops and hideWhenEmpty on working WITHOUT reloading first.
+    assert.equal(setKeepPendingInGroup(ops.id, true), true);
+    assert.equal(setHideSectionWhenEmpty("working", true), true);
+
+    // Both Window B's group + assignment and Window B's hidden-section toggle MUST be preserved.
+    const persistedCustom = JSON.parse(store.get(customGroupsKey));
+    assert.equal(persistedCustom.groups.some((g) => g.id === "grp-win-b" && g.name === "Games"), true);
+    assert.equal(persistedCustom.assignments["hq0:t-win-b"], "grp-win-b");
+    const persistedOps = persistedCustom.groups.find((g) => g.id === ops.id);
+    assert.equal(persistedOps?.keepPendingInGroup, true);
+
+    const persistedHide = JSON.parse(store.get(hideWhenEmptyKey));
+    assert.deepEqual(persistedHide, { pending: true, settled: true, working: true });
+  });
+});
+
+test("mo-hvsm24 R1 regression 2: pending orchestrator stays visible in collapsed keepPendingInGroup group while pointer hovers over sidebar", () => {
+  withMemoryStorage(() => {
+    setSidebarHoverFrozen(false);
+    try {
+      const team = createCustomGroup("Team", { keepPendingInGroup: true });
+      const directOrch = {
+        environmentId: "hq0",
+        id: "orch-direct-pending",
+        title: "Alpha Orchestrator",
+        updatedAt: "2026-12-24T01:00:00Z",
+      };
+      const parentOrch = {
+        environmentId: "hq0",
+        id: "orch-parent-pending",
+        title: "Beta Orchestrator",
+        updatedAt: "2026-12-24T02:00:00Z",
+      };
+      const pendingSub = {
+        environmentId: "hq0",
+        id: "sub-pending",
+        title: "Beta worker",
+        updatedAt: "2026-12-24T03:00:00Z",
+        delegatedFrom: { environmentId: "hq0", threadId: "orch-parent-pending" },
+      };
+      const idleThread = {
+        environmentId: "hq0",
+        id: "idle-1",
+        title: "Idle thread",
+        updatedAt: "2026-12-24T04:00:00Z",
+      };
+      assignThreadToCustomGroup("hq0:orch-direct-pending", team.id);
+      assignThreadToCustomGroup("hq0:orch-parent-pending", team.id);
+      assignThreadToCustomGroup("hq0:idle-1", team.id);
+      toggleCustomGroupExpanded(team.id);
+
+      const s = getSidebarState();
+      const collapsedTeam = s.customGroups.groups.find((g) => g.id === team.id);
+      assert.equal(collapsedTeam?.expanded, false);
+      const rawPending = new Set(["hq0:orch-direct-pending", "hq0:sub-pending"]);
+      const partitionArgs = {
+        active: [directOrch, parentOrch, idleThread],
+        allThreads: [directOrch, parentOrch, pendingSub, idleThread],
+        pendingKeys: rawPending,
+        customGroups: s.customGroups,
+        sectionOrder: s.order,
+        pinnedGroups: s.pinnedGroups,
+        pinnedThreads: s.pinnedThreads,
+        threadOrder: s.threadOrder,
+        sectionSortModes: s.sectionSortModes,
+      };
+
+      // Initial non-hovered partition captures snapshot.
+      const beforeHover = partitionSidebarThreads(partitionArgs);
+      assert.equal(beforeHover.orchestratorGroupsByKey.get("hq0:orch-direct-pending")?.isPending, true);
+      assert.equal(beforeHover.orchestratorGroupsByKey.get("hq0:orch-parent-pending")?.hasPendingDescendant, true);
+
+      // Pointer hovers over sidebar -> reconstructFrozenPartition runs.
+      setSidebarHoverFrozen(true);
+      const duringHover = partitionSidebarThreads(partitionArgs);
+      assert.equal(duringHover.orchestratorGroupsByKey.get("hq0:orch-direct-pending")?.isPending, true);
+      assert.equal(duringHover.orchestratorGroupsByKey.get("hq0:orch-parent-pending")?.hasPendingDescendant, true);
+
+      // Even when passing placedPendingKeys (top-level Pending, which excludes kept items),
+      // both pending orchestrators must remain visible beneath the collapsed group header.
+      const visibleDuringHover = getVisibleCustomGroupEntries(
+        duringHover.customGroupThreads.get(team.id) ?? [],
+        collapsedTeam,
+        {
+          routeKey: null,
+          orchestratorGroupsByKey: duringHover.orchestratorGroupsByKey,
+          pendingKeys: duringHover.pendingKeys,
+        },
+      );
+      assert.deepEqual(
+        visibleDuringHover.map((e) => e.key).sort(),
+        ["hq0:orch-direct-pending", "hq0:orch-parent-pending"],
+      );
+    } finally {
+      setSidebarHoverFrozen(false);
+    }
+  });
+});
+
+test("mo-hvsm24 R1 regression 3: orchestrator with pending child stays in keepPendingInGroup custom group even when group is at bottom of section order", () => {
+  withMemoryStorage(() => {
+    // Create custom group without moving it above Everything else or Pending.
+    // Newly created custom groups sit below Everything else by default.
+    const bottomGroup = createCustomGroup("Bottom Ops", { keepPendingInGroup: true });
+    const secId = customSectionId(bottomGroup.id);
+    const sBefore = getSidebarState();
+    assert.ok(
+      sBefore.order.indexOf(secId) > sBefore.order.indexOf("everything"),
+      "expected new custom group to sit after Everything else in default section order",
+    );
+
+    const orch = {
+      environmentId: "hq0",
+      id: "orch-bottom",
+      title: "Deploy Orchestrator",
+      updatedAt: "2026-12-24T01:00:00Z",
+    };
+    const sub = {
+      environmentId: "hq0",
+      id: "sub-bottom",
+      title: "Deploy worker",
+      updatedAt: "2026-12-24T02:00:00Z",
+      delegatedFrom: { environmentId: "hq0", threadId: "orch-bottom" },
+    };
+    const normal = {
+      environmentId: "hq0",
+      id: "normal-bottom",
+      title: "Regular thread",
+      updatedAt: "2026-12-24T03:00:00Z",
+    };
+    assignThreadToCustomGroup("hq0:orch-bottom", bottomGroup.id);
+    assignThreadToCustomGroup("hq0:normal-bottom", bottomGroup.id);
+
+    const s = getSidebarState();
+    const part = partitionSidebarThreads({
+      active: [orch, normal],
+      allThreads: [orch, sub, normal],
+      pendingKeys: new Set(["hq0:sub-bottom"]),
+      customGroups: s.customGroups,
+      sectionOrder: s.order,
+      pinnedGroups: s.pinnedGroups,
+      pinnedThreads: s.pinnedThreads,
+      threadOrder: s.threadOrder,
+      sectionSortModes: s.sectionSortModes,
+    });
+
+    assert.equal(part.pendingKeys.has("hq0:orch-bottom"), false, "orchestrator must not move to top-level Pending");
+    assert.equal(part.pendingKeys.has("hq0:sub-bottom"), false, "pending child must nest under its orchestrator");
+    const entries = part.customGroupThreads.get(bottomGroup.id) ?? [];
+    assert.equal(entries[0]?.key, "hq0:orch-bottom", "orchestrator with pending child must pin to top of Bottom Ops");
+    assert.equal(entries[0]?.isPending, true);
+    assert.equal(part.orchestratorGroupsByKey.get("hq0:orch-bottom")?.hasPendingDescendant, true);
+
+    // Collapsing the bottom group keeps the orchestrator visible.
+    toggleCustomGroupExpanded(bottomGroup.id);
+    const collapsed = getSidebarState().customGroups.groups.find((g) => g.id === bottomGroup.id);
+    const visible = getVisibleCustomGroupEntries(entries, collapsed, {
+      routeKey: null,
+      orchestratorGroupsByKey: part.orchestratorGroupsByKey,
+      pendingKeys: part.pendingKeys,
+    });
+    assert.deepEqual(visible.map((e) => e.key), ["hq0:orch-bottom"]);
+  });
+});
