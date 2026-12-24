@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">T3 Infinity</string>
+    <string name="notification_settings_title">Notification Settings</string>
+    <string name="server_setup_title">Connect to T3 Infinity</string>
+    <string name="server_setup_hint">Enter your T3 Infinity server URL (https://…)</string>
+    <string name="server_setup_connect">Connect</string>
+    <string name="server_setup_invalid">Enter a valid http:// or https:// server URL.</string>
+    <string name="channel_group_groups">Sidebar Groups</string>
+    <string name="channel_group_threads">Threads</string>
+    <string name="channel_alerts_name">Needs Input &amp; Questions</string>
+    <string name="channel_alerts_desc">Threads waiting for your answer or approval</string>
+    <string name="channel_activity_name">Agent Activity</string>
+    <string name="channel_activity_desc">Completed runs and status updates</string>
+    <string name="channel_sync_name">Background Sync</string>
+    <string name="channel_sync_desc">Keeps live T3 session connected for instant notifications</string>
+    <string name="sync_service_title">T3 Infinity connected</string>
+    <string name="sync_service_text">Listening for thread updates and questions</string>
+</resources>
