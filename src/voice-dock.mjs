@@ -101,6 +101,27 @@ export function buildVoiceTranscriptMessage({
   };
 }
 
+export function buildVoiceStateMessage({
+  targetId,
+  phase = "idle",
+  reason = null,
+  errorCode = null,
+  error = null,
+} = {}) {
+  const cleanTargetId = normaliseNonEmptyString(targetId);
+  if (!cleanTargetId) return null;
+  const payload = {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:voice_state",
+    targetId: cleanTargetId,
+    phase: typeof phase === "string" && phase ? phase : "idle",
+  };
+  if (typeof reason === "string" && reason) payload.reason = reason;
+  if (typeof errorCode === "string" && errorCode) payload.errorCode = errorCode;
+  if (typeof error === "string" && error) payload.error = error;
+  return payload;
+}
+
 export function isMainComposerEditableElement(element) {
   if (!element || typeof element !== "object") return false;
   // Never treat elements inside our widget slot or warm embed overlay as the main composer.
@@ -141,11 +162,17 @@ export function createVoiceDockStore({
   const dockHostByChat = new Map();
   const activeDockByChat = new Map();
   const controllerByChat = new Map();
-  let lastActiveControllerChatKey = null;
+  const chatKeyByOwner = new Map();
+  const sessionTargetByChat = new Map();
   let activeTarget = null;
   const listeners = new Set();
   let version = 0;
   let focusGuardAttached = false;
+
+  function resolveChatKey(key) {
+    if (typeof key !== "string" || !key) return null;
+    return chatKeyByOwner.get(key) ?? key;
+  }
 
   function notify() {
     version += 1;
@@ -213,35 +240,25 @@ export function createVoiceDockStore({
     if (typeof chatKey !== "string" || !chatKey || !controller || typeof controller !== "object") {
       return () => {};
     }
+    const ownerKey = typeof controller.ownerKey === "string" && controller.ownerKey ? controller.ownerKey : null;
     controllerByChat.set(chatKey, controller);
-    lastActiveControllerChatKey = chatKey;
+    if (ownerKey) {
+      chatKeyByOwner.set(ownerKey, chatKey);
+    }
     return () => {
       if (controllerByChat.get(chatKey) === controller) {
         controllerByChat.delete(chatKey);
       }
-      if (lastActiveControllerChatKey === chatKey) {
-        const remaining = [...controllerByChat.keys()];
-        lastActiveControllerChatKey = remaining.length > 0 ? remaining[remaining.length - 1] : null;
+      if (ownerKey && chatKeyByOwner.get(ownerKey) === chatKey) {
+        chatKeyByOwner.delete(ownerKey);
       }
     };
   }
 
   function resolveVoiceController(preferredChatKey = null) {
-    if (typeof preferredChatKey === "string" && preferredChatKey && controllerByChat.has(preferredChatKey)) {
-      return controllerByChat.get(preferredChatKey);
-    }
-    // Check active split pane in DOM if available.
-    const activeSplitKey = documentImpl?.querySelector?.("[data-t3-split-active]")?.dataset?.t3SplitActive ?? null;
-    if (activeSplitKey && controllerByChat.has(activeSplitKey)) {
-      return controllerByChat.get(activeSplitKey);
-    }
-    if (lastActiveControllerChatKey && controllerByChat.has(lastActiveControllerChatKey)) {
-      return controllerByChat.get(lastActiveControllerChatKey);
-    }
-    for (const controller of controllerByChat.values()) {
-      return controller;
-    }
-    return null;
+    const resolved = resolveChatKey(preferredChatKey);
+    if (!resolved) return null;
+    return controllerByChat.get(resolved) ?? null;
   }
 
   function setActiveVoiceTarget({
@@ -302,10 +319,26 @@ export function createVoiceDockStore({
   }
 
   function clearTargetForIframe(iframeWindow, { targetId = null, reason = "blur" } = {}) {
-    if (!activeTarget || !iframeWindow) return false;
-    if (activeTarget.iframeWindow !== iframeWindow) return false;
-    if (targetId && activeTarget.targetId !== targetId) return false;
-    return clearActiveVoiceTarget(reason);
+    if (!iframeWindow) return false;
+    let cleared = false;
+    for (const [sessionChatKey, bound] of sessionTargetByChat.entries()) {
+      if (
+        bound
+        && bound.iframeWindow === iframeWindow
+        && (!targetId || bound.targetId === targetId)
+      ) {
+        sessionTargetByChat.set(sessionChatKey, null);
+        cleared = true;
+      }
+    }
+    if (
+      activeTarget
+      && activeTarget.iframeWindow === iframeWindow
+      && (!targetId || activeTarget.targetId === targetId)
+    ) {
+      return clearActiveVoiceTarget(reason) || cleared;
+    }
+    return cleared;
   }
 
   function clearBottomPillTargetForThreadSwitch(nextChatKey, iframeWindow = null) {
@@ -349,6 +382,64 @@ export function createVoiceDockStore({
     });
   }
 
+  function beginVoiceSession(chatOrOwnerKey) {
+    const resolvedChatKey = resolveChatKey(chatOrOwnerKey);
+    if (!resolvedChatKey) return false;
+    const target = getActiveVoiceTarget();
+    if (target && target.chatKey && target.chatKey === resolvedChatKey) {
+      sessionTargetByChat.set(resolvedChatKey, target);
+      return true;
+    }
+    sessionTargetByChat.set(resolvedChatKey, null);
+    return false;
+  }
+
+  function hasVoiceSessionTarget(chatOrOwnerKey) {
+    const resolvedChatKey = resolveChatKey(chatOrOwnerKey);
+    if (!resolvedChatKey) return false;
+    if (sessionTargetByChat.has(resolvedChatKey)) {
+      const bound = sessionTargetByChat.get(resolvedChatKey);
+      if (!bound) return false;
+      if (bound.iframeWindow?.closed) {
+        sessionTargetByChat.set(resolvedChatKey, null);
+        return false;
+      }
+      return true;
+    }
+    const target = getActiveVoiceTarget();
+    return Boolean(target && target.chatKey && target.chatKey === resolvedChatKey);
+  }
+
+  function endVoiceSession(chatOrOwnerKey, {
+    phase = "idle",
+    reason = "cancelled",
+    errorCode = null,
+    error = null,
+  } = {}) {
+    const resolvedChatKey = resolveChatKey(chatOrOwnerKey);
+    if (!resolvedChatKey) return false;
+    if (!sessionTargetByChat.has(resolvedChatKey)) return false;
+    const bound = sessionTargetByChat.get(resolvedChatKey);
+    sessionTargetByChat.delete(resolvedChatKey);
+    if (!bound || !bound.iframeWindow || bound.iframeWindow.closed) return false;
+
+    const payload = buildVoiceStateMessage({
+      targetId: bound.targetId,
+      phase,
+      reason,
+      errorCode,
+      error,
+    });
+    if (!payload) return false;
+
+    try {
+      bound.iframeWindow.postMessage(payload, bound.origin);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function handleVoiceRequestMessage(data, {
     iframeWindow,
     origin,
@@ -360,25 +451,29 @@ export function createVoiceDockStore({
     const parsed = parseVoiceRequestMessage(data);
     if (!parsed) return { handled: false, ok: false };
 
+    const resolvedChatKey = resolveChatKey(chatKey);
+    const controller = resolvedChatKey ? controllerByChat.get(resolvedChatKey) ?? null : null;
+    if (!controller) {
+      return { handled: true, ok: false, error: "Voice controller unavailable for this chat" };
+    }
+
     const targetOk = setActiveVoiceTarget({
       iframeWindow,
       origin,
       targetId: parsed.targetId,
       label: parsed.label,
-      chatKey,
+      chatKey: resolvedChatKey,
       panelId,
       widgetId,
       surface,
     });
     if (!targetOk) return { handled: true, ok: false, error: "Invalid voice target" };
 
-    const controller = resolveVoiceController(chatKey);
-    if (!controller) return { handled: true, ok: false, error: "Voice controller unavailable" };
-
     const phase = typeof controller.getPhase === "function" ? controller.getPhase() : "idle";
     try {
       if (parsed.action === "start") {
         if (phase === "idle" || phase === "error") {
+          beginVoiceSession(resolvedChatKey);
           void controller.start?.();
         }
       } else if (parsed.action === "stop") {
@@ -393,6 +488,7 @@ export function createVoiceDockStore({
         } else if (phase === "preparing") {
           controller.cancel?.();
         } else if (phase === "idle" || phase === "error") {
+          beginVoiceSession(resolvedChatKey);
           void controller.start?.();
         }
       }
@@ -402,8 +498,23 @@ export function createVoiceDockStore({
     }
   }
 
-  function routeTranscript(text, { final = true } = {}) {
-    const target = getActiveVoiceTarget();
+  function routeTranscript(text, { chatKey = null, final = true } = {}) {
+    const resolvedChatKey = resolveChatKey(chatKey);
+    if (!resolvedChatKey) return false;
+
+    let target = null;
+    if (sessionTargetByChat.has(resolvedChatKey)) {
+      target = sessionTargetByChat.get(resolvedChatKey);
+      if (target && target.iframeWindow?.closed) {
+        sessionTargetByChat.set(resolvedChatKey, null);
+        target = null;
+      }
+    } else {
+      const active = getActiveVoiceTarget();
+      if (active && active.chatKey && active.chatKey === resolvedChatKey) {
+        target = active;
+      }
+    }
     if (!target) return false;
     if (typeof text !== "string") return false;
     const trimmed = final ? text.trim() : text;
@@ -421,7 +532,7 @@ export function createVoiceDockStore({
       target.iframeWindow.postMessage(payload, target.origin);
       return true;
     } catch {
-      clearActiveVoiceTarget("post-error");
+      clearTargetForIframe(target.iframeWindow, { reason: "post-error" });
       return false;
     }
   }
@@ -441,7 +552,8 @@ export function createVoiceDockStore({
     dockHostByChat.clear();
     activeDockByChat.clear();
     controllerByChat.clear();
-    lastActiveControllerChatKey = null;
+    chatKeyByOwner.clear();
+    sessionTargetByChat.clear();
     clearActiveVoiceTarget("reset");
     notify();
   }
@@ -453,11 +565,15 @@ export function createVoiceDockStore({
     isVoiceDockActive,
     registerVoiceController,
     resolveVoiceController,
+    resolveChatKey,
     setActiveVoiceTarget,
     clearActiveVoiceTarget,
     clearTargetForIframe,
     clearBottomPillTargetForThreadSwitch,
     getActiveVoiceTarget,
+    beginVoiceSession,
+    hasVoiceSessionTarget,
+    endVoiceSession,
     handleVoiceTargetMessage,
     handleVoiceRequestMessage,
     routeTranscript,
@@ -473,6 +589,18 @@ export function getVoiceDockStore() {
     sharedVoiceDockStore = createVoiceDockStore();
   }
   return sharedVoiceDockStore;
+}
+
+export function beginActiveVoiceSession(chatOrOwnerKey) {
+  return getVoiceDockStore().beginVoiceSession(chatOrOwnerKey);
+}
+
+export function hasActiveVoiceSessionTarget(chatOrOwnerKey) {
+  return getVoiceDockStore().hasVoiceSessionTarget(chatOrOwnerKey);
+}
+
+export function endActiveVoiceSession(chatOrOwnerKey, options = {}) {
+  return getVoiceDockStore().endVoiceSession(chatOrOwnerKey, options);
 }
 
 export function routeActiveVoiceTranscript(text, options = {}) {

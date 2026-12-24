@@ -403,6 +403,20 @@ export function RightPanelSurfaceFrame({
     : themeStore.getSnapshot();
 
   const iframeRef = React.useRef(null);
+  const iframeWindowRef = React.useRef(null);
+  const setIframeEl = typeof React.useCallback === "function"
+    ? React.useCallback((el) => {
+      iframeRef.current = el;
+      if (el?.contentWindow) {
+        iframeWindowRef.current = el.contentWindow;
+      }
+    }, [])
+    : (el) => {
+      iframeRef.current = el;
+      if (el?.contentWindow) {
+        iframeWindowRef.current = el.contentWindow;
+      }
+    };
   const mountUrlRef = React.useRef(new Map());
   const activeOriginRef = React.useRef(null);
 
@@ -458,8 +472,10 @@ export function RightPanelSurfaceFrame({
   React.useEffect(() => {
     if (!activePanel || !resolvedPanel) return;
     const onMessage = (event) => {
+      const frame = iframeRef.current;
+      if (frame?.contentWindow) iframeWindowRef.current = frame.contentWindow;
       void handleRightPanelMessage(event, {
-        iframe: iframeRef.current,
+        iframe: frame,
         expectedOrigin: activeOriginRef.current,
         widgetId: activePanel.id,
         chatKey,
@@ -475,7 +491,9 @@ export function RightPanelSurfaceFrame({
   }, [activePanel?.id, resolvedPanel?.origin, chatKey, currentContext, voiceDockStore]);
 
   React.useEffect(() => () => {
-    voiceDockStore?.clearTargetForIframe?.(iframeRef.current?.contentWindow ?? null, { reason: "unmount" });
+    const win = iframeWindowRef.current ?? iframeRef.current?.contentWindow ?? null;
+    iframeWindowRef.current = null;
+    voiceDockStore?.clearTargetForIframe?.(win, { reason: "unmount" });
   }, [voiceDockStore]);
 
   if (!activePanel || !resolvedPanel) {
@@ -495,7 +513,7 @@ export function RightPanelSurfaceFrame({
     style: { colorScheme: effectiveTheme },
     children: jsx("iframe", {
       key: activePanel.id,
-      ref: iframeRef,
+      ref: setIframeEl,
       className: "t3-right-panel-frame",
       src: resolvedPanel.url,
       title: activePanel.title,
@@ -507,8 +525,11 @@ export function RightPanelSurfaceFrame({
       },
       onLoad: () => {
         const frame = iframeRef.current;
-        if (frame?.contentWindow && activeOriginRef.current) {
-          postToPanel(frame.contentWindow, activeOriginRef.current, currentContext);
+        if (frame?.contentWindow) {
+          iframeWindowRef.current = frame.contentWindow;
+          if (activeOriginRef.current) {
+            postToPanel(frame.contentWindow, activeOriginRef.current, currentContext);
+          }
         }
       },
     }),

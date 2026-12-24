@@ -76,7 +76,11 @@ def patch_routes(code: str) -> str:
 
 def patch_right_panel_store(code: str) -> str:
     """Register `custom-panel` surfaces in T3's native right-panel Zustand store and voice transcript routing."""
-    code = 'import {routeActiveVoiceTranscript} from "./voice-dock.mjs";\n' + code
+    code = (
+        'import {beginActiveVoiceSession,endActiveVoiceSession,hasActiveVoiceSessionTarget,routeActiveVoiceTranscript}'
+        ' from "./voice-dock.mjs";\n'
+        + code
+    )
     code = replace_once(
         code,
         'Lg=[`diff`,`files`,`file`,`preview`,`device`,`terminal`,`pull-request`,`pull-requests`,`subagents`,`issue`,`thread`,`linked-thread`,`workflow-run`]',
@@ -97,18 +101,40 @@ def patch_right_panel_store(code: str) -> str:
         'openCustomPanel:(t,n)=>e(e=>!n||typeof n.id!=`string`||!n.id?e:'
         'h_(e,W(t),e=>s_(e,{id:`custom-panel:${n.id}`,kind:`custom-panel`,panelId:n.id,title:n.title||n.id}))),',
     )
-    # Route voice dictation transcripts to an active verified iframe voice target
-    # (t3.widget.v1 t3:voice_transcript) instead of mutating the main chat composer draft.
+    # Bind the active widget target (if any) to the voice session at start, force
+    # transcription instead of raw-audio attachment when a widget target is bound,
+    # route transcripts scoped to the session's ownerKey/chatKey, and emit a clean
+    # t3:voice_state end signal on cancel, error, or empty/no-speech termination.
+    code = replace_once(
+        code,
+        'if(this.transcriptionAbortController=r,this.recordingHandler=this.dependencies.getRecordingHandler?.()??null,',
+        'if(this.transcriptionAbortController=r,this.recordingHandler=beginActiveVoiceSession(e.ownerKey)?null:this.dependencies.getRecordingHandler?.()??null,',
+    )
+    code = replace_once(
+        code,
+        'if(this.recordingHandler&&i&&this.transcriptionAbortController){',
+        'if(this.recordingHandler&&!hasActiveVoiceSessionTarget(this.capturedDraft?.ownerKey)&&i&&this.transcriptionAbortController){',
+    )
     code = replace_once(
         code,
         'let u=s.trim()?this.dependencies.waitForDraft?.(a):void 0;if(u&&(await u,!this.isCurrent(n)))return;',
-        'if(s.trim()&&routeActiveVoiceTranscript(s,{final:!0})){this.setState(vI);return}'
+        'if(s.trim()&&routeActiveVoiceTranscript(s,{chatKey:o.ownerKey,final:!0})){endActiveVoiceSession(o.ownerKey,{phase:`idle`,reason:`completed`});this.setState(vI);return}'
         'let u=s.trim()?this.dependencies.waitForDraft?.(a):void 0;if(u&&(await u,!this.isCurrent(n)))return;',
     )
     code = replace_once(
         code,
+        'getRecordingHandler:()=>{let e=this.target,t=e?.attachRecording;return!e||!t?null:async(n,r)=>{',
+        'getRecordingHandler:()=>{let e=this.target,t=e?.attachRecording;return!e||!t||hasActiveVoiceSessionTarget(e.ownerKey)?null:async(n,r)=>{',
+    )
+    code = replace_once(
+        code,
         'onText:e=>{this.disposed||this.publishActivity({...this.activity,preview:e})}',
-        'onText:e=>{this.disposed||(routeActiveVoiceTranscript(e,{final:!1}),this.publishActivity({...this.activity,preview:e}))}',
+        'onText:e=>{this.disposed||(routeActiveVoiceTranscript(e,{chatKey:this.target?.ownerKey??null,final:!1}),this.publishActivity({...this.activity,preview:e}))}',
+    )
+    code = replace_once(
+        code,
+        'if(e.phase!==`recording`&&e.phase!==`transcribing`&&this.publishActivity(TR),e.phase===`error`)this.pendingSubmission=null;else if(e.phase===`idle`&&this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}',
+        'if(e.phase!==`recording`&&e.phase!==`transcribing`&&this.publishActivity(TR),e.phase===`error`){endActiveVoiceSession(this.target?.ownerKey??null,{phase:`idle`,reason:e.errorCode===`no-speech`?`no-speech`:`error`,errorCode:e.errorCode??null,error:e.error??null});this.pendingSubmission=null}else if(e.phase===`idle`){endActiveVoiceSession(this.target?.ownerKey??null,{phase:`idle`,reason:`cancelled`});if(this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}}',
     )
     return code
 
@@ -355,22 +381,25 @@ def patch_chat(code: str) -> str:
         'let Su=xu,Cu=Gl.state.phase===`idle`?Gl.download??null:null,wu=Gl.available||Cu||Gl.busyElsewhere;'
         'const trialVoiceStore=getVoiceDockStore(),'
         'trialVoiceChatKey=m?xo(m):b?`${o}:${b}`:vt,'
+        'trialVoiceOwnerKey=Gt??vt,'
         'trialVoiceDockActive=isVoiceDockPhase(Gl.state.phase,Cu!==null)&&!cu,'
         'trialVoiceGlRef=(0,Z.useRef)(Gl);'
         'trialVoiceGlRef.current=Gl;'
         'const trialVoiceDockHost=(0,Z.useSyncExternalStore)('
-        'trialVoiceStore.subscribe,()=>trialVoiceStore.getDockHost(trialVoiceChatKey),()=>null);'
+        'trialVoiceStore.subscribe,()=>trialVoiceStore.getDockHost(trialVoiceChatKey),()=>null),'
+        'trialVoiceActiveDockHost=trialVoiceDockActive?trialVoiceDockHost:null;'
         '(0,Z.useLayoutEffect)(()=>{if(!trialVoiceChatKey)return;'
         'trialVoiceStore.setVoiceDockActive(trialVoiceChatKey,trialVoiceDockActive);'
         'return()=>{trialVoiceStore.setVoiceDockActive(trialVoiceChatKey,!1)}},'
         '[trialVoiceStore,trialVoiceChatKey,trialVoiceDockActive]);'
         '(0,Z.useEffect)(()=>{if(!trialVoiceChatKey)return;'
         'return trialVoiceStore.registerVoiceController(trialVoiceChatKey,{'
+        'ownerKey:trialVoiceOwnerKey,'
         'getPhase:()=>trialVoiceGlRef.current.state.phase,'
         'start:()=>trialVoiceGlRef.current.start(),'
         'stop:()=>trialVoiceGlRef.current.stop(),'
         'cancel:()=>trialVoiceGlRef.current.cancel()})},'
-        '[trialVoiceStore,trialVoiceChatKey]);'
+        '[trialVoiceStore,trialVoiceChatKey,trialVoiceOwnerKey]);'
         'let Tu;',
     )
     code = replace_once(
@@ -380,9 +409,9 @@ def patch_chat(code: str) -> str:
         '(0,$.jsx)(fx,{state:Gl.state,download:Cu,disabled:Ll||!Gl.available&&Gl.state.errorAction!==`settings`,'
         'onStart:()=>void Gl.start(),onCancel:()=>Gl.cancel(),onCancelDownload:()=>void Gl.setup.cancelDownload(),'
         'onSkipPostProcessing:()=>Gl.skipPostProcessing()}),',
-        't[514]!==Ll||t[515]!==fu||t[516]!==wu||t[517]!==Cu||t[518]!==Gl||t[1445]!==trialVoiceDockHost?'
+        't[514]!==Ll||t[515]!==fu||t[516]!==wu||t[517]!==Cu||t[518]!==Gl||t[1445]!==trialVoiceActiveDockHost?'
         '(Tu=wu||Gl.state.phase===`error`?(0,$.jsxs)($.Fragment,{children:['
-        '(trialVoiceStatusEl=>trialVoiceDockHost?(0,CE.createPortal)((0,$.jsx)(`div`,{"data-t3-voice-status-docked":`true`,children:trialVoiceStatusEl}),trialVoiceDockHost):trialVoiceStatusEl)('
+        '(trialVoiceStatusEl=>trialVoiceActiveDockHost?(0,CE.createPortal)((0,$.jsx)(`div`,{"data-t3-voice-status-docked":`true`,children:trialVoiceStatusEl}),trialVoiceActiveDockHost):trialVoiceStatusEl)('
         '(0,$.jsx)(fx,{state:Gl.state,download:Cu,disabled:Ll||!Gl.available&&Gl.state.errorAction!==`settings`,'
         'onStart:()=>void Gl.start(),onCancel:()=>Gl.cancel(),onCancelDownload:()=>void Gl.setup.cancelDownload(),'
         'onSkipPostProcessing:()=>Gl.skipPostProcessing()})),',
@@ -390,12 +419,12 @@ def patch_chat(code: str) -> str:
     code = replace_once(
         code,
         't[514]=Ll,t[515]=fu,t[516]=wu,t[517]=Cu,t[518]=Gl,t[519]=Tu):Tu=t[519];',
-        't[514]=Ll,t[515]=fu,t[516]=wu,t[517]=Cu,t[518]=Gl,t[1445]=trialVoiceDockHost,t[519]=Tu):Tu=t[519];',
+        't[514]=Ll,t[515]=fu,t[516]=wu,t[517]=Cu,t[518]=Gl,t[1445]=trialVoiceActiveDockHost,t[519]=Tu):Tu=t[519];',
     )
     code = replace_once(
         code,
         'let Xm;t[1142]!==cu||t[1143]!==Su||t[1144]!==_u?(Xm=Su===null||cu?null:_u?(0,CE.createPortal)(Su,_u):(0,$.jsx)(`div`,{className:`relative`,children:Su}),t[1142]=cu,t[1143]=Su,t[1144]=_u,t[1145]=Xm):Xm=t[1145];',
-        'let Xm;t[1142]!==cu||t[1143]!==Su||t[1144]!==_u||t[1446]!==trialVoiceDockHost?(Xm=Su===null||cu?null:trialVoiceDockHost?(0,CE.createPortal)(Su,trialVoiceDockHost):_u?(0,CE.createPortal)(Su,_u):(0,$.jsx)(`div`,{className:`relative`,children:Su}),t[1142]=cu,t[1143]=Su,t[1144]=_u,t[1446]=trialVoiceDockHost,t[1145]=Xm):Xm=t[1145];',
+        'let Xm;t[1142]!==cu||t[1143]!==Su||t[1144]!==_u||t[1446]!==trialVoiceActiveDockHost?(Xm=Su===null||cu?null:trialVoiceActiveDockHost?(0,CE.createPortal)(Su,trialVoiceActiveDockHost):_u?(0,CE.createPortal)(Su,_u):(0,$.jsx)(`div`,{className:`relative`,children:Su}),t[1142]=cu,t[1143]=Su,t[1144]=_u,t[1446]=trialVoiceActiveDockHost,t[1145]=Xm):Xm=t[1145];',
     )
     # tP is the thread breadcrumb. n and r are the environment and thread ids,
     # o marks a server thread and Z is React. The pane controls sit left of the project icon.

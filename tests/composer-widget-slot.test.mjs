@@ -1153,7 +1153,10 @@ test("ComposerWidgetSlot hides default widgets until t3:widget_state reports vis
   assert.equal(slotEl.props["data-t3-composer-widget-slot"], "true");
   // Manually pinned embed is visible immediately, while default dock starts hidden.
   assert.equal(slotEl.props.children.length, 2);
-  const [defaultChild, manualChild] = slotEl.props.children;
+  const pillWidgets = slotEl.props.children[0];
+  assert.equal(pillWidgets.key, "pill-widgets");
+  assert.equal(pillWidgets.props.children.length, 2);
+  const [defaultChild, manualChild] = pillWidgets.props.children;
   assert.equal(defaultChild.key, "embed:default:global-dock");
   assert.equal(manualChild.key, "embed:hq0:t-1:manual-embed");
   assert.equal(defaultChild.props.onUnpin, null);
@@ -1244,7 +1247,7 @@ test("ComposerWidgetSlot hides default widgets until t3:widget_state reports vis
     runtimeConfigStore,
   });
   assert.equal(defaultOnlySlot.props["data-has-visible"], "false");
-  assert.equal(defaultOnlySlot.props.children[0].key, "embed:default:global-dock");
+  assert.equal(defaultOnlySlot.props.children[0].props.children[0].key, "embed:default:global-dock");
 });
 
 test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px hidden height, and warm default key", () => {
@@ -1381,8 +1384,8 @@ test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px
     pinnedStore: emptyPinnedStore,
     runtimeConfigStore,
   });
-  assert.equal(slotA.props.children[0].key, "embed:default:momento-pill");
-  assert.equal(slotB.props.children[0].key, "embed:default:momento-pill");
+  assert.equal(slotA.props.children[0].props.children[0].key, "embed:default:momento-pill");
+  assert.equal(slotB.props.children[0].props.children[0].key, "embed:default:momento-pill");
 
   // 5. EmbedWidgetFrame: hidden default renders 0px height; title-only change keeps src & visibility
   const frameStates = [];
@@ -1403,7 +1406,7 @@ test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px
     useEffect(fn, deps) { frameEffects.push({ fn, deps }); },
   };
 
-  const childA = slotA.props.children[0];
+  const childA = slotA.props.children[0].props.children[0];
   const renderFrame = (ctxOverride = {}) => {
     frameIdx = 0;
     frameEffects.length = 0;
@@ -1422,9 +1425,9 @@ test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px
   const initialSrc = hiddenTree.props.children[0].props.src;
 
   // Become visible with 44px height, then rename threadTitle only -> src & visibility preserved
-  frameStates[1] = {
-    key: frameStates[1].key,
-    state: { ...frameStates[1].state, visible: true, height: 44 },
+  frameStates[2] = {
+    key: frameStates[2].key,
+    state: { ...frameStates[2].state, visible: true, height: 44 },
   };
   renderFrame({ threadTitle: "Renamed Thread A" });
   // Run state sync and frameSrc identity effects so adding threadTitle to deps would fail this test.
@@ -1613,7 +1616,7 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
     };
     const frameHost = makeHookHost();
     const renderDefaultFrame = (slotEl) => {
-      const child = slotEl.props.children.find((c) => c.props.widget.widgetId === "momento-dock");
+      const child = slotEl.props.children[0].props.children.find((c) => c.props.widget.widgetId === "momento-dock");
       frameHost.reset();
       const tree = child.type({ ...child.props, React: frameHost.React, jsx });
       // Attach the fake contentWindow to iframeRef (hook slot 0).
@@ -1630,7 +1633,7 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
       projectKey: "Org/Inbox",
       threadTitle: "Inbox",
     });
-    const inboxDefaultChild = slotInbox.props.children.find((c) => c.props.widget.widgetId === "momento-dock");
+    const inboxDefaultChild = slotInbox.props.children[0].props.children.find((c) => c.props.widget.widgetId === "momento-dock");
     assert.equal(inboxDefaultChild.key, "embed:default:momento-dock");
     assert.equal(slotInbox.props["data-has-visible"], "false");
 
@@ -1681,7 +1684,7 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
       projectKey: "DynacomSolutions/momento",
       threadTitle: "Momento Orchestrator",
     });
-    assert.equal(slotProject.props.children[0].key, "embed:default:momento-dock");
+    assert.equal(slotProject.props.children[0].props.children[0].key, "embed:default:momento-dock");
     assert.equal(slotProject.props["data-has-visible"], "false");
 
     const { tree: projectTree } = renderDefaultFrame(slotProject);
@@ -1734,8 +1737,8 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
       projectKey: "ThomasMcFarlane/t3-infinity",
       threadTitle: "Warm pill task",
     });
-    const defaultA = slotThreadA.props.children.find((c) => c.props.widget.widgetId === "momento-dock");
-    const pinnedA = slotThreadA.props.children.find((c) => c.props.widget.widgetId === "custom-pinned");
+    const defaultA = slotThreadA.props.children[0].props.children.find((c) => c.props.widget.widgetId === "momento-dock");
+    const pinnedA = slotThreadA.props.children[0].props.children.find((c) => c.props.widget.widgetId === "custom-pinned");
     assert.equal(defaultA.key, "embed:default:momento-dock");
     assert.equal(pinnedA.key, "embed:hq0:thread-A:custom-pinned");
 
@@ -1753,7 +1756,7 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
       projectKey: "ThomasMcFarlane/t3-infinity",
       threadTitle: "Another thread",
     });
-    const pinnedB = slotThreadB.props.children.find((c) => c.props.widget.widgetId === "custom-pinned");
+    const pinnedB = slotThreadB.props.children[0].props.children.find((c) => c.props.widget.widgetId === "custom-pinned");
     assert.equal(pinnedB.key, "embed:hq0:thread-B:custom-pinned");
     const pinnedPosted = [];
     const pinnedIframeWin = { closed: false, postMessage: (m, o) => pinnedPosted.push({ m, o }) };
@@ -1931,7 +1934,7 @@ test("mo-pbelg5 R1: untagged t3:widget_state grace window and strict rejection o
         now,
         untaggedStateGraceMs: 1000,
       });
-      const child = slotEl.props.children[0];
+      const child = slotEl.props.children[0].props.children[0];
       frameHost.reset();
       const tree = child.type({ ...child.props, React: frameHost.React, jsx });
       frameHost.slots[0].current = { contentWindow: iframeWindow };
@@ -3577,7 +3580,7 @@ test("mo-pbelg5 R2 #2: WarmComposerEmbedLayer repositions pill when terminal dra
     assert.strictEqual(observedMutations[0].target, paneHost);
     assert.equal(observedMutations[0].opts.childList, true);
     assert.equal(observedMutations[0].opts.subtree, true);
-    assert.deepEqual(observedMutations[0].opts.attributeFilter, ["style", "class", "hidden", "data-state"]);
+    assert.deepEqual(observedMutations[0].opts.attributeFilter, ["style", "class", "hidden", "data-state", "data-voice-dock-active"]);
 
     // Simulate terminal drawer opening below composer: placeholder moves up to top=220
     // without resizing placeholderEl or paneHost. MutationObserver fires -> rAF -> repositioned!
@@ -3694,7 +3697,7 @@ test("mo-pbelg5 R2 #3: pre-PR#452 untagged embed state is held during grace wind
         now,
         untaggedStateGraceMs: 40,
       });
-      const child = slotEl.props.children[0];
+      const child = slotEl.props.children[0].props.children[0];
       frameHost.reset();
       const tree = child.type({ ...child.props, React: frameHost.React, jsx });
       frameHost.slots[0].current = { contentWindow: iframeWindow };
@@ -3875,7 +3878,7 @@ test("mo-pbelg5 R2 #4: embedStateCache.set is never invoked inside a React setSt
       embedStateCache,
       warmEmbedRegistry: null,
     });
-    const child = slotEl.props.children[0];
+    const child = slotEl.props.children[0].props.children[0];
     frameHost.reset();
     child.type({ ...child.props, React: frameHost.React, jsx });
     frameHost.slots[0].current = { contentWindow: iframeWindow };

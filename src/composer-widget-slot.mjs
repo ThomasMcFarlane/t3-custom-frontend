@@ -1315,6 +1315,7 @@ export function handleEmbedWidgetMessage(event, {
   windowImpl = globalThis.window ?? null,
   openThread = undefined,
   allowSilentCrossThread = false,
+  allowVoice = false,
 } = {}) {
   if (!iframeWindow || event?.source !== iframeWindow) return false;
   if (event.origin !== widgetOrigin) return false;
@@ -1411,6 +1412,7 @@ export function handleEmbedWidgetMessage(event, {
   }
 
   if (data.type === "t3:voice_target") {
+    if (!allowVoice) return false;
     const store = voiceDockStore ?? getVoiceDockStore();
     return Boolean(store?.handleVoiceTargetMessage?.(data, {
       iframeWindow,
@@ -1422,6 +1424,7 @@ export function handleEmbedWidgetMessage(event, {
   }
 
   if (data.type === "t3:voice_request") {
+    if (!allowVoice) return false;
     const store = voiceDockStore ?? getVoiceDockStore();
     const res = store?.handleVoiceRequestMessage?.(data, {
       iframeWindow,
@@ -1490,6 +1493,13 @@ function EmbedWidgetFrame({
 }) {
   const { useCallback, useEffect, useRef, useState } = React;
   const iframeRef = useRef(null);
+  const iframeWindowRef = useRef(null);
+  const setIframeEl = useCallback((el) => {
+    iframeRef.current = el;
+    if (el?.contentWindow) {
+      iframeWindowRef.current = el.contentWindow;
+    }
+  }, []);
   const stateKey = `${context.chatKey ?? ""}\0${widget.widgetId}`;
 
   const resolveThreadState = (targetChatKey) => {
@@ -1579,7 +1589,9 @@ function EmbedWidgetFrame({
   }, [context.chatKey, voiceDockStore]);
 
   useEffect(() => () => {
-    voiceDockStore?.clearTargetForIframe?.(iframeRef.current?.contentWindow ?? null, { reason: "unmount" });
+    const win = iframeWindowRef.current ?? iframeRef.current?.contentWindow ?? null;
+    iframeWindowRef.current = null;
+    voiceDockStore?.clearTargetForIframe?.(win, { reason: "unmount" });
   }, [voiceDockStore]);
 
   const hostCssVars = readHostThemeCssVars();
@@ -1600,6 +1612,7 @@ function EmbedWidgetFrame({
   const postContext = useCallback(() => {
     if (suspendContextRef.current) return;
     const target = iframeRef.current?.contentWindow;
+    if (target) iframeWindowRef.current = target;
     if (!target || target.closed || typeof target.postMessage !== "function") return;
     try {
       target.postMessage(latestPayloadRef.current, widget.origin);
@@ -1680,8 +1693,10 @@ function EmbedWidgetFrame({
         embedStateCache: cache,
         untaggedStateGraceMs: graceMs,
       } = activeContextRef.current;
+      const currentIframeWindow = iframeRef.current?.contentWindow ?? null;
+      if (currentIframeWindow) iframeWindowRef.current = currentIframeWindow;
       handleEmbedWidgetMessage(event, {
-        iframeWindow: iframeRef.current?.contentWindow ?? null,
+        iframeWindow: currentIframeWindow,
         widgetOrigin: activeWidget.origin,
         widgetId: activeWidget.widgetId,
         chatKey: activeChatKey,
@@ -1742,6 +1757,7 @@ function EmbedWidgetFrame({
         },
         openThread: openThreadRef.current,
         allowSilentCrossThread: Boolean(activeWidget.isDefault),
+        allowVoice: Boolean(activeWidget.isDefault),
         voiceDockStore,
       });
     };
@@ -1764,7 +1780,7 @@ function EmbedWidgetFrame({
     inert: !effectiveVisible || undefined,
     children: [
       jsx("iframe", {
-        ref: iframeRef,
+        ref: setIframeEl,
         className: "t3-composer-embed-frame",
         src: frameSrc.src,
         title: accessibleTitle,
@@ -1935,7 +1951,7 @@ function WarmEmbedOverlayItem({
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ["style", "class", "hidden", "data-state"],
+        attributeFilter: ["style", "class", "hidden", "data-state", "data-voice-dock-active"],
       });
     }
 
@@ -2047,21 +2063,6 @@ export function WarmComposerEmbedLayer({
     [embedStateCache],
   );
   useSyncExternalStore(subscribeCache, getCacheVersion, getCacheVersion);
-
-  const subscribeVoiceDock = useCallback(
-    (listener) => (voiceDockStore?.subscribe ? voiceDockStore.subscribe(listener) : () => {}),
-    [voiceDockStore],
-  );
-  const getVoiceDockVersion = useCallback(
-    () => (voiceDockStore?.getVersion ? voiceDockStore.getVersion() : 0),
-    [voiceDockStore],
-  );
-  useSyncExternalStore(subscribeVoiceDock, getVoiceDockVersion, getVoiceDockVersion);
-  const voiceDockActive = Boolean(voiceDockStore?.isVoiceDockActive?.(chatKey));
-  const voiceDockRef = useCallback((el) => {
-    if (!chatKey || !voiceDockStore?.registerDockHost) return;
-    voiceDockStore.registerDockHost(chatKey, el);
-  }, [chatKey, voiceDockStore]);
 
   if (!Array.isArray(defaultWidgets) || defaultWidgets.length === 0) {
     return null;
@@ -2409,23 +2410,12 @@ export function ComposerWidgetSlot({
     }, `pinned:${widget.widgetId}`);
   });
 
-  if (!voiceDockActive) {
-    return jsx("div", {
-      className: "t3-composer-widget-slot",
-      "data-t3-composer-widget-slot": "true",
-      "data-has-visible": hasVisible ? "true" : "false",
-      "data-has-widgets": hasVisibleWidgets ? "true" : "false",
-      "data-voice-dock-active": "false",
-      children: widgetChildren,
-    });
-  }
-
   return jsx("div", {
     className: "t3-composer-widget-slot",
     "data-t3-composer-widget-slot": "true",
-    "data-has-visible": "true",
+    "data-has-visible": hasVisible ? "true" : "false",
     "data-has-widgets": hasVisibleWidgets ? "true" : "false",
-    "data-voice-dock-active": "true",
+    "data-voice-dock-active": voiceDockActive ? "true" : "false",
     children: [
       jsx("div", {
         className: "t3-composer-pill-widgets",
@@ -2436,6 +2426,7 @@ export function ComposerWidgetSlot({
         ref: voiceDockRef,
         className: "t3-composer-voice-dock",
         "data-t3-voice-dock-slot": chatKey ?? "",
+        "data-voice-dock-active": voiceDockActive ? "true" : "false",
       }, "voice-dock"),
     ],
   });

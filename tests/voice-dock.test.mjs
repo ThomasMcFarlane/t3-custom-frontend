@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildVoiceStateMessage,
   buildVoiceTranscriptMessage,
   createVoiceDockStore,
   isMainComposerEditableElement,
@@ -12,7 +13,7 @@ import {
   ComposerWidgetSlot,
   handleEmbedWidgetMessage,
 } from "../src/composer-widget-slot.mjs";
-import { handleRightPanelMessage } from "../src/right-panel-slot.mjs";
+import { RightPanelSurfaceFrame, handleRightPanelMessage } from "../src/right-panel-slot.mjs";
 
 function makeFakeWindow() {
   const posted = [];
@@ -121,8 +122,8 @@ function makeFakeReact() {
   };
 }
 
-function jsx(type, props) {
-  return { type, props };
+function jsx(type, props, key) {
+  return { type, props, key };
 }
 
 test("mo-xaky5p: protocol parsers validate t3:voice_target, t3:voice_request, and build t3:voice_transcript", () => {
@@ -264,7 +265,7 @@ test("mo-xaky5p: iframe voice target lifecycle, transcript routing, mic requests
   });
 
   // No active target -> routeTranscript returns false so main composer receives text.
-  assert.equal(store.routeTranscript("hello main", { final: true }), false);
+  assert.equal(store.routeTranscript("hello main", { chatKey: "env:t1", final: true }), false);
 
   // Activate target via t3:voice_target.
   assert.equal(
@@ -289,8 +290,8 @@ test("mo-xaky5p: iframe voice target lifecycle, transcript routing, mic requests
   assert.equal(store.getActiveVoiceTarget()?.targetId, "q-1");
 
   // Route interim and final transcripts -> delivered to exact origin, never "*".
-  assert.equal(store.routeTranscript("production", { final: false }), true);
-  assert.equal(store.routeTranscript("production eu3", { final: true }), true);
+  assert.equal(store.routeTranscript("production", { chatKey: "env:t1", final: false }), true);
+  assert.equal(store.routeTranscript("production eu3", { chatKey: "env:t1", final: true }), true);
   assert.deepEqual(iframeWin.posted, [
     {
       origin,
@@ -316,6 +317,19 @@ test("mo-xaky5p: iframe voice target lifecycle, transcript routing, mic requests
     },
   ]);
 
+  // End session emits clean t3:voice_state idle signal.
+  assert.equal(store.endVoiceSession("env:t1", { phase: "idle", reason: "completed" }), true);
+  assert.deepEqual(iframeWin.posted.at(-1), {
+    origin,
+    payload: {
+      protocol: "t3.widget.v1",
+      type: "t3:voice_state",
+      targetId: "q-1",
+      phase: "idle",
+      reason: "completed",
+    },
+  });
+
   // Toggle again while recording -> calls stop.
   assert.deepEqual(
     store.handleVoiceRequestMessage(
@@ -335,7 +349,7 @@ test("mo-xaky5p: iframe voice target lifecycle, transcript routing, mic requests
     true,
   );
   assert.equal(store.getActiveVoiceTarget(), null);
-  assert.equal(store.routeTranscript("back to main", { final: true }), false);
+  assert.equal(store.routeTranscript("back to main", { chatKey: "env:t1", final: true }), false);
 
   // (b) Clear when focus returns to main composer textarea/contenteditable.
   store.handleVoiceTargetMessage(
@@ -435,7 +449,44 @@ test("mo-xaky5p: handleEmbedWidgetMessage and handleRightPanelMessage verify exa
   );
   assert.equal(store.getActiveVoiceTarget(), null);
 
-  // Valid source + origin on EmbedWidgetFrame -> activates target and triggers start.
+  // Pinned / untrusted embed (allowVoice omitted or false) -> rejected for both target and request.
+  assert.equal(
+    handleEmbedWidgetMessage(
+      {
+        source: iframeWin,
+        origin,
+        data: { protocol: "t3.widget.v1", type: "t3:voice_target", active: true, targetId: "q-untrusted" },
+      },
+      {
+        iframeWindow: iframeWin,
+        widgetOrigin: origin,
+        chatKey: "env:t1",
+        voiceDockStore: store,
+      },
+    ),
+    false,
+  );
+  assert.equal(
+    handleEmbedWidgetMessage(
+      {
+        source: iframeWin,
+        origin,
+        data: { protocol: "t3.widget.v1", type: "t3:voice_request", action: "start", targetId: "q-untrusted" },
+      },
+      {
+        iframeWindow: iframeWin,
+        widgetOrigin: origin,
+        chatKey: "env:t1",
+        allowVoice: false,
+        voiceDockStore: store,
+      },
+    ),
+    false,
+  );
+  assert.equal(store.getActiveVoiceTarget(), null);
+  assert.deepEqual(calls, []);
+
+  // Valid source + origin + allowVoice: true on EmbedWidgetFrame -> activates target and triggers start.
   assert.equal(
     handleEmbedWidgetMessage(
       {
@@ -447,6 +498,7 @@ test("mo-xaky5p: handleEmbedWidgetMessage and handleRightPanelMessage verify exa
         iframeWindow: iframeWin,
         widgetOrigin: origin,
         chatKey: "env:t1",
+        allowVoice: true,
         voiceDockStore: store,
       },
     ),
@@ -464,6 +516,7 @@ test("mo-xaky5p: handleEmbedWidgetMessage and handleRightPanelMessage verify exa
         iframeWindow: iframeWin,
         widgetOrigin: origin,
         chatKey: "env:t1",
+        allowVoice: true,
         voiceDockStore: store,
       },
     ),
@@ -597,4 +650,176 @@ test("mo-xaky5p: isMainComposerEditableElement distinguishes main composer from 
   assert.equal(isMainComposerEditableElement(makeFakeElement({ tagName: "TEXTAREA", inWidgetSlot: true })), false);
   assert.equal(isMainComposerEditableElement(makeFakeElement({ tagName: "TEXTAREA", inWarmEmbed: true })), false);
   assert.equal(isMainComposerEditableElement(makeFakeElement({ tagName: "BUTTON" })), false);
+});
+
+test("mo-xaky5p R1: multi-pane isolation, missing-controller rejection, and end-state signals", () => {
+  const store = createVoiceDockStore({ documentImpl: null });
+  const paneAWin = makeFakeWindow();
+  const paneBWin = makeFakeWindow();
+  const origin = "https://momento.example.test";
+  const paneACalls = [];
+
+  store.registerVoiceController("env:paneA", {
+    ownerKey: "owner:paneA",
+    getPhase: () => "idle",
+    start: () => paneACalls.push("start"),
+    stop: () => paneACalls.push("stop"),
+  });
+
+  // Pane B has NO controller -> t3:voice_request must fail and NEVER fall back to Pane A.
+  const missingCtrl = store.handleVoiceRequestMessage(
+    { protocol: "t3.widget.v1", type: "t3:voice_request", action: "start", targetId: "b-1" },
+    { iframeWindow: paneBWin, origin, chatKey: "env:paneB", surface: "composer-embed" },
+  );
+  assert.deepEqual(missingCtrl, {
+    handled: true,
+    ok: false,
+    error: "Voice controller unavailable for this chat",
+  });
+  assert.deepEqual(paneACalls, []);
+  assert.equal(store.getActiveVoiceTarget(), null);
+
+  // Activate target in Pane A.
+  assert.equal(
+    store.handleVoiceTargetMessage(
+      { protocol: "t3.widget.v1", type: "t3:voice_target", active: true, targetId: "a-1" },
+      { iframeWindow: paneAWin, origin, chatKey: "env:paneA", surface: "composer-embed" },
+    ),
+    true,
+  );
+
+  // Pane B starts a voice session -> must NOT bind Pane A's target, and Pane B transcripts never leak to Pane A.
+  assert.equal(store.beginVoiceSession("env:paneB"), false);
+  assert.equal(store.hasVoiceSessionTarget("env:paneB"), false);
+  assert.equal(store.routeTranscript("pane B secret", { chatKey: "env:paneB", final: true }), false);
+  assert.equal(store.routeTranscript("missing chatKey", { final: true }), false);
+  assert.deepEqual(paneAWin.posted, []);
+
+  // Pane A starts via its mapped ownerKey -> binds Pane A's target and routes via ownerKey.
+  assert.equal(store.beginVoiceSession("owner:paneA"), true);
+  assert.equal(store.hasVoiceSessionTarget("owner:paneA"), true);
+  assert.equal(store.routeTranscript("interim", { chatKey: "owner:paneA", final: false }), true);
+  assert.equal(paneAWin.posted.length, 1);
+  assert.equal(paneAWin.posted[0].payload.text, "interim");
+
+  // Cancel / no-speech / error end signal posts t3:voice_state to bound iframe and clears session binding.
+  assert.equal(
+    store.endVoiceSession("owner:paneA", { phase: "idle", reason: "no-speech", errorCode: "no-speech" }),
+    true,
+  );
+  assert.deepEqual(paneAWin.posted[1], {
+    origin,
+    payload: buildVoiceStateMessage({ targetId: "a-1", phase: "idle", reason: "no-speech", errorCode: "no-speech" }),
+  });
+  // Idempotent second end call does not duplicate post.
+  assert.equal(store.endVoiceSession("owner:paneA", { phase: "idle", reason: "cancelled" }), false);
+  assert.equal(paneAWin.posted.length, 2);
+
+  store.reset();
+});
+
+test("mo-xaky5p R1: ComposerWidgetSlot keeps stable wrapper and dock tree across undocked/docked toggle", () => {
+  const voiceDockStore = createVoiceDockStore({ documentImpl: null });
+  const widgetPinnedStore = {
+    subscribe: () => () => {},
+    getForChat: () => [
+      { widgetId: "inline-draft-pill", kind: "url", url: "https://momento.example.test/pill", title: "Momento" },
+    ],
+    unpin: () => {},
+  };
+  const emptyRuntimeConfig = {
+    subscribe: () => () => {},
+    getSnapshot: () => [],
+  };
+  const themeStore = {
+    subscribe: () => () => {},
+    getSnapshot: () => "dark",
+  };
+  const ReactInst = makeFakeReact();
+
+  const undocked = ComposerWidgetSlot({
+    React: ReactInst,
+    jsx,
+    chatKey: "env:draft-1",
+    environmentId: "env",
+    threadId: "draft-1",
+    pinnedStore: widgetPinnedStore,
+    runtimeConfigStore: emptyRuntimeConfig,
+    themeStore,
+    voiceDockStore,
+  });
+
+  voiceDockStore.setVoiceDockActive("env:draft-1", true);
+  ReactInst.reset();
+  const docked = ComposerWidgetSlot({
+    React: ReactInst,
+    jsx,
+    chatKey: "env:draft-1",
+    environmentId: "env",
+    threadId: "draft-1",
+    pinnedStore: widgetPinnedStore,
+    runtimeConfigStore: emptyRuntimeConfig,
+    themeStore,
+    voiceDockStore,
+  });
+
+  // Outer element and both child wrappers keep identical types and keys so inline embeds never remount.
+  assert.equal(undocked.type, docked.type);
+  assert.equal(undocked.props["data-voice-dock-active"], "false");
+  assert.equal(docked.props["data-voice-dock-active"], "true");
+  assert.equal(undocked.props.children.length, 2);
+  assert.equal(docked.props.children.length, 2);
+  assert.equal(undocked.props.children[0].type, docked.props.children[0].type);
+  assert.equal(undocked.props.children[0].key, "pill-widgets");
+  assert.equal(docked.props.children[0].key, "pill-widgets");
+  assert.equal(undocked.props.children[0].props.children[0].key, docked.props.children[0].props.children[0].key);
+  assert.equal(undocked.props.children[1].type, docked.props.children[1].type);
+  assert.equal(undocked.props.children[1].key, "voice-dock");
+  assert.equal(docked.props.children[1].key, "voice-dock");
+  assert.equal(undocked.props.children[1].props["data-voice-dock-active"], "false");
+  assert.equal(docked.props.children[1].props["data-voice-dock-active"], "true");
+
+  ReactInst.cleanupAll();
+  voiceDockStore.reset();
+});
+
+test("mo-xaky5p R1: RightPanelSurfaceFrame captures iframeWindow before unmount so cleanup clears active target immediately", () => {
+  const store = createVoiceDockStore({ documentImpl: null });
+  const panelWin = makeFakeWindow();
+  const origin = "https://momento.example.test";
+  const themeStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+  const ReactInst = makeFakeReact();
+
+  const tree = RightPanelSurfaceFrame({
+    React: ReactInst,
+    jsx,
+    surface: { id: "custom-panel:momento", kind: "custom-panel", panelId: "momento", title: "Momento" },
+    visible: true,
+    chatKey: "env:t1",
+    themeStore,
+    voiceDockStore: store,
+    panels: [{ id: "momento", title: "Momento", url: "https://momento.example.test/panel" }],
+    panelsLoaded: true,
+  });
+
+  // Mount iframe ref callback with contentWindow, then register active voice target.
+  const iframeEl = tree.props.children;
+  assert.equal(typeof iframeEl.props.ref, "function");
+  iframeEl.props.ref({ contentWindow: panelWin });
+  store.setActiveVoiceTarget({
+    iframeWindow: panelWin,
+    origin,
+    targetId: "rp-1",
+    chatKey: "env:t1",
+    panelId: "momento",
+    surface: "right-panel",
+  });
+  assert.equal(store.getActiveVoiceTarget()?.targetId, "rp-1");
+
+  // React detaches ref with null BEFORE running useEffect cleanup.
+  iframeEl.props.ref(null);
+  ReactInst.cleanupAll();
+  assert.equal(store.getActiveVoiceTarget(), null);
+
+  store.reset();
 });
