@@ -50,6 +50,60 @@
   overflow: hidden;
 }
 
+.t3-composer-embed-placeholder {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  pointer-events: none;
+  max-height: min(45dvh, 360px);
+  transition: height 140ms ease;
+}
+
+.t3-composer-embed-placeholder[data-visible="false"] {
+  height: 0;
+  overflow: hidden;
+}
+
+.t3-warm-embed-host {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.t3-warm-embed-pane {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.t3-warm-embed-pane[data-pane-visible="false"] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.t3-warm-embed-item {
+  position: absolute;
+  min-width: 0;
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+
+.t3-warm-embed-item[data-visible="false"] {
+  height: 0;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+[data-t3-split-dragging] .t3-warm-embed-host,
+[data-t3-split-dragging] .t3-warm-embed-item {
+  pointer-events: none;
+}
+
 .t3-composer-embed-unpin {
   position: absolute;
   top: 4px;

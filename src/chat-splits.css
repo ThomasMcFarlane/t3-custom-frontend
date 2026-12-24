@@ -46,11 +46,11 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   flex: none;
   -webkit-app-region: drag;
 }
-.t3-split-chrome { pointer-events: none; z-index: 1; }
+.t3-split-chrome { pointer-events: none; z-index: 2; }
 [data-t3-split-dragging] .t3-split-chrome { pointer-events: auto; }
 .t3-split-divider {
   position: absolute;
-  z-index: 2;
+  z-index: 3;
   background: transparent;
   touch-action: none;
 }

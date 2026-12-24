@@ -1379,4 +1379,50 @@ test("mo-apx9sr: scoped EmbedWidgetFrame replace snapshots never wipe global Att
     store.getSnapshot().map((e) => e.chatKey).sort(),
     ["env-1:t-aftermath", "env-1:t-blacksky", "env-1:t-incredibles"],
   );
+
+  // 6) Once a global feed is unregistered from the registry, standalone replace works cleanly
+  //    even if a caller passes a legacy hasAttentionFeed: true option.
+  feedRegistry.unregister("momento-dock");
+  handleEmbedWidgetMessage({
+    source: embedWin,
+    origin: "https://momento.dynacom.dev",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "replace",
+      items: [{ chatKey: "env-1:t-after-unreg", state: "needs_input", count: 1 }],
+    },
+  }, {
+    iframeWindow: embedWin,
+    widgetOrigin: "https://momento.dynacom.dev",
+    widgetId: "momento-dock",
+    chatKey: "env-1:t-after-unreg",
+    hasAttentionFeed: true,
+    attentionStore: store,
+    attentionFeedRegistry: feedRegistry,
+  });
+  assert.deepEqual(
+    store.getSnapshot().map((e) => e.chatKey),
+    ["env-1:t-after-unreg"],
+  );
+
+  handleEmbedWidgetMessage({
+    source: embedWin,
+    origin: "https://momento.dynacom.dev",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "replace",
+      items: [],
+    },
+  }, {
+    iframeWindow: embedWin,
+    widgetOrigin: "https://momento.dynacom.dev",
+    widgetId: "momento-dock",
+    chatKey: "env-1:t-after-unreg",
+    hasAttentionFeed: true,
+    attentionStore: store,
+    attentionFeedRegistry: feedRegistry,
+  });
+  assert.equal(store.getSnapshot().length, 0);
 });
