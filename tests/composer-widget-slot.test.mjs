@@ -1056,7 +1056,9 @@ test("readHostThemeCssVars reads host CSS tokens with Ergon semantic mappings an
   assert.ok(HOST_THEME_CSS_VARS.includes("--card"));
   assert.ok(HOST_THEME_CSS_VARS.includes("--bg-elevated"));
   assert.deepEqual(cssVars, {
+    "--background": "#0f1117",
     "--card": "#0f1117",
+    "--secondary": "#1a1f2b",
     "--surface-2": "#1a1f2b",
     "--border": "#2a3140",
     "--foreground": "#e6edf3",

@@ -91,7 +91,8 @@ def patch_right_panel_store(code: str) -> str:
         'if(e.kind!==`terminal`)return[e];',
         'if(e.kind===`custom-panel`){'
         'if(typeof e.panelId!=`string`||!e.panelId||typeof e.title!=`string`||!e.title)return[];'
-        'return[{id:`custom-panel:${e.panelId}`,kind:`custom-panel`,panelId:e.panelId,title:e.title}]}'
+        'return[{id:`custom-panel:${e.panelId}`,kind:`custom-panel`,panelId:e.panelId,title:e.title,...(typeof e.iconUrl==`string`&&e.iconUrl?{iconUrl:e.iconUrl}:{}),...(typeof e.url==`string`&&e.url?{url:e.url}:{})}]'
+        '}'
         'if(e.kind!==`terminal`)return[e];',
     )
     code = replace_once(
@@ -99,7 +100,7 @@ def patch_right_panel_store(code: str) -> str:
         'openThread:(t,n)=>e(e=>m_(t).threadId===n?e:h_(e,W(t),e=>s_(e,Rg(n)))),',
         'openThread:(t,n)=>e(e=>m_(t).threadId===n?e:h_(e,W(t),e=>s_(e,Rg(n)))),'
         'openCustomPanel:(t,n)=>e(e=>!n||typeof n.id!=`string`||!n.id?e:'
-        'h_(e,W(t),e=>s_(e,{id:`custom-panel:${n.id}`,kind:`custom-panel`,panelId:n.id,title:n.title||n.id}))),',
+        'h_(e,W(t),e=>s_(e,{id:`custom-panel:${n.id}`,kind:`custom-panel`,panelId:n.id,title:n.title||n.id,...(typeof n.iconUrl==`string`&&n.iconUrl?{iconUrl:n.iconUrl}:{}),...(typeof n.url==`string`&&n.url?{url:n.url}:{})}))),'
     )
     # Bind the active widget target (if any) to the voice session at start, force
     # transcription instead of raw-audio attachment when a widget target is bound,
@@ -141,7 +142,7 @@ def patch_right_panel_store(code: str) -> str:
 
 def patch_right_panel_tabs(code: str) -> str:
     """Expose configured custom right panels natively in T3's 'Open a surface' picker, '+' menu, and tab bar."""
-    code = 'import {createRightPanelSurfaceIcon} from "./right-panel-slot.mjs";\n' + code
+    code = 'import {createRightPanelSurfaceIcon,getRightPanelIconComponent} from "./right-panel-slot.mjs";\n' + code
     code = replace_once(
         code,
         'var X=e(f(),1),',
@@ -166,7 +167,7 @@ def patch_right_panel_tabs(code: str) -> str:
         code,
         '...e.onAddSideChat?[{label:t(`Side chat`),description:t(`Ask a side question while this thread keeps working.`),icon:de,shortcut:`S`,available:e.sideChatAvailable&&!e.sideChatDisabledReason,disabledReason:e.sideChatDisabledReason??o($.sideChat),onClick:e.onAddSideChat}]:[]]',
         '...e.onAddSideChat?[{label:t(`Side chat`),description:t(`Ask a side question while this thread keeps working.`),icon:de,shortcut:`S`,available:e.sideChatAvailable&&!e.sideChatDisabledReason,disabledReason:e.sideChatDisabledReason??o($.sideChat),onClick:e.onAddSideChat}]:[],'
-        '...Array.isArray(e.customPanels)?e.customPanels.map(p=>({menuKey:`custom-panel:${p.id}`,isCustomPanel:!0,label:p.title,description:`Open ${p.title}`,icon:TrialCustomPanelIcon,shortcut:p.shortcut??``,available:!0,onClick:()=>e.onAddCustomPanel?.(p)})):[]]',
+        '...Array.isArray(e.customPanels)?e.customPanels.map(p=>({menuKey:`custom-panel:${p.id}`,isCustomPanel:!0,label:p.title,description:`Open ${p.title}`,icon:getRightPanelIconComponent(X.jsxs,X.jsx,p),shortcut:p.shortcut??``,available:!0,onClick:()=>e.onAddCustomPanel?.(p)})):[]]',
     )
     code = replace_once(
         code,
@@ -196,7 +197,7 @@ def patch_right_panel_tabs(code: str) -> str:
     code = replace_once(
         code,
         'case`diff`:{let e;return t[3]===Symbol.for(`react.memo_cache_sentinel`)?(e=(0,X.jsx)(Je,{className:`size-3 shrink-0`}),t[3]=e):e=t[3],e}',
-        'case`custom-panel`:return(0,X.jsx)(TrialCustomPanelIcon,{className:`size-3 shrink-0`});'
+        'case`custom-panel`:return(0,X.jsx)(TrialCustomPanelIcon,{className:`size-3 shrink-0`,panel:e});'
         'case`diff`:{let e;return t[3]===Symbol.for(`react.memo_cache_sentinel`)?(e=(0,X.jsx)(Je,{className:`size-3 shrink-0`}),t[3]=e):e=t[3],e}',
     )
     code = replace_once(
@@ -208,7 +209,7 @@ def patch_right_panel_tabs(code: str) -> str:
         code,
         '...l.onAddSideChat?[{label:t(`Side chat`),icon:de,shortcut:`S`,available:l.sideChatAvailable===!0&&!l.sideChatDisabledReason,disabledReason:l.sideChatDisabledReason??m(It.sideChat),onClick:l.onAddSideChat}]:[]]',
         '...l.onAddSideChat?[{label:t(`Side chat`),icon:de,shortcut:`S`,available:l.sideChatAvailable===!0&&!l.sideChatDisabledReason,disabledReason:l.sideChatDisabledReason??m(It.sideChat),onClick:l.onAddSideChat}]:[],'
-        '...Array.isArray(l.customPanels)?l.customPanels.map(p=>({menuKey:`custom-panel:${p.id}`,isCustomPanel:!0,label:p.title,icon:TrialCustomPanelIcon,shortcut:p.shortcut??``,available:!0,onClick:()=>l.onAddCustomPanel?.(p)})):[]]',
+        '...Array.isArray(l.customPanels)?l.customPanels.map(p=>({menuKey:`custom-panel:${p.id}`,isCustomPanel:!0,label:p.title,icon:getRightPanelIconComponent(X.jsxs,X.jsx,p),shortcut:p.shortcut??``,available:!0,onClick:()=>l.onAddCustomPanel?.(p)})):[]]',
     )
     code = replace_once(
         code,

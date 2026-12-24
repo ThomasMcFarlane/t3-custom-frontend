@@ -4,11 +4,14 @@ import {
   RIGHT_PANELS_STORAGE_KEY,
   WIDGET_PROTOCOL,
   buildRightPanelContextMessage,
+  createRightPanelSurfaceIcon,
   extractRightPanelsFromPayload,
   filterRightPanelsByScope,
+  getRightPanelIconComponent,
   handleRightPanelMessage,
   loadRightPanelsFromGlobals,
   mergeRightPanelLists,
+  resolveRightPanelIconUrl,
   resolveRightPanelUrl,
   validateRightPanelEntry,
 } from "../src/right-panel-slot.mjs";
@@ -17,7 +20,7 @@ import {
   claimComposerMessageEvent,
   expandWidgetUrlTemplate,
 } from "../src/t3-composer-bridge.mjs";
-import { buildEmbedUrl } from "../src/composer-widget-slot.mjs";
+import { HOST_THEME_CSS_VARS, buildEmbedUrl, readHostThemeCssVars } from "../src/composer-widget-slot.mjs";
 
 test("validateRightPanelEntry accepts valid descriptors and rejects unsafe inputs", () => {
   const valid = validateRightPanelEntry({
@@ -843,4 +846,107 @@ test("mo-ntdih9: RightPanelSurfaceFrame, PinnedWidgetCard, theme store, and CSS 
   assert.match(composerCss, /\.t3-composer-embed-frame\s*\{[^}]*background:\s*transparent/);
   assert.match(composerCss, /\.t3-composer-pinned-frame\s*\{[^}]*color-scheme:\s*inherit/);
   assert.match(composerCss, /\.t3-composer-pinned-frame\s*\{[^}]*background:\s*transparent/);
+});
+
+test("mo-qehps7: right-panel icon resolves explicit iconUrl, derives origin /favicon.svg, rejects unsafe URLs, and falls back to SVG on error", () => {
+  const jsx = (type, props) => ({ type, props: props ?? {} });
+  const jsxs = (type, props) => ({ type, props: props ?? {} });
+
+  // validateRightPanelEntry accepts safe iconUrl and rejects unsafe schemes.
+  const withIconUrl = validateRightPanelEntry({
+    id: "momento",
+    title: "Momento",
+    url: "https://momento.dynacom.dev/embed/panel",
+    iconUrl: "https://momento.dynacom.dev/favicon.svg",
+  });
+  assert.equal(withIconUrl.iconUrl, "https://momento.dynacom.dev/favicon.svg");
+
+  const withUnsafeIconUrl = validateRightPanelEntry({
+    id: "momento",
+    title: "Momento",
+    url: "https://momento.dynacom.dev/embed/panel",
+    iconUrl: "javascript:alert(1)",
+  });
+  assert.equal(withUnsafeIconUrl.iconUrl, undefined);
+
+  // resolveRightPanelIconUrl derives <origin>/favicon.svg when iconUrl is omitted.
+  assert.equal(
+    resolveRightPanelIconUrl({ id: "momento", url: "https://momento.dynacom.dev/embed/panel?scope=inbox" }),
+    "https://momento.dynacom.dev/favicon.svg",
+  );
+  // Persisted surface object resolves icon from configured panels by panelId.
+  assert.equal(
+    resolveRightPanelIconUrl(
+      { id: "custom-panel:momento", kind: "custom-panel", panelId: "momento", title: "Momento" },
+      [{ id: "momento", title: "Momento", url: "https://momento.dynacom.dev/embed/panel" }],
+    ),
+    "https://momento.dynacom.dev/favicon.svg",
+  );
+
+  // Component renders <img> with fallback <svg style={{display:"none"}}>, and onError swaps to SVG.
+  const IconComp = getRightPanelIconComponent(jsxs, jsx, {
+    id: "momento",
+    title: "Momento",
+    url: "https://momento.dynacom.dev/embed/panel",
+  });
+  assert.equal(
+    getRightPanelIconComponent(jsxs, jsx, {
+      id: "momento",
+      title: "Momento",
+      url: "https://momento.dynacom.dev/embed/panel",
+    }),
+    IconComp,
+    "getRightPanelIconComponent must cache component identity per panel/iconUrl",
+  );
+  const tree = IconComp({ className: "size-3 shrink-0" });
+  assert.equal(tree.type, "span");
+  const [img, fallbackSvg] = tree.props.children;
+  assert.equal(img.type, "img");
+  assert.equal(img.props.src, "https://momento.dynacom.dev/favicon.svg");
+  assert.equal(fallbackSvg.type, "svg");
+  assert.deepEqual(fallbackSvg.props.style, { display: "none" });
+
+  // Simulate image load failure -> hides img and reveals fallback svg.
+  const fakeSvgNode = { style: { display: "none" } };
+  const fakeImgNode = { style: { display: "" }, nextElementSibling: fakeSvgNode };
+  img.props.onError({ currentTarget: fakeImgNode });
+  assert.equal(fakeImgNode.style.display, "none");
+  assert.equal(fakeSvgNode.style.display, "");
+
+  // Without panel/url, createRightPanelSurfaceIcon renders the default SVG directly.
+  const DefaultIcon = createRightPanelSurfaceIcon(jsxs, jsx);
+  const defaultTree = DefaultIcon({ className: "size-3 shrink-0" });
+  assert.equal(defaultTree.type, "svg");
+});
+
+test("mo-57zakb: HOST_THEME_CSS_VARS and readHostThemeCssVars forward --background, --popover, --muted, --secondary, and --sidebar", () => {
+  for (const token of ["--background", "--popover", "--muted", "--secondary", "--sidebar", "--sidebar-border"]) {
+    assert.ok(HOST_THEME_CSS_VARS.includes(token), `expected ${token} in HOST_THEME_CSS_VARS`);
+  }
+  const values = {
+    "--background": "#000000",
+    "--card": "#000000",
+    "--popover": "#0a0a0a",
+    "--muted": "#111111",
+    "--secondary": "#141414",
+    "--sidebar": "#000000",
+    "--sidebar-border": "#1f1f1f",
+    "--border": "#1f1f1f",
+    "--foreground": "#ffffff",
+    "--muted-foreground": "#a3a3a3",
+  };
+  const fakeDoc = { documentElement: {} };
+  const fakeWin = {
+    getComputedStyle: () => ({
+      getPropertyValue: (name) => values[name] ?? "",
+    }),
+  };
+  const cssVars = readHostThemeCssVars(fakeDoc, fakeWin);
+  assert.equal(cssVars["--background"], "#000000");
+  assert.equal(cssVars["--card"], "#000000");
+  assert.equal(cssVars["--popover"], "#0a0a0a");
+  assert.equal(cssVars["--muted"], "#111111");
+  assert.equal(cssVars["--secondary"], "#141414");
+  assert.equal(cssVars["--sidebar"], "#000000");
+  assert.equal(cssVars["--sidebar-border"], "#1f1f1f");
 });

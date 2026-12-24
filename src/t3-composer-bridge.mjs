@@ -209,6 +209,20 @@ export function validateRightPanelEntry(rawEntry) {
     }
   }
 
+  let iconUrl;
+  const rawIconUrlCandidate = rawEntry.iconUrl ?? (icon && SAFE_MARKER_ICON_URL_PATTERN.test(icon) ? icon : null);
+  if (rawIconUrlCandidate !== undefined && rawIconUrlCandidate !== null) {
+    if (typeof rawIconUrlCandidate !== "string") return null;
+    const trimmedIconUrl = rawIconUrlCandidate.trim();
+    if (
+      trimmedIconUrl
+      && !UNSAFE_MARKER_ID_PATTERN.test(trimmedIconUrl)
+      && SAFE_MARKER_ICON_URL_PATTERN.test(trimmedIconUrl)
+    ) {
+      iconUrl = trimmedIconUrl;
+    }
+  }
+
   let scopes;
   if (rawEntry.scopes !== undefined && rawEntry.scopes !== null) {
     if (!Array.isArray(rawEntry.scopes)) return null;
@@ -231,6 +245,7 @@ export function validateRightPanelEntry(rawEntry) {
     url: safeUrl,
   };
   if (icon !== undefined) entry.icon = icon;
+  if (iconUrl !== undefined) entry.iconUrl = iconUrl;
   if (scopes !== undefined) entry.scopes = scopes;
   return Object.freeze(entry);
 }

@@ -45,7 +45,13 @@ export const MAX_PROCESSED_DIRECTIVES = 500;
 export const MAX_EMBED_STATE_CACHE_ENTRIES = 200;
 export const DEFAULT_UNTAGGED_STATE_GRACE_MS = 1500;
 export const HOST_THEME_CSS_VARS = Object.freeze([
+  "--background",
   "--card",
+  "--popover",
+  "--muted",
+  "--secondary",
+  "--sidebar",
+  "--sidebar-border",
   "--surface-2",
   "--border",
   "--foreground",
