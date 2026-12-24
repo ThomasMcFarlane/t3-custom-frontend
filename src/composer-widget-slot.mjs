@@ -1668,7 +1668,20 @@ export function createWarmEmbedHostRegistry() {
     return chatToPane.get(chatKey) ?? null;
   }
 
-  function registerSlot(paneId, { chatKey, context, widgets, openThread, placeholders } = {}) {
+  function registerSlot(
+    paneId,
+    {
+      chatKey,
+      context,
+      widgets,
+      openThread,
+      placeholders,
+      transcriptOpen = false,
+      onCloseTranscript = null,
+      slotEl = null,
+      voiceDockEl = null,
+    } = {},
+  ) {
     if (!paneId) return;
     const prev = slotByPane.get(paneId);
     const nextPlaceholders = placeholders instanceof Map
@@ -1680,6 +1693,10 @@ export function createWarmEmbedHostRegistry() {
       widgets: Array.isArray(widgets) ? widgets : EMPTY_LIST,
       openThread,
       placeholders: nextPlaceholders,
+      transcriptOpen: Boolean(transcriptOpen),
+      onCloseTranscript: typeof onCloseTranscript === "function" ? onCloseTranscript : null,
+      slotEl: slotEl ?? null,
+      voiceDockEl: voiceDockEl ?? null,
     });
     notify();
   }
@@ -1995,8 +2012,7 @@ export function handleEmbedWidgetMessage(event, {
   }
 
   if (data.type === "t3:voice_action") {
-    const canAct = allowVoiceAction === undefined ? allowVoice : Boolean(allowVoiceAction);
-    if (!canAct) return false;
+    if (!allowVoiceAction) return false;
     const store = voiceDockStore ?? getVoiceDockStore();
     const res = store?.handleVoiceActionMessage?.(data, {
       chatKey,
@@ -3232,12 +3248,15 @@ export function WarmComposerEmbedLayer({
   );
   useSyncExternalStore(subscribeCache, getCacheVersion, getCacheVersion);
 
-  if (!Array.isArray(defaultWidgets) || defaultWidgets.length === 0) {
+  const slot = warmEmbedRegistry?.getSlot?.(paneId) ?? null;
+  const slotMatchesChat = Boolean(slot && slot.chatKey === chatKey);
+  const isPaneActive = Boolean(paneVisible && !modalOpen);
+  const showHostedTranscript = Boolean(isPaneActive && slotMatchesChat && slot.transcriptOpen);
+  const widgetsList = Array.isArray(defaultWidgets) ? defaultWidgets : EMPTY_LIST;
+  if (widgetsList.length === 0 && !showHostedTranscript) {
     return null;
   }
 
-  const slot = warmEmbedRegistry?.getSlot?.(paneId) ?? null;
-  const slotMatchesChat = Boolean(slot && slot.chatKey === chatKey);
   const separator = typeof chatKey === "string" ? chatKey.indexOf(":") : -1;
   const fallbackEnvironmentId = separator > 0 ? chatKey.slice(0, separator) : null;
   const fallbackThreadId = separator > 0 && separator < chatKey.length - 1 ? chatKey.slice(separator + 1) : null;
@@ -3263,8 +3282,6 @@ export function WarmComposerEmbedLayer({
     pointerEvents: "none",
   };
 
-  const isPaneActive = Boolean(paneVisible && !modalOpen);
-
   return jsx("div", {
     ref: layerRef,
     className: "t3-warm-embed-pane",
@@ -3274,33 +3291,48 @@ export function WarmComposerEmbedLayer({
     "aria-hidden": !isPaneActive || undefined,
     inert: !isPaneActive || undefined,
     style: layerStyle,
-    children: defaultWidgets.map((def) => {
-      const activeWidget = slotMatchesChat
-        ? (slot.widgets.find((item) => item?.widgetId === def.widgetId && item?.isDefault) ?? null)
-        : null;
-      const effectiveContext = slotMatchesChat && slot.context ? slot.context : fallbackContext;
-      const widget = activeWidget ?? buildFallbackDefaultWidget(def, effectiveContext);
-      if (!widget) return null;
-      const placeholderEl = slotMatchesChat ? (slot.placeholders?.get?.(def.widgetId) ?? null) : null;
-      const forceHidden = !isPaneActive || !activeWidget;
-      const suspendContext = !slotMatchesChat || !activeWidget;
-      return jsx(WarmEmbedOverlayItem, {
-        React,
-        jsx,
-        widget,
-        context: effectiveContext,
-        layerRef,
-        placeholderEl,
-        forceHidden,
-        suspendContext,
-        openThread: slot?.openThread,
-        embedStateCache,
-        voiceDockStore,
-        now,
-        untaggedStateGraceMs,
-        box,
-      }, `embed:default:${def.widgetId}`);
-    }),
+    children: [
+      ...widgetsList.map((def) => {
+        const activeWidget = slotMatchesChat
+          ? (slot.widgets.find((item) => item?.widgetId === def.widgetId && item?.isDefault) ?? null)
+          : null;
+        const effectiveContext = slotMatchesChat && slot.context ? slot.context : fallbackContext;
+        const widget = activeWidget ?? buildFallbackDefaultWidget(def, effectiveContext);
+        if (!widget) return null;
+        const placeholderEl = slotMatchesChat ? (slot.placeholders?.get?.(def.widgetId) ?? null) : null;
+        const forceHidden = !isPaneActive || !activeWidget;
+        const suspendContext = !slotMatchesChat || !activeWidget;
+        return jsx(WarmEmbedOverlayItem, {
+          React,
+          jsx,
+          widget,
+          context: effectiveContext,
+          layerRef,
+          placeholderEl,
+          forceHidden,
+          suspendContext,
+          openThread: slot?.openThread,
+          embedStateCache,
+          voiceDockStore,
+          now,
+          untaggedStateGraceMs,
+          box,
+        }, `embed:default:${def.widgetId}`);
+      }),
+      showHostedTranscript
+        ? jsx(VoiceTranscriptPopover, {
+          React,
+          jsx,
+          chatKey,
+          voiceDockStore,
+          onClose: slot.onCloseTranscript,
+          layerRef,
+          anchorEl: slot.slotEl ?? slot.voiceDockEl ?? null,
+          overlayVersion: getCacheVersion(),
+          box,
+        }, "voice-transcript-popover")
+        : null,
+    ],
   });
 }
 
@@ -3432,8 +3464,13 @@ export function VoiceTranscriptPopover({
   chatKey,
   voiceDockStore,
   onClose,
+  layerRef = null,
+  anchorEl = null,
+  overlayVersion = 0,
+  box = null,
 }) {
-  const { useCallback, useSyncExternalStore } = React;
+  const { useCallback, useEffect, useRef, useState, useSyncExternalStore } = React;
+  const useLayoutEffectHook = React.useLayoutEffect ?? useEffect;
   const subscribeStatus = useCallback(
     (listener) => (voiceDockStore?.subscribeVoiceStatus ? voiceDockStore.subscribeVoiceStatus(listener) : () => {}),
     [voiceDockStore],
@@ -3446,12 +3483,154 @@ export function VoiceTranscriptPopover({
   const display = formatVoiceTranscriptDisplay(status);
   const isRecording = status?.phase === "recording";
 
+  const bodyRef = useRef(null);
+  const stickToBottomRef = useRef(true);
+  const [overlayStyle, setOverlayStyle] = useState(null);
+
+  const handleBodyScroll = useCallback(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottomRef.current = distanceFromBottom <= 12;
+  }, []);
+
+  useLayoutEffectHook(() => {
+    const el = bodyRef.current;
+    if (el && stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [display.text]);
+
+  useLayoutEffectHook(() => {
+    if (!layerRef) {
+      setOverlayStyle(null);
+      return undefined;
+    }
+    const measure = () => {
+      const layerEl = layerRef.current;
+      if (!layerEl || typeof layerEl.getBoundingClientRect !== "function") {
+        setOverlayStyle(null);
+        return;
+      }
+      const containerEl = layerEl.closest?.(".t3-split-root") ?? layerEl;
+      if (typeof containerEl.getBoundingClientRect !== "function") {
+        setOverlayStyle(null);
+        return;
+      }
+      const lRect = containerEl.getBoundingClientRect();
+      const paneHost = anchorEl?.closest?.("[data-t3-split-chat]") ?? containerEl;
+      const hRect = typeof paneHost.getBoundingClientRect === "function"
+        ? paneHost.getBoundingClientRect()
+        : lRect;
+
+      let anchorTop = Number.POSITIVE_INFINITY;
+      if (anchorEl && typeof anchorEl.getBoundingClientRect === "function") {
+        const aRect = anchorEl.getBoundingClientRect();
+        if (aRect.height > 0 && Number.isFinite(aRect.top)) {
+          anchorTop = Math.min(anchorTop, aRect.top);
+        }
+      }
+      const visibleOverlays = typeof layerEl.querySelectorAll === "function"
+        ? layerEl.querySelectorAll('.t3-warm-embed-item[data-visible="true"]')
+        : [];
+      for (const itemEl of visibleOverlays) {
+        if (typeof itemEl.getBoundingClientRect !== "function") continue;
+        const oRect = itemEl.getBoundingClientRect();
+        if (oRect.height > 0 && Number.isFinite(oRect.top)) {
+          anchorTop = Math.min(anchorTop, oRect.top);
+        }
+      }
+      if (!Number.isFinite(anchorTop)) {
+        anchorTop = hRect.bottom - 56;
+      }
+
+      const paneLeft = Math.round((hRect.left - lRect.left) * 100) / 100;
+      const paneWidth = Math.max(0, Math.round(hRect.width * 100) / 100);
+      const centerX = Math.round((paneLeft + paneWidth / 2) * 100) / 100;
+      const maxWidth = Math.max(160, Math.min(440, Math.floor(paneWidth - 16)));
+      const gap = 8;
+      const topMargin = 8;
+      const availableAbove = Math.floor((anchorTop - gap) - (hRect.top + topMargin));
+
+      let next;
+      if (availableAbove >= 96) {
+        const bottom = Math.max(gap, Math.round((lRect.bottom - anchorTop + gap) * 100) / 100);
+        next = {
+          left: `${centerX}px`,
+          bottom: `${bottom}px`,
+          top: "auto",
+          maxWidth: `${maxWidth}px`,
+          maxHeight: `${Math.min(220, availableAbove)}px`,
+        };
+      } else {
+        const top = Math.max(topMargin, Math.round((hRect.top - lRect.top + topMargin) * 100) / 100);
+        const clampedMaxHeight = Math.min(220, Math.max(96, Math.floor(hRect.height * 0.45)));
+        next = {
+          left: `${centerX}px`,
+          top: `${top}px`,
+          bottom: "auto",
+          maxWidth: `${maxWidth}px`,
+          maxHeight: `${clampedMaxHeight}px`,
+        };
+      }
+      setOverlayStyle((prev) => (
+        prev
+        && prev.left === next.left
+        && prev.top === next.top
+        && prev.bottom === next.bottom
+        && prev.maxWidth === next.maxWidth
+        && prev.maxHeight === next.maxHeight
+          ? prev
+          : next
+      ));
+    };
+
+    measure();
+
+    let rafId = null;
+    const win = globalThis.window;
+    const raf = win?.requestAnimationFrame ?? globalThis.requestAnimationFrame;
+    const caf = win?.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
+    const scheduleMeasure = () => {
+      if (typeof raf !== "function") {
+        measure();
+        return;
+      }
+      if (rafId !== null) return;
+      rafId = raf(() => {
+        rafId = null;
+        measure();
+      });
+    };
+
+    let ro = null;
+    const RO = win?.ResizeObserver ?? globalThis.ResizeObserver;
+    if (typeof RO === "function") {
+      ro = new RO(scheduleMeasure);
+      const layerEl = layerRef.current;
+      const containerEl = layerEl?.closest?.(".t3-split-root") ?? layerEl;
+      if (containerEl) ro.observe(containerEl);
+      if (anchorEl) ro.observe(anchorEl);
+      if (typeof layerEl?.querySelectorAll === "function") {
+        for (const itemEl of layerEl.querySelectorAll(".t3-warm-embed-item")) {
+          ro.observe(itemEl);
+        }
+      }
+    }
+    win?.addEventListener?.("resize", scheduleMeasure);
+    return () => {
+      if (rafId !== null && typeof caf === "function") caf(rafId);
+      ro?.disconnect();
+      win?.removeEventListener?.("resize", scheduleMeasure);
+    };
+  }, [layerRef, anchorEl, overlayVersion, box]);
+
   return jsx("div", {
     className: "t3-voice-transcript-popover",
     "data-t3-voice-transcript-popover": "true",
+    "data-t3-voice-transcript-hosted": layerRef ? "true" : "false",
     "data-voice-phase": status?.phase ?? "idle",
-    role: "status",
-    "aria-live": "polite",
+    style: overlayStyle ?? undefined,
     onClick: (event) => {
       event?.stopPropagation?.();
     },
@@ -3483,8 +3662,13 @@ export function VoiceTranscriptPopover({
         ],
       }, "header"),
       jsx("div", {
+        ref: bodyRef,
         className: "t3-voice-transcript-body",
+        role: "status",
+        "aria-live": "polite",
+        "aria-atomic": "false",
         "data-placeholder": display.isPlaceholder ? "true" : "false",
+        onScroll: handleBodyScroll,
         children: display.text,
       }, "body"),
     ],
@@ -3681,8 +3865,13 @@ export function ComposerWidgetSlot({
     getViewportJoinSnapshot,
     getViewportJoinSnapshot,
   );
+  const slotElementRef = useRef(null);
   const voiceDockElementRef = useRef(null);
+  const [voiceDockEl, setVoiceDockEl] = useState(null);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const closeTranscript = useCallback(() => {
+    setTranscriptOpen(false);
+  }, []);
   useEffect(() => {
     setTranscriptOpen(false);
   }, [chatKey]);
@@ -3694,20 +3883,52 @@ export function ComposerWidgetSlot({
 
   const voiceDockRef = useCallback((el) => {
     voiceDockElementRef.current = el;
+    setVoiceDockEl((prev) => (prev === el ? prev : el));
     if (!chatKey || !voiceDockStore?.registerDockHost) return;
     voiceDockStore.registerDockHost(chatKey, el);
   }, [chatKey, voiceDockStore]);
 
-  const handleVoiceDockClick = useCallback((event) => {
-    if (!voiceDockActive) return;
-    if (!shouldToggleVoiceTranscriptClick(event?.target, voiceDockElementRef.current)) return;
-    setTranscriptOpen((prev) => !prev);
-  }, [voiceDockActive]);
+  // Attach a native DOM click listener because the upstream dictation pill is
+  // portalled into .t3-composer-voice-dock from the composer's React tree;
+  // React synthetic onClick on this div never sees clicks on portalled children.
+  useEffect(() => {
+    if (!voiceDockEl || !voiceDockActive || typeof voiceDockEl.addEventListener !== "function") {
+      return undefined;
+    }
+    const onNativeClick = (event) => {
+      if (!shouldToggleVoiceTranscriptClick(event?.target, voiceDockEl)) return;
+      setTranscriptOpen((prev) => !prev);
+    };
+    voiceDockEl.addEventListener("click", onNativeClick);
+    return () => {
+      voiceDockEl.removeEventListener("click", onNativeClick);
+    };
+  }, [voiceDockEl, voiceDockActive]);
+
+  // Close the transcript popover on Escape from anywhere on the page without
+  // letting Escape bubble into upstream dictation cancel handlers.
+  useEffect(() => {
+    if (!voiceDockActive || !transcriptOpen) return undefined;
+    const win = globalThis.window;
+    if (!win || typeof win.addEventListener !== "function") return undefined;
+    const onWindowKeyDown = (event) => {
+      if (event?.key !== "Escape") return;
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      setTranscriptOpen(false);
+    };
+    win.addEventListener("keydown", onWindowKeyDown, true);
+    return () => {
+      win.removeEventListener("keydown", onWindowKeyDown, true);
+    };
+  }, [voiceDockActive, transcriptOpen]);
 
   const handleVoiceDockKeyDown = useCallback((event) => {
     if (!voiceDockActive) return;
     const key = event?.key;
     if (key === "Escape") {
+      event?.preventDefault?.();
+      event?.stopPropagation?.();
       setTranscriptOpen(false);
       return;
     }
@@ -3918,6 +4139,10 @@ export function ComposerWidgetSlot({
       widgets: hostedDefaultWidgets,
       openThread,
       placeholders: new Map(placeholderRefs.current),
+      transcriptOpen: Boolean(voiceDockActive && transcriptOpen),
+      onCloseTranscript: closeTranscript,
+      slotEl: slotElementRef.current,
+      voiceDockEl,
     });
   }, [
     hostedPaneId,
@@ -3937,6 +4162,9 @@ export function ComposerWidgetSlot({
     theme,
     voiceDockActive,
     voiceJoinMode,
+    transcriptOpen,
+    closeTranscript,
+    voiceDockEl,
     pinnedWidgetIdsKey,
     openThread,
     hostedWidgetSignature,
@@ -4018,6 +4246,7 @@ export function ComposerWidgetSlot({
   });
 
   return jsx("div", {
+    ref: slotElementRef,
     className: "t3-composer-widget-slot",
     "data-t3-composer-widget-slot": "true",
     "data-has-visible": hasVisible ? "true" : "false",
@@ -4042,21 +4271,19 @@ export function ComposerWidgetSlot({
         "data-t3-voice-dock-slot": chatKey ?? "",
         "data-voice-dock-active": voiceDockActive ? "true" : "false",
         "data-transcript-open": voiceDockActive && transcriptOpen ? "true" : "false",
-        role: voiceDockActive ? "button" : undefined,
         tabIndex: voiceDockActive ? 0 : undefined,
         "aria-expanded": voiceDockActive ? transcriptOpen : undefined,
         "aria-label": voiceDockActive ? "Toggle live voice transcript" : undefined,
         title: voiceDockActive ? (transcriptOpen ? "Hide live transcript" : "Click to show live transcript") : undefined,
-        onClick: handleVoiceDockClick,
         onKeyDown: handleVoiceDockKeyDown,
       }, "voice-dock"),
-      ...(voiceDockActive && transcriptOpen
+      ...(!hostedPaneId && voiceDockActive && transcriptOpen
         ? [jsx(VoiceTranscriptPopover, {
           React,
           jsx,
           chatKey,
           voiceDockStore,
-          onClose: () => setTranscriptOpen(false),
+          onClose: closeTranscript,
         }, "voice-transcript-popover")]
         : []),
     ],

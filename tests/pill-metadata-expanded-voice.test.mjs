@@ -7,6 +7,7 @@ import {
   EmbedWidgetFrame,
   WIDGET_PROTOCOL,
   VoiceTranscriptPopover,
+  WarmComposerEmbedLayer,
   buildProjectIconsMetadata,
   buildThreadTitlesMap,
   buildWidgetContextMessage,
@@ -827,7 +828,21 @@ test("mo-g5vc42: clicking native voice dock toggles live transcript popover abov
   });
 
   // Helper unit checks: interactive controls inside the voice dock never hijack click-to-toggle.
-  const dockEl = { tagName: "DIV", parentNode: null, getAttribute: () => null };
+  const dockClickListeners = new Set();
+  const dockEl = {
+    tagName: "DIV",
+    parentNode: null,
+    getAttribute: () => null,
+    addEventListener(type, fn) {
+      if (type === "click") dockClickListeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === "click") dockClickListeners.delete(fn);
+    },
+    dispatchClick(target) {
+      for (const fn of [...dockClickListeners]) fn({ target });
+    },
+  };
   const canvasEl = { tagName: "CANVAS", parentNode: dockEl, getAttribute: () => null };
   const retryBtn = { tagName: "BUTTON", parentNode: dockEl, getAttribute: () => null };
   const iconInsideBtn = { tagName: "SVG", parentNode: retryBtn, getAttribute: () => null };
@@ -854,104 +869,195 @@ test("mo-g5vc42: clicking native voice dock toggles live transcript popover abov
     isPlaceholder: false,
   });
 
-  const renderSlot = (currentChatKey = chatKey) => {
-    resetRender();
-    return ComposerWidgetSlot({
-      React,
-      jsx,
-      chatKey: currentChatKey,
-      threadId: currentChatKey,
-      themeStore,
-      pinnedStore,
-      runtimeConfigStore,
-      embedStateCache,
-      warmEmbedRegistry,
-      voiceDockStore,
-      hostApprovalsStore,
-      viewportJoinStore,
-    });
-  };
-
-  // Initially closed: children.length === 2, no popover rendered.
-  let tree = renderSlot();
-  assert.equal(tree.props.children.length, 2);
-  let dockNode = tree.props.children[1];
-  dockNode.props.ref(dockEl);
-  assert.equal(dockNode.props["data-transcript-open"], "false");
-  assert.equal(dockNode.props["aria-expanded"], false);
-
-  // Clicking an inner button does NOT open the popover.
-  dockNode.props.onClick({ target: iconInsideBtn });
-  tree = renderSlot();
-  assert.equal(tree.props.children.length, 2);
-
-  // Clicking the native voice waveform opens the popover above.
-  dockNode = tree.props.children[1];
-  dockNode.props.onClick({ target: canvasEl });
-  tree = renderSlot();
-  assert.equal(tree.props.children.length, 3);
-  assert.equal(tree.props.children[1].props["data-transcript-open"], "true");
-  assert.equal(tree.props.children[2].type, VoiceTranscriptPopover);
-
-  // Render VoiceTranscriptPopover and verify placeholder -> live SpeechStreamText transition.
-  const popReact = makeFakeReact();
-  const renderPopover = () => {
-    popReact.resetRender();
-    return VoiceTranscriptPopover({
-      React: popReact.React,
-      jsx,
-      chatKey,
-      voiceDockStore,
-      onClose: tree.props.children[2].props.onClose,
-    });
-  };
-  let popTree = renderPopover();
-  assert.equal(popTree.props["data-t3-voice-transcript-popover"], "true");
-  assert.equal(popTree.props.children[1].props["data-placeholder"], "true");
-  assert.equal(popTree.props.children[1].props.children, "Listening…");
-
-  voiceDockStore.updateVoiceActivity(ownerKey, {
-    transcript: { committed: "Keep exact native ", tentative: "voice style" },
-  });
-  popTree = renderPopover();
-  assert.equal(popTree.props.children[1].props["data-placeholder"], "false");
-  assert.equal(popTree.props.children[1].props.children, "Keep exact native voice style");
-
-  // Close via popover close button.
-  popTree.props.children[0].props.children[1].props.onClick({ stopPropagation() {} });
-  tree = renderSlot();
-  assert.equal(tree.props.children.length, 2);
-
-  // Re-open with Enter key, then close with Escape key.
-  let prevented = false;
-  tree.props.children[1].props.onKeyDown({
-    key: "Enter",
-    target: dockEl,
-    preventDefault() {
-      prevented = true;
+  const windowKeyListeners = new Set();
+  const prevWin = globalThis.window;
+  globalThis.window = {
+    addEventListener(type, fn) {
+      if (type === "keydown") windowKeyListeners.add(fn);
     },
-  });
-  assert.equal(prevented, true);
-  tree = renderSlot();
-  assert.equal(tree.props.children.length, 3);
+    removeEventListener(type, fn) {
+      if (type === "keydown") windowKeyListeners.delete(fn);
+    },
+  };
 
-  tree.props.children[1].props.onKeyDown({ key: "Escape", target: dockEl });
-  tree = renderSlot();
-  assert.equal(tree.props.children.length, 2);
+  try {
+    const renderSlot = (currentChatKey = chatKey) => {
+      resetRender();
+      return ComposerWidgetSlot({
+        React,
+        jsx,
+        chatKey: currentChatKey,
+        threadId: currentChatKey,
+        themeStore,
+        pinnedStore,
+        runtimeConfigStore,
+        embedStateCache,
+        warmEmbedRegistry,
+        voiceDockStore,
+        hostApprovalsStore,
+        viewportJoinStore,
+      });
+    };
 
-  // Re-open, then end voice dock session -> popover auto-closes.
-  tree.props.children[1].props.onClick({ target: canvasEl });
-  tree = renderSlot();
-  assert.equal(tree.props.children.length, 3);
+    // Initially closed: children.length === 2, no popover rendered.
+    let tree = renderSlot();
+    assert.equal(tree.props.children.length, 2);
+    let dockNode = tree.props.children[1];
+    assert.equal(dockNode.props.onClick, undefined, "dock must use native DOM listener, not React onClick, so portalled clicks toggle once");
+    assert.equal(dockNode.props.role, undefined, "dock must not wrap native buttons in role=button");
+    dockNode.props.ref(dockEl);
+    tree = renderSlot();
+    dockNode = tree.props.children[1];
+    assert.equal(dockNode.props["data-transcript-open"], "false");
+    assert.equal(dockNode.props["aria-expanded"], false);
+    assert.equal(dockClickListeners.size, 1);
 
-  voiceDockStore.setVoiceDockActive(chatKey, false);
-  tree = renderSlot();
-  assert.equal(tree, null);
+    // Clicking an inner button via native DOM click does NOT open the popover.
+    dockEl.dispatchClick(iconInsideBtn);
+    tree = renderSlot();
+    assert.equal(tree.props.children.length, 2);
 
-  voiceDockStore.setVoiceDockActive(chatKey, true);
-  tree = renderSlot();
-  assert.equal(tree.props.children.length, 2, "popover stays closed after voice session ends");
+    // Clicking the portalled native voice waveform opens the popover via native DOM listener.
+    dockEl.dispatchClick(canvasEl);
+    tree = renderSlot();
+    assert.equal(tree.props.children.length, 3);
+    assert.equal(tree.props.children[1].props["data-transcript-open"], "true");
+    assert.equal(tree.props.children[2].type, VoiceTranscriptPopover);
 
-  popReact.cleanup();
+    // Render VoiceTranscriptPopover and verify placeholder -> live SpeechStreamText + auto-scroll.
+    const popReact = makeFakeReact();
+    const fakeBodyEl = { scrollHeight: 380, clientHeight: 160, scrollTop: 0 };
+    const renderPopover = () => {
+      popReact.resetRender();
+      const el = VoiceTranscriptPopover({
+        React: popReact.React,
+        jsx,
+        chatKey,
+        voiceDockStore,
+        onClose: tree.props.children[2].props.onClose,
+      });
+      if (el?.props?.children?.[1]?.props?.ref) {
+        el.props.children[1].props.ref.current = fakeBodyEl;
+      }
+      return el;
+    };
+    let popTree = renderPopover();
+    assert.equal(popTree.props["data-t3-voice-transcript-popover"], "true");
+    assert.equal(popTree.props.role, undefined, "role=status belongs on body, not wrapping close button");
+    assert.equal(popTree.props.children[1].props.role, "status");
+    assert.equal(popTree.props.children[1].props["data-placeholder"], "true");
+    assert.equal(popTree.props.children[1].props.children, "Listening…");
+
+    voiceDockStore.updateVoiceActivity(ownerKey, {
+      transcript: { committed: "Keep exact native ", tentative: "voice style" },
+    });
+    popTree = renderPopover();
+    assert.equal(popTree.props.children[1].props["data-placeholder"], "false");
+    assert.equal(popTree.props.children[1].props.children, "Keep exact native voice style");
+    assert.equal(fakeBodyEl.scrollTop, 380, "live updates auto-scroll to the newest words");
+
+    // If user scrolls up, live updates must NOT yank scrollTop back down.
+    fakeBodyEl.scrollTop = 40;
+    popTree.props.children[1].props.onScroll();
+    fakeBodyEl.scrollHeight = 460;
+    voiceDockStore.updateVoiceActivity(ownerKey, {
+      transcript: { committed: "Keep exact native voice style ", tentative: "and more words" },
+    });
+    popTree = renderPopover();
+    assert.equal(fakeBodyEl.scrollTop, 40, "respects manual scroll-up");
+
+    // Global Escape closes popover from anywhere and stops propagation so dictation is not cancelled.
+    let escPrevented = false;
+    let escStopped = false;
+    assert.equal(windowKeyListeners.size, 1);
+    for (const fn of [...windowKeyListeners]) {
+      fn({
+        key: "Escape",
+        preventDefault() { escPrevented = true; },
+        stopPropagation() { escStopped = true; },
+      });
+    }
+    assert.equal(escPrevented, true);
+    assert.equal(escStopped, true);
+    tree = renderSlot();
+    assert.equal(tree.props.children.length, 2);
+
+    // Re-open with Enter key, then close via popover close button.
+    let prevented = false;
+    tree.props.children[1].props.onKeyDown({
+      key: "Enter",
+      target: dockEl,
+      preventDefault() {
+        prevented = true;
+      },
+    });
+    assert.equal(prevented, true);
+    tree = renderSlot();
+    assert.equal(tree.props.children.length, 3);
+
+    popTree = renderPopover();
+    popTree.props.children[0].props.children[1].props.onClick({ stopPropagation() {} });
+    tree = renderSlot();
+    assert.equal(tree.props.children.length, 2);
+
+    // Re-open, then switch chatKey -> popover auto-closes.
+    dockEl.dispatchClick(canvasEl);
+    tree = renderSlot();
+    assert.equal(tree.props.children.length, 3);
+    renderSlot("hq0:thread-other");
+    tree = renderSlot(chatKey);
+    assert.equal(tree.props.children.length, 2);
+
+    // Re-open, then end voice dock session -> popover auto-closes.
+    dockEl.dispatchClick(canvasEl);
+    tree = renderSlot();
+    assert.equal(tree.props.children.length, 3);
+
+    voiceDockStore.setVoiceDockActive(chatKey, false);
+    tree = renderSlot();
+    assert.equal(tree, null);
+
+    // Hosted pane verification: WarmComposerEmbedLayer renders VoiceTranscriptPopover
+    // outside .t3-split-chat AFTER WarmEmbedOverlayItem so it stacks above the expanded overlay.
+    voiceDockStore.setVoiceDockActive(chatKey, true);
+    warmEmbedRegistry.syncPanes([{ paneId: "pane-1", chatKeys: [chatKey] }]);
+    warmEmbedRegistry.flushPaneMapping();
+    tree = renderSlot(chatKey);
+    dockEl.dispatchClick(canvasEl);
+    tree = renderSlot(chatKey);
+    assert.equal(tree.props.children.length, 2, "hosted slot delegates popover rendering to WarmComposerEmbedLayer");
+
+    const layerReact = makeFakeReact();
+    layerReact.resetRender();
+    const layerTree = WarmComposerEmbedLayer({
+      React: layerReact.React,
+      jsx,
+      paneId: "pane-1",
+      chatKey,
+      paneVisible: true,
+      modalOpen: false,
+      warmEmbedRegistry,
+      runtimeConfigStore,
+      themeStore,
+      embedStateCache,
+      voiceDockStore,
+    });
+    const layerChildren = layerTree.props.children.filter(Boolean);
+    assert.equal(layerChildren.length, 1);
+    assert.equal(layerChildren[0].type, VoiceTranscriptPopover);
+    assert.ok(layerChildren[0].props.layerRef, "hosted popover receives layerRef to anchor above expanded overlay");
+
+    // Ending voice session closes the hosted popover and leaves it closed on next activation.
+    voiceDockStore.setVoiceDockActive(chatKey, false);
+    renderSlot(chatKey);
+    voiceDockStore.setVoiceDockActive(chatKey, true);
+    tree = renderSlot(chatKey);
+    assert.equal(tree.props.children[1].props["data-transcript-open"], "false", "popover stays closed after voice session ends");
+
+    popReact.cleanup();
+  } finally {
+    globalThis.window = prevWin;
+  }
+
   cleanup();
 });
