@@ -283,6 +283,7 @@ export function buildWidgetContextMessage({
   expanded = false,
   maxHeight = null,
   voiceSupported = true,
+  voiceDockActive = false,
   cssVars = null,
 } = {}) {
   const resolvedScope = deriveWidgetScope({ scope, threadTitle });
@@ -299,6 +300,7 @@ export function buildWidgetContextMessage({
     scope: resolvedScope,
     theme: theme === "light" ? "light" : "dark",
     expanded: Boolean(expanded),
+    voiceDockActive: Boolean(voiceDockActive),
     capabilities: { voice: Boolean(voiceSupported) },
   };
   if (typeof maxHeight === "number" && Number.isFinite(maxHeight) && maxHeight > 0) {
@@ -318,6 +320,7 @@ export function parseWidgetStateMessage(data, prev = null) {
     visible: true,
     height: DEFAULT_EMBED_HEIGHT,
     collapsedHeight: DEFAULT_EMBED_HEIGHT,
+    pillWidth: null,
     expanded: false,
     title: null,
     badge: null,
@@ -347,6 +350,16 @@ export function parseWidgetStateMessage(data, prev = null) {
     ? Math.min(MAX_COLLAPSED_HEIGHT, height)
     : baseCollapsedHeight;
 
+  let pillWidth = Number.isFinite(base.pillWidth) && base.pillWidth > 0 ? base.pillWidth : null;
+  if (data.pillWidth === null || data.pillWidth === 0) {
+    pillWidth = null;
+  } else if (data.pillWidth !== undefined) {
+    const numericWidth = Number(data.pillWidth);
+    if (Number.isFinite(numericWidth) && numericWidth > 0) {
+      pillWidth = Math.min(960, Math.max(80, Math.round(numericWidth)));
+    }
+  }
+
   const title = typeof data.title === "string"
     ? (data.title.trim() || null)
     : data.title === null ? null : base.title;
@@ -365,6 +378,7 @@ export function parseWidgetStateMessage(data, prev = null) {
     visible === base.visible &&
     height === base.height &&
     collapsedHeight === baseCollapsedHeight &&
+    pillWidth === (Number.isFinite(base.pillWidth) && base.pillWidth > 0 ? base.pillWidth : null) &&
     expanded === base.expanded &&
     title === base.title &&
     badge === base.badge &&
@@ -373,7 +387,7 @@ export function parseWidgetStateMessage(data, prev = null) {
     return base;
   }
 
-  return { visible, height, collapsedHeight, expanded, title, badge, iconUrl };
+  return { visible, height, collapsedHeight, pillWidth, expanded, title, badge, iconUrl };
 }
 
 export function detectDocumentTheme(
@@ -1690,6 +1704,7 @@ function EmbedWidgetFrame({
       expanded: effectiveExpanded,
       maxHeight,
       voiceSupported: Boolean(widget.isDefault),
+      voiceDockActive: Boolean(context.voiceDockActive),
       cssVars: hostCssVars,
     }),
     ...(explicitUrlScope ? { scope: explicitUrlScope } : {}),
@@ -1726,6 +1741,7 @@ function EmbedWidgetFrame({
     context.threadTitle,
     context.scope,
     context.theme,
+    context.voiceDockActive,
     hostCssVarsKey,
     maxHeight,
   ]);
@@ -2494,6 +2510,7 @@ export function ComposerWidgetSlot({
     threadTitle,
     scope,
     theme,
+    voiceDockActive,
   };
 
   const slotWidgets = mergeDefaultAndPinnedWidgets(defaultWidgets, pinnedWidgets, context);
@@ -2532,6 +2549,7 @@ export function ComposerWidgetSlot({
     threadTitle,
     scope,
     theme,
+    voiceDockActive,
     openThread,
     hostedWidgetSignature,
   ]);
@@ -2551,6 +2569,25 @@ export function ComposerWidgetSlot({
     return embedVisibility[visKey] !== false;
   });
   const hasVisible = hasVisibleWidgets || voiceDockActive;
+  let hasExpandedWidget = false;
+  let joinedPillWidth = null;
+  for (const widget of slotWidgets) {
+    if (widget.kind === "url" && widget.isDefault) {
+      const cached = embedStateCache?.get?.(chatKey, widget.widgetId) ?? null;
+      if (cached?.visible && cached?.expanded) {
+        hasExpandedWidget = true;
+      }
+      if (
+        joinedPillWidth === null
+        && cached?.visible
+        && !cached?.expanded
+        && Number.isFinite(cached?.pillWidth)
+        && cached.pillWidth > 0
+      ) {
+        joinedPillWidth = cached.pillWidth;
+      }
+    }
+  }
 
   const widgetChildren = slotWidgets.map((widget) => {
     if (widget.kind === "url" && widget.isDefault && hostedPaneId) {
@@ -2608,11 +2645,15 @@ export function ComposerWidgetSlot({
     "data-t3-composer-widget-slot": "true",
     "data-has-visible": hasVisible ? "true" : "false",
     "data-has-widgets": hasVisibleWidgets ? "true" : "false",
+    "data-has-expanded": hasExpandedWidget ? "true" : "false",
     "data-voice-dock-active": voiceDockActive ? "true" : "false",
     children: [
       jsx("div", {
         className: "t3-composer-pill-widgets",
         "data-has-widgets": hasVisibleWidgets ? "true" : "false",
+        style: voiceDockActive && hasVisibleWidgets && !hasExpandedWidget && joinedPillWidth
+          ? { width: `${joinedPillWidth}px`, flex: "0 1 auto" }
+          : undefined,
         children: widgetChildren,
       }, "pill-widgets"),
       jsx("div", {

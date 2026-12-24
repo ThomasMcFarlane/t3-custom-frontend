@@ -975,3 +975,129 @@ test("mo-w185dg: notifyVoiceSessionState emits deduplicated t3:voice_state phase
 
   store.reset();
 });
+
+test("mo-hp8quu: iframe-blur never drops an active recording session and bridges host mic click within blurGraceMs", () => {
+  let clock = 1000;
+  const focusListeners = new Set();
+  const fakeDoc = {
+    addEventListener(type, fn) {
+      if (type === "focusin") focusListeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === "focusin") focusListeners.delete(fn);
+    },
+  };
+  const store = createVoiceDockStore({
+    documentImpl: fakeDoc,
+    blurGraceMs: 450,
+    now: () => clock,
+  });
+  const iframeWin = makeFakeWindow();
+  const origin = "https://momento.example.test";
+  let startCount = 0;
+
+  store.registerVoiceController("env:A", {
+    ownerKey: "owner:A",
+    getPhase: () => "idle",
+    start: () => { startCount += 1; },
+    stop: () => {},
+    cancel: () => {},
+  });
+
+  // 1. Active recording session survives iframe-blur (e.g. clicking Stop on host pill).
+  assert.equal(
+    store.handleVoiceTargetMessage(
+      { protocol: "t3.widget.v1", type: "t3:voice_target", active: true, targetId: "q-stop-blur", label: "Answer" },
+      { iframeWindow: iframeWin, origin, chatKey: "env:A", widgetId: "momento", surface: "composer-embed" },
+    ),
+    true,
+  );
+  assert.equal(store.beginVoiceSession("owner:A"), true);
+  assert.equal(
+    store.handleVoiceTargetMessage(
+      { protocol: "t3.widget.v1", type: "t3:voice_target", active: false, targetId: "q-stop-blur" },
+      { iframeWindow: iframeWin, origin, chatKey: "env:A", widgetId: "momento", surface: "composer-embed" },
+    ),
+    true,
+  );
+  assert.equal(store.hasVoiceSessionTarget("owner:A"), true);
+  assert.equal(store.routeTranscript("dictated answer", { chatKey: "owner:A", final: true }), true);
+  assert.equal(iframeWin.posted.length, 1);
+  assert.equal(iframeWin.posted[0].payload.targetId, "q-stop-blur");
+  assert.equal(iframeWin.posted[0].payload.text, "dictated answer");
+  store.endVoiceSession("owner:A", { phase: "idle", reason: "completed" });
+
+  // 2. Clicking host composer mic button blurs iframe input right before Gl.start() -> grace window binds it.
+  clock = 2000;
+  store.handleVoiceTargetMessage(
+    { protocol: "t3.widget.v1", type: "t3:voice_target", active: true, targetId: "q-host-mic" },
+    { iframeWindow: iframeWin, origin, chatKey: "env:A", widgetId: "momento", surface: "composer-embed" },
+  );
+  store.handleVoiceTargetMessage(
+    { protocol: "t3.widget.v1", type: "t3:voice_target", active: false, targetId: "q-host-mic" },
+    { iframeWindow: iframeWin, origin, chatKey: "env:A", widgetId: "momento", surface: "composer-embed" },
+  );
+  clock = 2120;
+  assert.equal(store.hasVoiceSessionTarget("owner:A"), true);
+  assert.equal(store.beginVoiceSession("owner:A"), true);
+  assert.equal(store.routeTranscript("via host mic", { chatKey: "owner:A", final: true }), true);
+  assert.equal(iframeWin.posted.at(-1).payload.targetId, "q-host-mic");
+  assert.equal(iframeWin.posted.at(-1).payload.text, "via host mic");
+  store.endVoiceSession("owner:A", { phase: "idle", reason: "completed" });
+
+  // 3. Focusing main composer within grace window cancels grace immediately so dictation returns to composer.
+  clock = 3000;
+  store.handleVoiceTargetMessage(
+    { protocol: "t3.widget.v1", type: "t3:voice_target", active: true, targetId: "q-composer-focus" },
+    { iframeWindow: iframeWin, origin, chatKey: "env:A", widgetId: "momento", surface: "composer-embed" },
+  );
+  store.handleVoiceTargetMessage(
+    { protocol: "t3.widget.v1", type: "t3:voice_target", active: false, targetId: "q-composer-focus" },
+    { iframeWindow: iframeWin, origin, chatKey: "env:A", widgetId: "momento", surface: "composer-embed" },
+  );
+  const composerTextarea = {
+    tagName: "TEXTAREA",
+    closest(sel) {
+      return sel === '[data-chat-composer-form="true"]' ? {} : null;
+    },
+  };
+  for (const fn of focusListeners) fn({ target: composerTextarea });
+  clock = 3050;
+  assert.equal(store.hasVoiceSessionTarget("owner:A"), false);
+  assert.equal(store.beginVoiceSession("owner:A"), false);
+
+  // 4. Async controller.start() after t3:voice_request + racing iframe-blur still binds cleanly.
+  clock = 4000;
+  const reqRes = store.handleVoiceRequestMessage(
+    { protocol: "t3.widget.v1", type: "t3:voice_request", action: "toggle", targetId: "q-async-start" },
+    { iframeWindow: iframeWin, origin, chatKey: "env:A", widgetId: "momento", surface: "composer-embed" },
+  );
+  assert.equal(reqRes.ok, true);
+  assert.equal(startCount, 1);
+  // Racing blur arrives before controller.start() calls beginVoiceSession asynchronously.
+  store.handleVoiceTargetMessage(
+    { protocol: "t3.widget.v1", type: "t3:voice_target", active: false, targetId: "q-async-start" },
+    { iframeWindow: iframeWin, origin, chatKey: "env:A", widgetId: "momento", surface: "composer-embed" },
+  );
+  clock = 4600; // Past blurGraceMs (450ms), still within pendingRequest window!
+  assert.equal(store.beginVoiceSession("owner:A"), true);
+  assert.equal(store.routeTranscript("async start ok", { chatKey: "owner:A", final: true }), true);
+  assert.equal(iframeWin.posted.at(-1).payload.targetId, "q-async-start");
+  assert.equal(iframeWin.posted.at(-1).payload.text, "async start ok");
+
+  // 5. After blurGraceMs expires with no pending request, dictation returns to main composer.
+  store.endVoiceSession("owner:A", { phase: "idle", reason: "completed" });
+  clock = 6000;
+  store.handleVoiceTargetMessage(
+    { protocol: "t3.widget.v1", type: "t3:voice_target", active: true, targetId: "q-expired" },
+    { iframeWindow: iframeWin, origin, chatKey: "env:A", widgetId: "momento", surface: "composer-embed" },
+  );
+  store.handleVoiceTargetMessage(
+    { protocol: "t3.widget.v1", type: "t3:voice_target", active: false, targetId: "q-expired" },
+    { iframeWindow: iframeWin, origin, chatKey: "env:A", widgetId: "momento", surface: "composer-embed" },
+  );
+  clock = 6500;
+  assert.equal(store.beginVoiceSession("owner:A"), false);
+
+  store.reset();
+});

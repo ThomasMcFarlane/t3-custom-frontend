@@ -18,14 +18,21 @@
 
 .t3-composer-widget-slot[data-voice-dock-active="true"] {
   flex-direction: row;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: flex-end;
-  justify-content: flex-end;
-  gap: 8px;
+  justify-content: center;
+  gap: 0;
 }
 
 .t3-composer-widget-slot[data-voice-dock-active="true"][data-has-widgets="false"] {
+  justify-content: center;
   gap: 0;
+}
+
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-has-expanded="true"] {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .t3-composer-pill-widgets {
@@ -60,13 +67,35 @@
   display: flex;
   flex: 0 1 auto;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: center;
   gap: 6px;
   min-width: 0;
   max-width: 100%;
   overflow-x: clip;
   box-sizing: border-box;
   pointer-events: auto;
+}
+
+/* When joined directly onto the standard middle pill (collapsed), strip the voice
+ * dock's separate outer chrome and merge it as the right-hand Voice section of
+ * the exact same pill with a subtle vertical divider. */
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-has-widgets="true"][data-has-expanded="false"] .t3-composer-voice-dock {
+  min-height: 36px;
+  margin-left: -1px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 0 9999px 9999px 0;
+  background: var(--card, var(--background));
+}
+
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-has-widgets="true"][data-has-expanded="false"] .t3-composer-voice-dock [data-chat-composer-dictation-pill="true"] > div,
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-has-widgets="true"][data-has-expanded="false"] .t3-composer-voice-dock [data-t3-voice-status-docked="true"] > div,
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-has-widgets="true"][data-has-expanded="false"] .t3-composer-voice-dock [data-slot="voice-input-pill"] {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  --tw-ring-shadow: 0 0 #0000 !important;
 }
 
 .t3-composer-voice-dock[data-voice-dock-active="false"] {
@@ -86,7 +115,7 @@
 
 .t3-composer-voice-dock [data-chat-composer-dictation-pill="true"] {
   display: flex;
-  justify-content: flex-end;
+  justify-content: center;
 }
 
 .t3-composer-voice-dock [data-t3-voice-status-docked="true"]:empty {
@@ -378,8 +407,10 @@
   }
 
   .t3-composer-widget-slot[data-voice-dock-active="true"] .t3-composer-voice-dock {
-    align-self: flex-end;
+    align-self: center;
     max-width: 100%;
+    margin-left: 0;
+    border-radius: 9999px;
   }
 
   .t3-composer-widget-slot[data-voice-dock-active="true"][data-has-widgets="false"] {
