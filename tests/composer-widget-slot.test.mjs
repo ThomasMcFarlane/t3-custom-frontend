@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -4922,4 +4923,152 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and configured cro
     setHostDirectSendHandler(null);
   }
   assert.equal(getHostDirectSendHandler(), null);
+});
+
+test("mo-tinmpa: t3-warm-embed-host, pane, and unmeasured/collapsed warm overlay items never intercept chat feed pointer events", () => {
+  const css = readFileSync(new URL("../src/composer-widget-slot.css", import.meta.url), "utf8");
+  const splitsSrc = readFileSync(new URL("../src/chat-splits.mjs", import.meta.url), "utf8");
+
+  // CSS invariants: host and pane are never position: absolute and always 0x0 pointer-events: none !important; item is fail-closed.
+  assert.match(css, /\.t3-warm-embed-host\s*\{[^}]*position:\s*static;[^}]*width:\s*0;[^}]*height:\s*0;[^}]*pointer-events:\s*none\s*!important;/s);
+  assert.match(css, /\.t3-warm-embed-pane\s*\{[^}]*position:\s*static;[^}]*width:\s*0;[^}]*height:\s*0;[^}]*pointer-events:\s*none\s*!important;/s);
+  assert.match(css, /\.t3-warm-embed-item\s*\{[^}]*pointer-events:\s*none;/s);
+  assert.match(css, /\.t3-warm-embed-item\[data-visible="true"\]\s*\{[^}]*pointer-events:\s*auto;/s);
+  assert.match(css, /\.t3-warm-embed-item\[data-visible="false"\]\s*\{[^}]*width:\s*0;[^}]*height:\s*0;[^}]*pointer-events:\s*none\s*!important;/s);
+  assert.match(css, /\.t3-warm-embed-pane\[data-pane-visible="false"\]\s+\.t3-warm-embed-item\s*\{[^}]*pointer-events:\s*none\s*!important;/s);
+  // Inline defense in depth on t3-warm-embed-host in chat-splits.mjs.
+  assert.match(splitsSrc, /className:\s*"t3-warm-embed-host",\s*style:\s*\{\s*pointerEvents:\s*"none"\s*\}/);
+
+  // Runtime invariants for WarmComposerEmbedLayer / WarmEmbedOverlayItem:
+  const defaultDef = {
+    widgetId: "momento-questions",
+    title: "Questions",
+    url: "https://momento.example.test/embed?thread={thread}",
+    height: 120,
+    scopes: ["thread"],
+  };
+  const runtimeConfigStore = {
+    subscribe: () => () => {},
+    getSnapshot: () => [defaultDef],
+  };
+  const themeStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+  const embedStateCache = createEmbedWidgetStateCache();
+  embedStateCache.set("hq0:t-1", "momento-questions", { visible: true, height: 120, expanded: false });
+
+  const warmEmbedRegistry = createWarmEmbedHostRegistry();
+  warmEmbedRegistry.syncPanes([{ paneId: "root", chatKeys: ["hq0:t-1"] }]);
+  warmEmbedRegistry.flushPaneMapping();
+
+  const stateSlots = [];
+  let hookIdx = 0;
+  let pendingLayoutEffects = [];
+  const fakeReact = {
+    useState(init) {
+      const idx = hookIdx++;
+      if (!(idx in stateSlots)) stateSlots[idx] = typeof init === "function" ? init() : init;
+      return [stateSlots[idx], (v) => { stateSlots[idx] = typeof v === "function" ? v(stateSlots[idx]) : v; }];
+    },
+    useRef(init) {
+      const idx = hookIdx++;
+      if (!(idx in stateSlots)) stateSlots[idx] = { current: init };
+      return stateSlots[idx];
+    },
+    useCallback(fn) { return fn; },
+    useEffect() {},
+    useLayoutEffect(fn) { pendingLayoutEffects.push(fn); },
+    useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+  };
+  const jsx = (type, props, key) => ({ type, props, key });
+
+  const layerEl = {
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+  };
+
+  function renderLayer(placeholderEl) {
+    const placeholders = new Map();
+    if (placeholderEl) placeholders.set("momento-questions", placeholderEl);
+    warmEmbedRegistry.registerSlot("root", {
+      chatKey: "hq0:t-1",
+      context: { chatKey: "hq0:t-1", threadId: "t-1", environmentId: "hq0", scope: "thread", theme: "dark" },
+      widgets: [{ ...defaultDef, kind: "url", isDefault: true, origin: "https://momento.example.test" }],
+      placeholders,
+    });
+    let paneTree;
+    let itemTree;
+    for (let pass = 0; pass < 3; pass++) {
+      hookIdx = 0;
+      pendingLayoutEffects = [];
+      paneTree = WarmComposerEmbedLayer({
+        React: fakeReact,
+        jsx,
+        paneId: "root",
+        chatKey: "hq0:t-1",
+        paneVisible: true,
+        modalOpen: false,
+        box: { x: 0, y: 0, width: 100, height: 100 },
+        warmEmbedRegistry,
+        runtimeConfigStore,
+        themeStore,
+        embedStateCache,
+      });
+      // Attach layerRef before running item layout effect
+      if (paneTree.props.ref) paneTree.props.ref.current = layerEl;
+      const child = paneTree.props.children[0];
+      itemTree = child.type(child.props);
+      for (const eff of pendingLayoutEffects) eff();
+    }
+    return { paneTree, itemTree };
+  }
+
+  // 1. Null placeholder -> fail-closed 0x0, pointerEvents: "none", data-visible="false", inert: true.
+  const nullCase = renderLayer(null);
+  assert.equal(nullCase.paneTree.props.style.pointerEvents, "none");
+  assert.equal(nullCase.itemTree.props["data-visible"], "false");
+  assert.equal(nullCase.itemTree.props.inert, true);
+  assert.deepEqual(nullCase.itemTree.props.style, {
+    left: "0px",
+    top: "0px",
+    width: "0px",
+    height: "0px",
+    pointerEvents: "none",
+  });
+
+  // 2. Collapsed 0-height placeholder -> still fail-closed 0x0, pointerEvents: "none".
+  const collapsedPlaceholder = {
+    isConnected: true,
+    getBoundingClientRect: () => ({ left: 40, top: 460, width: 720, height: 0 }),
+  };
+  const collapsedCase = renderLayer(collapsedPlaceholder);
+  assert.equal(collapsedCase.itemTree.props["data-visible"], "false");
+  assert.equal(collapsedCase.itemTree.props.inert, true);
+  assert.equal(collapsedCase.itemTree.props.style.pointerEvents, "none");
+  assert.equal(collapsedCase.itemTree.props.style.width, "0px");
+  assert.equal(collapsedCase.itemTree.props.style.height, "0px");
+
+  // 3. Visible measured placeholder -> strictly bounded to placeholder rect above composer.
+  const visiblePlaceholder = {
+    isConnected: true,
+    getBoundingClientRect: () => ({ left: 40, top: 420, width: 720, height: 120 }),
+  };
+  const visibleCase = renderLayer(visiblePlaceholder);
+  assert.equal(visibleCase.itemTree.props["data-visible"], "true");
+  assert.equal(visibleCase.itemTree.props.inert, undefined);
+  assert.deepEqual(visibleCase.itemTree.props.style, {
+    left: "40px",
+    top: "420px",
+    width: "720px",
+    height: "120px",
+    pointerEvents: "auto",
+  });
+
+  // 4. Placeholder detaches -> stale rect is cleared, returns immediately to 0x0 pointerEvents: "none".
+  const detachedPlaceholder = {
+    isConnected: false,
+    getBoundingClientRect: () => ({ left: 40, top: 420, width: 720, height: 120 }),
+  };
+  const detachedCase = renderLayer(detachedPlaceholder);
+  assert.equal(detachedCase.itemTree.props["data-visible"], "false");
+  assert.equal(detachedCase.itemTree.props.inert, true);
+  assert.equal(detachedCase.itemTree.props.style.pointerEvents, "none");
+  assert.equal(detachedCase.itemTree.props.style.height, "0px");
 });

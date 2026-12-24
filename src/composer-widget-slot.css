@@ -156,42 +156,61 @@
 }
 
 .t3-warm-embed-host {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 1;
+  position: static;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none !important;
 }
 
 .t3-warm-embed-pane {
-  position: absolute;
-  box-sizing: border-box;
-  pointer-events: none;
-  overflow: hidden;
+  position: static;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none !important;
 }
 
 .t3-warm-embed-pane[data-pane-visible="false"] {
   visibility: hidden;
-  pointer-events: none;
+  pointer-events: none !important;
 }
 
 .t3-warm-embed-item {
   position: absolute;
+  z-index: 1;
   min-width: 0;
   box-sizing: border-box;
-  pointer-events: auto;
-}
-
-.t3-warm-embed-item[data-visible="false"] {
-  height: 0;
-  opacity: 0;
-  visibility: hidden;
   pointer-events: none;
   overflow: hidden;
 }
 
+.t3-warm-embed-item[data-visible="true"] {
+  pointer-events: auto;
+}
+
+.t3-warm-embed-item[data-visible="false"] {
+  width: 0;
+  height: 0;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none !important;
+  overflow: hidden;
+}
+
+.t3-warm-embed-pane[data-pane-visible="false"] .t3-warm-embed-item {
+  pointer-events: none !important;
+}
+
 [data-t3-split-dragging] .t3-warm-embed-host,
+[data-t3-split-dragging] .t3-warm-embed-pane,
 [data-t3-split-dragging] .t3-warm-embed-item {
-  pointer-events: none;
+  pointer-events: none !important;
+}
+
+.electron .t3-warm-embed-host,
+.electron .t3-warm-embed-pane {
+  -webkit-app-region: no-drag !important;
 }
 
 .t3-composer-embed-unpin {

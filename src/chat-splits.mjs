@@ -756,6 +756,7 @@ export function createSplitWorkspace({
               }),
               jsx("div", {
                 className: "t3-warm-embed-host",
+                style: { pointerEvents: "none" },
                 children: leaves.map(({ node, box, paneId }) => {
                   const focused = node.tabs.includes(layout.active);
                   const visible = show && (!anyMaximised || focused);

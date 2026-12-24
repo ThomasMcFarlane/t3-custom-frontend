@@ -1870,13 +1870,20 @@ function WarmEmbedOverlayItem({
       if (
         !placeholderEl
         || !layerEl
+        || placeholderEl.isConnected === false
         || typeof placeholderEl.getBoundingClientRect !== "function"
         || typeof layerEl.getBoundingClientRect !== "function"
       ) {
+        setRect(null);
+        return;
+      }
+      const containerEl = layerEl.closest?.(".t3-split-root") ?? layerEl;
+      if (typeof containerEl.getBoundingClientRect !== "function") {
+        setRect(null);
         return;
       }
       const pRect = placeholderEl.getBoundingClientRect();
-      const lRect = layerEl.getBoundingClientRect();
+      const lRect = containerEl.getBoundingClientRect();
       const next = {
         left: Math.round((pRect.left - lRect.left) * 100) / 100,
         top: Math.round((pRect.top - lRect.top) * 100) / 100,
@@ -1982,22 +1989,36 @@ function WarmEmbedOverlayItem({
     box?.height,
   ]);
 
-  const overlayStyle = rect && rect.width > 0
+  const hasMeasuredRect = Boolean(
+    placeholderEl
+    && placeholderEl.isConnected !== false
+    && rect
+    && rect.width > 0
+    && rect.height > 0,
+  );
+  const effectiveVisible = itemVisible && hasMeasuredRect;
+  const overlayStyle = effectiveVisible
     ? {
         left: `${rect.left}px`,
         top: `${rect.top}px`,
         width: `${rect.width}px`,
+        height: `${rect.height}px`,
+        pointerEvents: "auto",
       }
     : {
         left: "0px",
         top: "0px",
-        width: "100%",
+        width: "0px",
+        height: "0px",
+        pointerEvents: "none",
       };
 
   return jsx("div", {
     className: "t3-warm-embed-item",
     "data-t3-warm-embed-widget": widget.widgetId,
-    "data-visible": itemVisible ? "true" : "false",
+    "data-visible": effectiveVisible ? "true" : "false",
+    "aria-hidden": !effectiveVisible || undefined,
+    inert: !effectiveVisible || undefined,
     style: overlayStyle,
     children: jsx(EmbedWidgetFrame, {
       React,
@@ -2085,14 +2106,9 @@ export function WarmComposerEmbedLayer({
     theme,
   };
 
-  const layerStyle = box
-    ? {
-        left: `${box.x}%`,
-        top: `${box.y}%`,
-        width: `${box.width}%`,
-        height: `${box.height}%`,
-      }
-    : undefined;
+  const layerStyle = {
+    pointerEvents: "none",
+  };
 
   const isPaneActive = Boolean(paneVisible && !modalOpen);
 
