@@ -2070,21 +2070,31 @@ test("mo-ohew5g R4: queued sends never leak to another thread, preserve draft ac
   assert.equal(paneC.editor.innerText, "NEW DRAFT");
 });
 
-test("mo-2un1zv: direct-RPC host handler delivers same-thread and cross-thread sends without DOM/openThread, deduplicates requestId, forgets on failure, skips drafts, and survives split-pane unmount", async () => {
+test("mo-2un1zv: direct-RPC host handler delivers same-thread and configured cross-thread sends, replays pending/ok requestId, reuses commandId on ambiguous failures, falls back for draft threads, and blocks silent cross-thread sends from sandboxed cards", async () => {
   const {
     createComposerBridge,
     deliverComposerMessage,
     setHostDirectSendHandler,
     getHostDirectSendHandler,
+    registerHostDraftChatKey,
+    isHostDraftChatKey,
     findComposerForChatKey,
   } = await import("../src/t3-composer-bridge.mjs");
 
   const calls = [];
   let shouldFail = false;
   let shouldThrow = false;
+  let deferResolve = null;
 
   const handlerA = async (payload) => {
     calls.push({ handler: "A", ...payload });
+    if (deferResolve) {
+      await new Promise((resolve) => {
+        const prev = deferResolve;
+        deferResolve = null;
+        prev(resolve);
+      });
+    }
     if (shouldThrow) throw new Error("socket disconnected");
     if (shouldFail) return { ok: false, error: "thread_locked" };
     return { ok: true, action: "send" };
@@ -2105,7 +2115,8 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and cross-thread s
     const bridge = createComposerBridge({ documentImpl: null, windowImpl: null });
     let openThreadCalled = 0;
 
-    // 1. Cross-thread t3:composer_submit delivers via directSend without calling openThread or DOM.
+    // 1. Configured embed cross-thread t3:composer_submit (allowSilentCrossThread: true)
+    // delivers via directSend without calling openThread or DOM.
     const crossRes = await deliverComposerMessage({
       action: "send",
       data: {
@@ -2116,6 +2127,7 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and cross-thread s
       },
       owningChatKey: "env-1:mcp:launch:inbox",
       composerBridge: bridge,
+      allowSilentCrossThread: true,
       openThread: () => {
         openThreadCalled += 1;
         return { ok: true };
@@ -2128,8 +2140,10 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and cross-thread s
     assert.equal(calls[0].threadId, "mcp:launch:abc123");
     assert.equal(calls[0].text, "Answer to question:\n\n- Option A");
     assert.equal(calls[0].requestId, "answer-moq-1");
+    assert.ok(calls[0].commandId);
+    assert.ok(calls[0].messageId);
 
-    // 2. Duplicate requestId is rejected without calling directSend again.
+    // 2. Repeated requestId after success replays { ok: true } without calling directSend again.
     const dupRes = await deliverComposerMessage({
       action: "send",
       data: {
@@ -2140,9 +2154,45 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and cross-thread s
       },
       owningChatKey: "env-1:mcp:launch:inbox",
       composerBridge: bridge,
+      allowSilentCrossThread: true,
     });
-    assert.deepEqual(dupRes, { ok: false, error: "duplicate_request" });
+    assert.deepEqual(dupRes, { ok: true, action: "send" });
     assert.equal(calls.length, 1);
+
+    // 2b. Repeated requestId while in-flight shares the pending promise (single RPC call, resolves ok: true).
+    let releaseInflight = null;
+    deferResolve = (resolve) => { releaseInflight = resolve; };
+    const inflight1 = deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-inflight",
+        text: "Slow reply",
+        chatKey: "env-1:mcp:launch:abc123",
+      },
+      owningChatKey: "env-1:mcp:launch:inbox",
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    const inflight2 = deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-inflight",
+        text: "Slow reply",
+        chatKey: "env-1:mcp:launch:abc123",
+      },
+      owningChatKey: "env-1:mcp:launch:inbox",
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.equal(inflight1, inflight2);
+    await new Promise((r) => setTimeout(r, 10));
+    releaseInflight();
+    const [r1, r2] = await Promise.all([inflight1, inflight2]);
+    assert.deepEqual(r1, { ok: true, action: "send" });
+    assert.deepEqual(r2, { ok: true, action: "send" });
+    assert.equal(calls.length, 2);
 
     // 3. Same-thread send with no explicit target uses owningChatKey via directSend.
     const sameRes = await deliverComposerMessage({
@@ -2156,10 +2206,11 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and cross-thread s
       composerBridge: bridge,
     });
     assert.deepEqual(sameRes, { ok: true, action: "send" });
-    assert.equal(calls.length, 2);
-    assert.equal(calls[1].threadId, "mcp:launch:inbox");
+    assert.equal(calls.length, 3);
+    assert.equal(calls[2].threadId, "mcp:launch:inbox");
 
-    // 4. Failed directSend forgets requestId so Retry succeeds.
+    // 4. Definite server rejection uses a NEW commandId/messageId on retry;
+    // ambiguous transport failure REUSES the same commandId/messageId for server dedup.
     shouldFail = true;
     const failRes = await deliverComposerMessage({
       action: "send",
@@ -2170,8 +2221,11 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and cross-thread s
         chatKey: "env-2:mcp:launch:xyz",
       },
       composerBridge: bridge,
+      allowSilentCrossThread: true,
     });
     assert.deepEqual(failRes, { ok: false, error: "thread_locked" });
+    const definiteCmdId = calls.at(-1).commandId;
+    const definiteMsgId = calls.at(-1).messageId;
 
     shouldFail = false;
     shouldThrow = true;
@@ -2184,8 +2238,13 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and cross-thread s
         chatKey: "env-2:mcp:launch:xyz",
       },
       composerBridge: bridge,
+      allowSilentCrossThread: true,
     });
     assert.deepEqual(throwRes, { ok: false, error: "socket disconnected" });
+    const ambiguousCmdId = calls.at(-1).commandId;
+    const ambiguousMsgId = calls.at(-1).messageId;
+    assert.notEqual(ambiguousCmdId, definiteCmdId);
+    assert.notEqual(ambiguousMsgId, definiteMsgId);
 
     shouldThrow = false;
     const retryRes = await deliverComposerMessage({
@@ -2197,10 +2256,60 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and cross-thread s
         chatKey: "env-2:mcp:launch:xyz",
       },
       composerBridge: bridge,
+      allowSilentCrossThread: true,
     });
     assert.deepEqual(retryRes, { ok: true, action: "send" });
+    assert.equal(calls.at(-1).commandId, ambiguousCmdId);
+    assert.equal(calls.at(-1).messageId, ambiguousMsgId);
 
-    // 5. Draft mode NEVER invokes directSend (falls back to DOM composer).
+    // 5. Security: sandboxed card (allowSilentCrossThread: false) targeting another thread
+    // must NOT call directSend silently; it must fall through to visible openThread navigation.
+    const beforeSandboxedCalls = calls.length;
+    let sandboxNavTarget = null;
+    const sandboxCrossRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "sandbox-cross-1",
+        text: "Should navigate visibly",
+        href: "t3-thread://v2/env-1/mcp:launch:other-thread",
+      },
+      owningChatKey: "env-1:mcp:launch:inbox",
+      composerBridge: bridge,
+      allowSilentCrossThread: false,
+      documentImpl: { querySelectorAll: () => [] },
+      openThread: (target) => {
+        sandboxNavTarget = target;
+        return { ok: false, error: "nav_stopped_for_test" };
+      },
+    });
+    assert.equal(calls.length, beforeSandboxedCalls);
+    assert.deepEqual(sandboxNavTarget, { environmentId: "env-1", threadId: "mcp:launch:other-thread" });
+    assert.deepEqual(sandboxCrossRes, { ok: false, error: "nav_stopped_for_test" });
+
+    // 6. Draft thread falls back to DOM composer send (does NOT call directSend).
+    const disposeDraft = registerHostDraftChatKey("env-1:draft-new-1");
+    assert.equal(isHostDraftChatKey("env-1:draft-new-1"), true);
+    const beforeDraftThreadCalls = calls.length;
+    const draftThreadRes = deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "draft-thread-send-1",
+        text: "Create new thread",
+      },
+      owningChatKey: "env-1:draft-new-1",
+      composerBridge: {
+        ...bridge,
+        send: ({ text }) => ({ ok: true, action: "send", viaDom: true, text }),
+      },
+    });
+    assert.equal(calls.length, beforeDraftThreadCalls);
+    assert.deepEqual(draftThreadRes, { ok: true, action: "send", viaDom: true, text: "Create new thread" });
+    disposeDraft();
+    assert.equal(isHostDraftChatKey("env-1:draft-new-1"), false);
+
+    // 7. Draft action NEVER invokes directSend (falls back to DOM composer).
     const beforeDraftCalls = calls.length;
     const draftRes = deliverComposerMessage({
       action: "draft",
@@ -2217,7 +2326,7 @@ test("mo-2un1zv: direct-RPC host handler delivers same-thread and cross-thread s
     assert.equal(draftRes.ok, false);
     assert.equal(draftRes.error, "composer_not_found");
 
-    // 6. DOM fallback prefers contenteditable composer over .xterm-helper-textarea.
+    // 8. DOM fallback prefers contenteditable composer over .xterm-helper-textarea.
     const xtermTextarea = { tagName: "TEXTAREA", className: "xterm-helper-textarea" };
     const proseMirror = { tagName: "DIV", isContentEditable: true };
     const mockPane = {

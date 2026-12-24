@@ -1076,6 +1076,7 @@ export function handleEmbedWidgetMessage(event, {
       documentImpl,
       windowImpl,
       openThread: openThread === undefined ? getHostOpenThreadHandler() : openThread,
+      allowSilentCrossThread: true,
       resolveThreadId: resolveThreadId ?? getHostThreadIdResolver(),
     });
 

@@ -297,10 +297,13 @@ def patch_chat(code: str) -> str:
         code,
         'let f0=d0;if(!qr){',
         'let f0=d0;const trialRightPanels=useConfiguredRightPanels({React:Z,threadTitle:qr?.title??null});'
-        '(0,Z.useEffect)(()=>setHostDirectSendHandler(async({environmentId:envId,threadId:tid,text})=>{'
-        'const res=await H({environmentId:envId,input:{threadId:tid,message:{messageId:ce(),role:`user`,text,attachments:[]},dispatchMode:`queue`}});'
+        '(0,Z.useEffect)(()=>{const disposeDraft=s===`draft`?registerHostDraftChatKey(O):null;'
+        'const disposeSend=setHostDirectSendHandler(async({environmentId:envId,threadId:tid,text,commandId:cid,messageId:mid})=>{'
+        'if(s===`draft`&&envId===a&&tid===o)return{ok:!1,fallbackToDom:!0};'
+        'const res=await H({environmentId:envId,input:{threadId:tid,...(cid?{commandId:cid}:{}),message:{messageId:mid||ce(),role:`user`,text,attachments:[]},dispatchMode:`queue`}});'
         'if(res&&res._tag===`Failure`){const err=ho(res);return{ok:!1,error:err instanceof Error?err.message:`Could not send message.`}}'
-        'return{ok:!0,action:`send`}}),[H]);if(!qr){',
+        'return{ok:!0,action:`send`}});'
+        'return()=>{disposeDraft?.();disposeSend()}},[H,O,a,o,s]);if(!qr){',
     )
     code = replace_once(
         code,
@@ -334,7 +337,7 @@ def patch_chat(code: str) -> str:
         'import {ownsSplitEvent,splitBreadcrumb} from "./chat-splits.mjs";\n'
         'import {ComposerWidgetSlot} from "./composer-widget-slot.mjs";\n'
         'import {RightPanelSurfaceFrame,useConfiguredRightPanels} from "./right-panel-slot.mjs";\n'
-        'import {setHostDirectSendHandler} from "./t3-composer-bridge.mjs";\n'
+        'import {setHostDirectSendHandler,registerHostDraftChatKey} from "./t3-composer-bridge.mjs";\n'
         + code
     )
 

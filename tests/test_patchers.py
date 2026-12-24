@@ -1041,8 +1041,10 @@ class PatcherTests(unittest.TestCase):
             't[101]=we):we=t[101],we});function nP(e){}'
         )
         patched = chat_splits.patch_chat(sample_chat)
-        self.assertIn('import {setHostDirectSendHandler} from "./t3-composer-bridge.mjs";', patched)
-        self.assertIn('setHostDirectSendHandler(async({environmentId:envId,threadId:tid,text})=>{', patched)
+        self.assertIn('import {setHostDirectSendHandler,registerHostDraftChatKey} from "./t3-composer-bridge.mjs";', patched)
+        self.assertIn('setHostDirectSendHandler(async({environmentId:envId,threadId:tid,text,commandId:cid,messageId:mid})=>{', patched)
+        self.assertIn('registerHostDraftChatKey(O)', patched)
+        self.assertIn('fallbackToDom:!0', patched)
         self.assertIn('dispatchMode:`queue`', patched)
 
 
