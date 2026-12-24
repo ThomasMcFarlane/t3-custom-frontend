@@ -117,32 +117,65 @@ const NEEDS_INPUT_STORE_KINDS = new Set([
 function readPersistedSeenPending(win) {
   try {
     const raw = win?.localStorage?.getItem?.(SEEN_PENDING_STORAGE_KEY);
-    if (!raw) return null;
+    if (!raw) return new Map();
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return null;
-    return new Set(parsed.filter((k) => typeof k === "string" && k.length > 0));
+    const byEnv = new Map();
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const [envId, list] of Object.entries(parsed)) {
+        if (!Array.isArray(list)) continue;
+        byEnv.set(
+          envId,
+          new Set(list.filter((k) => typeof k === "string" && k.length > 0)),
+        );
+      }
+      return byEnv;
+    }
+    if (Array.isArray(parsed)) {
+      for (const k of parsed) {
+        if (typeof k !== "string" || !k) continue;
+        const envId = k.includes(":") ? k.slice(0, k.indexOf(":")) : "";
+        let set = byEnv.get(envId);
+        if (!set) {
+          set = new Set();
+          byEnv.set(envId, set);
+        }
+        set.add(k);
+      }
+    }
+    return byEnv;
   } catch {
-    return null;
+    return new Map();
   }
 }
 
-function writePersistedSeenPending(keys, win) {
+function writePersistedSeenPending(byEnv, win) {
   try {
-    win?.localStorage?.setItem?.(SEEN_PENDING_STORAGE_KEY, JSON.stringify([...keys]));
+    const serialised = {};
+    for (const [envId, keys] of byEnv.entries()) {
+      if (keys.size > 0) {
+        serialised[envId] = [...keys];
+      }
+    }
+    win?.localStorage?.setItem?.(SEEN_PENDING_STORAGE_KEY, JSON.stringify(serialised));
   } catch {
     // Ignore storage quota or private-mode errors.
   }
 }
 
-function resolveConnectionReady(connectedEnvironments, isConnected) {
-  if (typeof isConnected === "boolean") return isConnected;
-  if (connectedEnvironments === undefined || connectedEnvironments === null) return null;
-  if (typeof connectedEnvironments === "boolean") return connectedEnvironments;
-  if (connectedEnvironments instanceof Set) return connectedEnvironments.size > 0;
-  if (Array.isArray(connectedEnvironments)) return connectedEnvironments.length > 0;
-  if (typeof connectedEnvironments.size === "number") return connectedEnvironments.size > 0;
-  if (typeof connectedEnvironments.length === "number") return connectedEnvironments.length > 0;
-  return Boolean(connectedEnvironments);
+function toConnectedEnvSet(connectedEnvironments, isConnected) {
+  if (connectedEnvironments !== undefined && connectedEnvironments !== null) {
+    if (connectedEnvironments instanceof Set) {
+      return new Set([...connectedEnvironments].filter((e) => typeof e === "string" && e.trim()).map((e) => e.trim()));
+    }
+    if (Array.isArray(connectedEnvironments)) {
+      return new Set(connectedEnvironments.filter((e) => typeof e === "string" && e.trim()).map((e) => e.trim()));
+    }
+    if (typeof connectedEnvironments[Symbol.iterator] === "function" && typeof connectedEnvironments !== "string") {
+      return new Set([...connectedEnvironments].filter((e) => typeof e === "string" && e.trim()).map((e) => e.trim()));
+    }
+  }
+  if (isConnected === false) return new Set();
+  return null;
 }
 
 export function normaliseNotificationKind(kind, fallback = "activity") {
@@ -266,7 +299,8 @@ export function useAndroidShellBridge(
   const openThreadRef = React.useRef(onOpenThread);
   openThreadRef.current = onOpenThread;
   const lastMetadataSigRef = React.useRef("");
-  const seenPendingRef = React.useRef(null);
+  const seenPendingByEnvRef = React.useRef(null);
+  const seededEnvsRef = React.useRef(new Set());
 
   React.useEffect(() => {
     if (!isAndroidShell(win)) return;
@@ -337,40 +371,62 @@ export function useAndroidShellBridge(
 
   React.useEffect(() => {
     if (!isAndroidShell(win)) return;
+    if (seenPendingByEnvRef.current === null) {
+      seenPendingByEnvRef.current = readPersistedSeenPending(win);
+    }
+    const seenByEnv = seenPendingByEnvRef.current;
+    const seededEnvs = seededEnvsRef.current;
     const requests = Array.isArray(pendingRequests) ? pendingRequests : [];
-    const threadCount =
-      threads instanceof Map ? threads.size : Array.isArray(threads) ? threads.length : 0;
-    const connReady = resolveConnectionReady(connectedEnvironments, isConnected);
+    const connectedEnvSet = toConnectedEnvSet(connectedEnvironments, isConnected);
 
-    // Wait until the first connected snapshot before seeding/notifying so cold
-    // starts and reloads never re-alert for already-pending requests.
-    if (seenPendingRef.current === null) {
-      const readyToSeed =
-        connReady !== null ? connReady : requests.length > 0 || threadCount > 0;
-      if (!readyToSeed) return;
-      const persisted = readPersistedSeenPending(win);
-      const initialKeys = new Set();
-      for (const req of requests) {
-        const envId = typeof req?.ref?.environmentId === "string" ? req.ref.environmentId.trim() : "";
-        const threadId = typeof req?.ref?.threadId === "string" ? req.ref.threadId.trim() : "";
-        const threadKey =
-          (typeof req?.threadKey === "string" && req.threadKey.trim()) ||
-          (envId && threadId ? `${envId}:${threadId}` : threadId);
-        if (!threadKey || !threadId) continue;
-        const reqId = typeof req?.id === "string" && req.id.trim() ? req.id.trim() : req?.kind || "pending";
-        initialKeys.add(`${threadKey}::${reqId}`);
+    const envsWithThreads = new Set();
+    if (threads instanceof Map) {
+      for (const [key, th] of threads.entries()) {
+        const envId =
+          (typeof th?.environmentId === "string" && th.environmentId.trim()) ||
+          (typeof key === "string" && key.includes(":") ? key.slice(0, key.indexOf(":")).trim() : "");
+        envsWithThreads.add(envId);
       }
-      if (persisted) {
-        for (const key of persisted) initialKeys.add(key);
+    } else if (Array.isArray(threads)) {
+      for (const th of threads) {
+        const envId = typeof th?.environmentId === "string" ? th.environmentId.trim() : "";
+        envsWithThreads.add(envId);
       }
-      seenPendingRef.current = initialKeys;
-      writePersistedSeenPending(initialKeys, win);
-      return;
     }
 
-    if (connReady === false) return;
+    const requestsByEnv = new Map();
+    for (const req of requests) {
+      const envId = typeof req?.ref?.environmentId === "string" ? req.ref.environmentId.trim() : "";
+      const threadId = typeof req?.ref?.threadId === "string" ? req.ref.threadId.trim() : "";
+      const threadKey =
+        (typeof req?.threadKey === "string" && req.threadKey.trim()) ||
+        (envId && threadId ? `${envId}:${threadId}` : threadId);
+      if (!threadKey || !threadId) continue;
+      const reqId = typeof req?.id === "string" && req.id.trim() ? req.id.trim() : req?.kind || "pending";
+      const dedupeKey = `${threadKey}::${reqId}`;
+      let list = requestsByEnv.get(envId);
+      if (!list) {
+        list = [];
+        requestsByEnv.set(envId, list);
+      }
+      list.push({ req, envId, threadId, threadKey, dedupeKey });
+    }
 
-    const currentKeys = new Set();
+    // An environment is ready once it is connected (if connection state is known)
+    // and its first live thread or pending snapshot has arrived.
+    const candidateEnvs = new Set([...envsWithThreads, ...requestsByEnv.keys()]);
+    const readyEnvs = new Set();
+    for (const envId of candidateEnvs) {
+      if (connectedEnvSet !== null && envId && !connectedEnvSet.has(envId)) {
+        continue;
+      }
+      if (connectedEnvSet !== null && !envId && connectedEnvSet.size === 0) {
+        continue;
+      }
+      readyEnvs.add(envId);
+    }
+
+    if (readyEnvs.size === 0) return;
 
     const groupByThreadKey = new Map();
     if (customGroupThreads instanceof Map && Array.isArray(customGroups)) {
@@ -383,45 +439,53 @@ export function useAndroidShellBridge(
       }
     }
 
-    const prevSeen = seenPendingRef.current;
-    for (const req of requests) {
-      const envId = typeof req?.ref?.environmentId === "string" ? req.ref.environmentId.trim() : "";
-      const threadId = typeof req?.ref?.threadId === "string" ? req.ref.threadId.trim() : "";
-      const threadKey =
-        (typeof req?.threadKey === "string" && req.threadKey.trim()) ||
-        (envId && threadId ? `${envId}:${threadId}` : threadId);
-      if (!threadKey || !threadId) continue;
-      const reqId = typeof req?.id === "string" && req.id.trim() ? req.id.trim() : req?.kind || "pending";
-      const dedupeKey = `${threadKey}::${reqId}`;
-      currentKeys.add(dedupeKey);
+    let persistedDirty = false;
+    for (const envId of readyEnvs) {
+      const envRequests = requestsByEnv.get(envId) || [];
+      const currentKeys = new Set(envRequests.map((entry) => entry.dedupeKey));
+      const prevSeen = seenByEnv.get(envId) || new Set();
 
-      if (!prevSeen.has(dedupeKey) && threadKey !== activeThreadKey) {
-        const threadObj = threads instanceof Map ? threads.get(threadKey) : null;
-        const groupInfo = groupByThreadKey.get(threadKey) || null;
-        const title =
-          (typeof threadObj?.title === "string" && threadObj.title.trim()) ||
-          (typeof req?.title === "string" && req.title.trim()) ||
-          "T3 Infinity";
-        const body =
-          (typeof req?.label === "string" && req.label.trim()) ||
-          (req?.kind === "approval" ? "Approval required" : "Input required");
-        notifyAndroidThread(
-          {
-            threadKey,
-            threadId,
-            environmentId: envId || null,
-            title,
-            body,
-            kind: normaliseNotificationKind(req?.kind, "needs_input"),
-            groupId: groupInfo?.groupId || null,
-            groupName: groupInfo?.groupName || null,
-          },
-          win,
-        );
+      if (!seededEnvs.has(envId)) {
+        // First live snapshot for this environment in this session: seed silently.
+        seededEnvs.add(envId);
+        seenByEnv.set(envId, currentKeys);
+        persistedDirty = true;
+        continue;
       }
+
+      for (const { req, threadId, threadKey, dedupeKey } of envRequests) {
+        if (!prevSeen.has(dedupeKey) && threadKey !== activeThreadKey) {
+          const threadObj = threads instanceof Map ? threads.get(threadKey) : null;
+          const groupInfo = groupByThreadKey.get(threadKey) || null;
+          const title =
+            (typeof threadObj?.title === "string" && threadObj.title.trim()) ||
+            (typeof req?.title === "string" && req.title.trim()) ||
+            "T3 Infinity";
+          const body =
+            (typeof req?.label === "string" && req.label.trim()) ||
+            (req?.kind === "approval" ? "Approval required" : "Input required");
+          notifyAndroidThread(
+            {
+              threadKey,
+              threadId,
+              environmentId: envId || null,
+              title,
+              body,
+              kind: normaliseNotificationKind(req?.kind, "needs_input"),
+              groupId: groupInfo?.groupId || null,
+              groupName: groupInfo?.groupName || null,
+            },
+            win,
+          );
+        }
+      }
+      seenByEnv.set(envId, currentKeys);
+      persistedDirty = true;
     }
-    seenPendingRef.current = currentKeys;
-    writePersistedSeenPending(currentKeys, win);
+
+    if (persistedDirty) {
+      writePersistedSeenPending(seenByEnv, win);
+    }
   }, [
     pendingRequests,
     threads,

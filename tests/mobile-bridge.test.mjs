@@ -365,3 +365,71 @@ test("mo-f03ml7 M2: cold start disconnected mount and reload never re-alert alre
   });
   assert.equal(s2.messages.filter((m) => m.type === "notify").length, 0);
 });
+
+test("mo-f03ml7 M2 R3: staggered multi-env connections, reruns before second env connects, and late thread lists never re-alert", () => {
+  const storage = new Map();
+  const localStorage = {
+    getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+    setItem(k, v) { storage.set(k, String(v)); },
+  };
+  const makeSession = () => {
+    const { win, messages } = makeFakeWindow();
+    win.localStorage = localStorage;
+    win.document = { documentElement: {}, body: {} };
+    win.getComputedStyle = () => ({ backgroundColor: "rgb(0, 0, 0)" });
+    const refs = [];
+    let idx = 0;
+    const React = {
+      reset() { idx = 0; },
+      useRef(init) { if (refs.length <= idx) refs.push({ current: init }); return refs[idx++]; },
+      useEffect(fn) { fn(); },
+    };
+    return {
+      win,
+      messages,
+      render(props) {
+        React.reset();
+        messages.length = 0;
+        useAndroidShellBridge(React, { ...props, win });
+        return messages.filter((m) => m.type === "notify");
+      },
+    };
+  };
+
+  const tA = { id: "a", environmentId: "hq0", title: "A" };
+  const tB = { id: "b", environmentId: "hq1", title: "B" };
+  const reqA = { id: "req-a", ref: { environmentId: "hq0", threadId: "a" }, kind: "question" };
+  const reqB = { id: "req-b", ref: { environmentId: "hq1", threadId: "b" }, kind: "question" };
+  const allThreads = new Map([["hq0:a", tA], ["hq1:b", tB]]);
+
+  // 1. Staggered first start: hq0 connects first, then hq1 connects with already-pending reqB -> 0 alerts
+  const s1 = makeSession();
+  assert.equal(s1.render({ threads: allThreads, pendingRequests: [], connectedEnvironments: [] }).length, 0);
+  assert.equal(s1.render({ threads: allThreads, pendingRequests: [reqA], connectedEnvironments: ["hq0"] }).length, 0);
+  assert.equal(s1.render({ threads: allThreads, pendingRequests: [reqA, reqB], connectedEnvironments: ["hq0", "hq1"] }).length, 0);
+
+  // 2. Reload with reqB already saved: hq0 connects, extra dep rerun happens, then hq1 connects -> 0 alerts
+  const s2 = makeSession();
+  assert.equal(s2.render({ threads: allThreads, pendingRequests: [], connectedEnvironments: [] }).length, 0);
+  assert.equal(s2.render({ threads: allThreads, pendingRequests: [reqA], connectedEnvironments: ["hq0"] }).length, 0);
+  assert.equal(s2.render({ threads: allThreads, pendingRequests: [reqA], connectedEnvironments: ["hq0"], customGroups: [{ id: "g1", name: "G" }] }).length, 0);
+  assert.equal(s2.render({ threads: allThreads, pendingRequests: [reqA, reqB], connectedEnvironments: ["hq0", "hq1"] }).length, 0);
+
+  // Genuine new request on hq1 after hq1 is live -> 1 alert
+  const reqB2 = { id: "req-b2", ref: { environmentId: "hq1", threadId: "b" }, kind: "secret_request" };
+  const n1 = s2.render({ threads: allThreads, pendingRequests: [reqA, reqB, reqB2], connectedEnvironments: ["hq0", "hq1"] });
+  assert.equal(n1.length, 1);
+  assert.equal(n1[0].threadId, "b");
+  assert.equal(n1[0].kind, "needs_input");
+
+  // 3. Connected before thread list arrives (first start and reload) -> 0 alerts
+  storage.clear();
+  const s3 = makeSession();
+  assert.equal(s3.render({ threads: new Map(), pendingRequests: [], connectedEnvironments: ["hq0"] }).length, 0);
+  assert.equal(s3.render({ threads: new Map([["hq0:a", tA]]), pendingRequests: [reqA], connectedEnvironments: ["hq0"] }).length, 0);
+
+  const s4 = makeSession();
+  assert.equal(s4.render({ threads: new Map(), pendingRequests: [], connectedEnvironments: ["hq0"] }).length, 0);
+  assert.equal(s4.render({ threads: new Map(), pendingRequests: [], connectedEnvironments: ["hq0"], customGroups: [{ id: "g1", name: "G" }] }).length, 0);
+  assert.equal(s4.render({ threads: new Map([["hq0:a", tA]]), pendingRequests: [reqA], connectedEnvironments: ["hq0"] }).length, 0);
+});

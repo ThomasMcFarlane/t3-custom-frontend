@@ -112,6 +112,7 @@ class PatcherTests(unittest.TestCase):
         old, new = replacements[0]
         self.assertEqual(old, "let Fs=(Zt||Yt)?")
         self.assertIn("useAndroidShellBridge", new)
+        self.assertIn("connectedEnvironments:vf($d.connectedEnvironmentIdsAtom)", new)
 
     def test_apply_splits_copies_composer_slot_assets_and_links_stylesheets(self):
         chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_assets")
