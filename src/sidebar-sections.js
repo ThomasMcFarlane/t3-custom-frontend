@@ -2530,7 +2530,12 @@ function buildVisibilityForNode(parentKey, childNodes, { parentExpanded, subagen
   const subagentsExpanded = subagentsExpandedMap?.[parentKey] === true;
   if (!parentExpanded) {
     const visibleChildren = childNodes.filter(
-      (child) => isBranchShownInView(child, routeKey) || Boolean(child.isPending) || Boolean(child.hasPendingDescendant),
+      (child) =>
+        isBranchShownInView(child, routeKey) ||
+        Boolean(child.isPending) ||
+        Boolean(child.hasPendingDescendant) ||
+        Boolean(child.hasDraft) ||
+        Boolean(child.hasDraftDescendant),
     );
     return {
       children: childNodes,
@@ -2545,7 +2550,12 @@ function buildVisibilityForNode(parentKey, childNodes, { parentExpanded, subagen
   const visibleSubagents = subagentsExpanded
     ? subagentChildren
     : subagentChildren.filter(
-        (child) => isBranchShownInView(child, routeKey) || Boolean(child.isPending) || Boolean(child.hasPendingDescendant),
+        (child) =>
+          isBranchShownInView(child, routeKey) ||
+          Boolean(child.isPending) ||
+          Boolean(child.hasPendingDescendant) ||
+          Boolean(child.hasDraft) ||
+          Boolean(child.hasDraftDescendant),
       );
   const visibleChildren = [...regularChildren, ...visibleSubagents];
   const hiddenSubagentCount = subagentChildren.length - visibleSubagents.length;
@@ -2694,6 +2704,7 @@ function reconstructFrozenPartition(
   routeKey,
   getKey = (thread) => `${thread.environmentId}:${thread.id}`,
   rawPendingSet = pendingSet,
+  draftKeySet = null,
 ) {
   const inboxKey = snapshot.inboxKey && liveByKey.has(snapshot.inboxKey) ? snapshot.inboxKey : null;
   const inboxThread = inboxKey ? liveByKey.get(inboxKey) : null;
@@ -2729,6 +2740,8 @@ function reconstructFrozenPartition(
     const grandChildren = (c.children ?? []).map(rebuildFrozenChildNode).filter(Boolean);
     const isPending = Boolean(c.isPending || rawPendingSet?.has?.(c.key) || pendingSet?.has?.(c.key));
     const hasPendingDescendant = grandChildren.some((g) => g.isPending || g.hasPendingDescendant);
+    const hasDraft = Boolean(draftKeySet?.has?.(c.key));
+    const hasDraftDescendant = grandChildren.some((g) => g.hasDraft || g.hasDraftDescendant);
     const expanded = orchestratorExpanded[c.key] !== false;
     const vis = buildVisibilityForNode(c.key, grandChildren, {
       parentExpanded: expanded,
@@ -2746,6 +2759,8 @@ function reconstructFrozenPartition(
       isSubagent: Boolean(c.isSubagent),
       isPending,
       hasPendingDescendant,
+      hasDraft,
+      hasDraftDescendant,
       expanded,
       isActive,
       hasActiveDescendant,
@@ -2758,6 +2773,8 @@ function reconstructFrozenPartition(
     const children = (childEntries ?? []).map(rebuildFrozenChildNode).filter(Boolean);
     const isPending = Boolean(snapIsPending || rawPendingSet?.has?.(orchKey) || pendingSet?.has?.(orchKey));
     const hasPendingDescendant = children.some((c) => c.isPending || c.hasPendingDescendant);
+    const hasDraft = Boolean(draftKeySet?.has?.(orchKey));
+    const hasDraftDescendant = children.some((c) => c.hasDraft || c.hasDraftDescendant);
     const expanded = orchestratorExpanded[orchKey] === true;
     const vis = buildVisibilityForNode(orchKey, children, {
       parentExpanded: expanded,
@@ -2774,6 +2791,8 @@ function reconstructFrozenPartition(
       section,
       isPending,
       hasPendingDescendant,
+      hasDraft,
+      hasDraftDescendant,
       expanded,
       isActive,
       hasActiveDescendant,
@@ -3024,9 +3043,15 @@ export function partitionSidebarThreads({
   sectionSortModes = {},
   hideOrchestratorSuffix = {},
   routeKey = null,
+  draftKeys = null,
   getKey = (thread) => `${thread.environmentId}:${thread.id}`,
 } = {}) {
   const rawPendingSet = pendingKeys instanceof Set ? pendingKeys : new Set(pendingKeys);
+  const draftKeySet = draftKeys instanceof Set
+    ? draftKeys
+    : Array.isArray(draftKeys)
+      ? new Set(draftKeys)
+      : null;
   const settledList = Array.isArray(settled) ? settled : [];
   const snoozedList = Array.isArray(snoozed) ? snoozed : [];
   const workingList = Array.isArray(working) ? working : [];
@@ -3991,6 +4016,8 @@ export function partitionSidebarThreads({
     const childNodes = rawChildren.map((child) => buildChildNode(child, depth + 1));
     const isPending = Boolean(entry.isPending || rawPendingSet.has(entry.key));
     const hasPendingDescendant = childNodes.some((c) => c.isPending || c.hasPendingDescendant);
+    const hasDraft = Boolean(draftKeySet?.has?.(entry.key));
+    const hasDraftDescendant = childNodes.some((c) => c.hasDraft || c.hasDraftDescendant);
     const expanded = orchestratorExpanded[entry.key] !== false;
     const vis = buildVisibilityForNode(entry.key, childNodes, {
       parentExpanded: expanded,
@@ -4008,6 +4035,8 @@ export function partitionSidebarThreads({
       isSubagent: Boolean(entry.isSubagent),
       isPending,
       hasPendingDescendant,
+      hasDraft,
+      hasDraftDescendant,
       expanded,
       isActive,
       hasActiveDescendant,
@@ -4027,6 +4056,8 @@ export function partitionSidebarThreads({
     });
     const isPending = Boolean(rawPendingSet.has(entry.key));
     const hasPendingDescendant = childNodes.some((c) => c.isPending || c.hasPendingDescendant);
+    const hasDraft = Boolean(draftKeySet?.has?.(entry.key));
+    const hasDraftDescendant = childNodes.some((c) => c.hasDraft || c.hasDraftDescendant);
     const isActive = Boolean(routeKey && entry.key === routeKey);
     const hasActiveDescendant = Boolean(
       routeKey && !isActive && childNodes.some((c) => c.isActive || c.hasActiveDescendant),
@@ -4037,6 +4068,8 @@ export function partitionSidebarThreads({
       section: entry.section,
       isPending,
       hasPendingDescendant,
+      hasDraft,
+      hasDraftDescendant,
       expanded,
       isActive,
       hasActiveDescendant,
@@ -4200,6 +4233,7 @@ export function partitionSidebarThreads({
       routeKey,
       getKey,
       rawPendingSet,
+      draftKeySet,
     );
   } else {
     lastPartitionSnapshot = freshSnapshot;
@@ -4665,6 +4699,7 @@ export function getVisibleCustomGroupEntries(
     routeKey = null,
     orchestratorGroupsByKey = null,
     pendingKeys = null,
+    draftKeys = null,
   } = {},
 ) {
   if (!Array.isArray(entries) || entries.length === 0) return [];
@@ -4674,8 +4709,9 @@ export function getVisibleCustomGroupEntries(
     const key = entry?.key;
     if (!key) return false;
     if (shownInView(key, routeKey)) return true;
+    if (draftKeys?.has?.(key)) return true;
     const orchGroup = orchestratorGroupsByKey?.get?.(key);
-    if (orchGroup?.hasActiveDescendant) return true;
+    if (orchGroup?.hasActiveDescendant || orchGroup?.hasDraftDescendant) return true;
     if (keepPending) {
       if (entry.isPending) return true;
       if (pendingKeys?.has?.(key)) return true;
@@ -6109,14 +6145,124 @@ export function sectionDragWrap(jsx, id, child) {
   });
 }
 
+const EMPTY_DRAFT_KEYS = Object.freeze(new Set());
+
+function setsEqual(a, b) {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+export function collectDraftThreadKeys(draftState, hasDraftContent, toThreadKey) {
+  const draftsByKey = draftState?.draftsByThreadKey;
+  if (!draftsByKey || typeof draftsByKey !== "object") return EMPTY_DRAFT_KEYS;
+  const draftThreadsByKey = draftState?.draftThreadsByThreadKey ?? {};
+  let keys = null;
+  for (const key in draftsByKey) {
+    if (!Object.hasOwn(draftsByKey, key)) continue;
+    const draft = draftsByKey[key];
+    const hasContent = typeof hasDraftContent === "function"
+      ? Boolean(hasDraftContent(draft))
+      : Boolean(draft && typeof draft.prompt === "string" && /\S/.test(draft.prompt));
+    if (!hasContent) continue;
+    if (!keys) keys = new Set();
+    keys.add(key);
+    const draftThread = draftThreadsByKey[key];
+    if (draftThread && typeof toThreadKey === "function") {
+      if (draftThread.environmentId && draftThread.threadId) {
+        const scoped = toThreadKey(draftThread.environmentId, draftThread.threadId);
+        if (scoped) keys.add(scoped);
+      }
+      if (draftThread.promotedTo?.environmentId && draftThread.promotedTo?.threadId) {
+        const promoted = toThreadKey(draftThread.promotedTo.environmentId, draftThread.promotedTo.threadId);
+        if (promoted) keys.add(promoted);
+      }
+    }
+  }
+  return keys ?? EMPTY_DRAFT_KEYS;
+}
+
+export function useDraftThreadKeys(React, draftStore, hasDraftContent, toThreadKey) {
+  const snapshotRef = React.useRef(null);
+  const getSnapshot = () => {
+    const next = collectDraftThreadKeys(draftStore?.getState?.(), hasDraftContent, toThreadKey);
+    if (snapshotRef.current && setsEqual(snapshotRef.current, next)) {
+      return snapshotRef.current;
+    }
+    snapshotRef.current = next;
+    return next;
+  };
+  const subscribeDrafts = React.useCallback(
+    (onStoreChange) => {
+      if (typeof draftStore?.subscribe !== "function") return () => {};
+      return draftStore.subscribe((nextState, prevState) => {
+        if (
+          prevState &&
+          nextState?.draftsByThreadKey === prevState?.draftsByThreadKey &&
+          nextState?.draftThreadsByThreadKey === prevState?.draftThreadsByThreadKey
+        ) {
+          return;
+        }
+        const next = collectDraftThreadKeys(nextState, hasDraftContent, toThreadKey);
+        if (snapshotRef.current && setsEqual(snapshotRef.current, next)) {
+          return;
+        }
+        snapshotRef.current = next;
+        onStoreChange();
+      });
+    },
+    [draftStore, hasDraftContent, toThreadKey],
+  );
+  return React.useSyncExternalStore(subscribeDrafts, getSnapshot, () => EMPTY_DRAFT_KEYS);
+}
+
+export function mergeDraftVisibleThreads(
+  visibleThreads,
+  allSectionThreads,
+  { draftKeys = null, orchestratorGroupsByKey = null, getKey = (thread) => thread?.key } = {},
+) {
+  const visibleList = Array.isArray(visibleThreads) ? visibleThreads : [];
+  if (!Array.isArray(allSectionThreads) || allSectionThreads.length === 0) return visibleList;
+  if (!draftKeys || draftKeys.size === 0) return visibleList;
+  const visibleKeySet = new Set(visibleList.map(getKey).filter(Boolean));
+  let added = false;
+  for (const thread of allSectionThreads) {
+    const key = getKey(thread);
+    if (!key || visibleKeySet.has(key)) continue;
+    if (draftKeys.has(key) || orchestratorGroupsByKey?.get?.(key)?.hasDraftDescendant) {
+      visibleKeySet.add(key);
+      added = true;
+    }
+  }
+  if (!added) return visibleList;
+  const ordered = allSectionThreads.filter((thread) => visibleKeySet.has(getKey(thread)));
+  const orderedKeySet = new Set(ordered.map(getKey));
+  for (const thread of visibleList) {
+    const key = getKey(thread);
+    if (key && !orderedKeySet.has(key)) ordered.push(thread);
+  }
+  return ordered;
+}
+
 // A collapsed section keeps the open chat and every chat that a pane shows.
 export function shownInView(key, routeKey) {
   return key === routeKey || state.open.has(key);
 }
 
 // Legacy default Pinned section is removed; all non-shelf rows flow under "Everything else".
-export function pinnedSection(items, _pinnedHeader, _pinnedExpanded, everythingHeader, everythingExpanded, routeKey) {
-  const rest = everythingRows(items, everythingExpanded, routeKey);
+export function pinnedSection(
+  items,
+  _pinnedHeader,
+  _pinnedExpanded,
+  everythingHeader,
+  everythingExpanded,
+  routeKey,
+  options = {},
+) {
+  const rest = everythingRows(items, everythingExpanded, routeKey, options);
   const header = (element) => ({ kind: "trial-header", element });
   return [
     header(everythingHeader),
@@ -6124,13 +6270,24 @@ export function pinnedSection(items, _pinnedHeader, _pinnedExpanded, everythingH
   ];
 }
 
-// Collapsing "Everything else" hides its rows except the open chat.
-export function everythingRows(items, expanded, routeKey) {
+// Collapsing "Everything else" hides its rows except open chats and threads with unsent drafts.
+export function everythingRows(
+  items,
+  expanded,
+  routeKey,
+  { draftKeys = null, orchestratorGroupsByKey = null } = {},
+) {
   if (expanded) return items;
   let inShelves = false;
   return items.filter((item) => {
     if (item.kind !== "thread" && item.kind !== "group" && shelfMarkers.has(item.marker)) inShelves = true;
-    return inShelves || (item.kind === "thread" && shownInView(item.key, routeKey));
+    return (
+      inShelves ||
+      (item.kind === "thread" &&
+        (shownInView(item.key, routeKey) ||
+          Boolean(draftKeys?.has?.(item.key)) ||
+          Boolean(orchestratorGroupsByKey?.get?.(item.key)?.hasDraftDescendant)))
+    );
   });
 }
 
@@ -6309,7 +6466,17 @@ export function orderSidebarSections(
     if (!items?.length) continue;
     if (isBuiltInSectionId(id) && shouldHideSectionWhenEmpty(id, hideWhenEmpty)) {
       const [header, ...rows] = items;
-      if (sectionIdFromHeaderKey(header.key) === id && extractSectionItemCount(header, rows) === 0) {
+      const hasVisibleThreadRow = rows.some((row) =>
+        row?.props?.marker !== "settled-placeholder" &&
+        row?.key !== "settled-placeholder" &&
+        row?.props?.marker !== "active-placeholder" &&
+        row?.key !== "active-placeholder",
+      );
+      if (
+        sectionIdFromHeaderKey(header.key) === id &&
+        !hasVisibleThreadRow &&
+        extractSectionItemCount(header, rows) === 0
+      ) {
         hiddenBuiltInSet.add(id);
       }
     }

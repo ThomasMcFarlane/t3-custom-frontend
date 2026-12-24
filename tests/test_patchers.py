@@ -231,7 +231,7 @@ class PatcherTests(unittest.TestCase):
         self.assertNotIn("orchestrator-shelf-header", build_assets)
         self.assertNotIn("trialExpanded", build_assets)
         self.assertIn(
-            "trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return getVisibleCustomGroupEntries(entries,g,{routeKey:trialRouteKey,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,pendingKeys:trialPendingThreadKeys(trialPendingRequests)}).flatMap(({thread})=>trialExpandOrch(thread));})",
+            "trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return getVisibleCustomGroupEntries(entries,g,{routeKey:trialRouteKey,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,pendingKeys:trialPendingThreadKeys(trialPendingRequests),draftKeys:trialDraftKeys}).flatMap(({thread})=>trialExpandOrch(thread));})",
             build_assets,
         )
         self.assertIn("routeRowThreadKey:nn,trialRouteThreadKey:Vt,", build_assets)
