@@ -824,7 +824,7 @@ test("mo-ntdih9: RightPanelSurfaceFrame, PinnedWidgetCard, theme store, and CSS 
     },
     runtimeConfigStore: { subscribe: () => () => {}, getSnapshot: () => [] },
   });
-  const cardElement = pinnedSlot.props.children[0];
+  const cardElement = pinnedSlot.props.children[0].props.children[0];
   const cardTree = cardElement.type(cardElement.props);
   const pinnedIframe = cardTree.props.children[1];
   assert.equal(pinnedIframe.props.style.colorScheme, "light");
