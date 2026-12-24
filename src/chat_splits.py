@@ -291,11 +291,16 @@ def patch_chat(code: str) -> str:
         't[901]=O,t[902]=a,t[903]=o,t[904]=ys,t[905]=po,t[906]=qr,t[783]=Xv):Xv=t[783]',
     )
     # Wire configured custom right panels natively into T3's built-in right panel
-    # ("Open a surface" picker, '+' menu, and tab body renderer Tw).
+    # ("Open a surface" picker, '+' menu, and tab body renderer Tw), and register
+    # T3's native startTurn RPC (H) for reliable direct widget message delivery.
     code = replace_once(
         code,
         'let f0=d0;if(!qr){',
-        'let f0=d0;const trialRightPanels=useConfiguredRightPanels({React:Z,threadTitle:qr?.title??null});if(!qr){',
+        'let f0=d0;const trialRightPanels=useConfiguredRightPanels({React:Z,threadTitle:qr?.title??null});'
+        '(0,Z.useEffect)(()=>setHostDirectSendHandler(async({environmentId:envId,threadId:tid,text})=>{'
+        'const res=await H({environmentId:envId,input:{threadId:tid,message:{messageId:ce(),role:`user`,text,attachments:[]},dispatchMode:`queue`}});'
+        'if(res&&res._tag===`Failure`){const err=ho(res);return{ok:!1,error:err instanceof Error?err.message:`Could not send message.`}}'
+        'return{ok:!0,action:`send`}}),[H]);if(!qr){',
     )
     code = replace_once(
         code,
@@ -329,6 +334,7 @@ def patch_chat(code: str) -> str:
         'import {ownsSplitEvent,splitBreadcrumb} from "./chat-splits.mjs";\n'
         'import {ComposerWidgetSlot} from "./composer-widget-slot.mjs";\n'
         'import {RightPanelSurfaceFrame,useConfiguredRightPanels} from "./right-panel-slot.mjs";\n'
+        'import {setHostDirectSendHandler} from "./t3-composer-bridge.mjs";\n'
         + code
     )
 

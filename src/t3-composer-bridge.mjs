@@ -506,6 +506,27 @@ export function getHostOpenThreadHandler() {
   return registeredOpenThreadHandler;
 }
 
+const registeredDirectSendHandlers = new Set();
+
+export function setHostDirectSendHandler(handler) {
+  if (typeof handler !== "function") {
+    registeredDirectSendHandlers.clear();
+    return () => {};
+  }
+  registeredDirectSendHandlers.add(handler);
+  return () => {
+    registeredDirectSendHandlers.delete(handler);
+  };
+}
+
+export function getHostDirectSendHandler() {
+  let latest = null;
+  for (const handler of registeredDirectSendHandlers) {
+    latest = handler;
+  }
+  return latest;
+}
+
 export function buildOpenThreadResultMessage({ requestId = null, ok, error = null } = {}) {
   const payload = {
     protocol: WIDGET_PROTOCOL,
@@ -582,10 +603,10 @@ export function executeOpenThreadRequest(
 }
 
 const COMPOSER_SELECTORS = Object.freeze([
-  "textarea:not([disabled]):not([readonly])",
   '[contenteditable="true"]:not([aria-disabled="true"])',
   '[contenteditable=""]:not([aria-disabled="true"])',
   '[role="textbox"][contenteditable]:not([contenteditable="false"])',
+  'textarea:not([disabled]):not([readonly]):not(.xterm-helper-textarea)',
 ]);
 
 const SUBMIT_BUTTON_SELECTORS = Object.freeze([
@@ -1000,7 +1021,7 @@ function waitForEnabledSubmitAndClick(
     expectedText = "",
     originalText = "",
     restoreDraftOnSuccess = false,
-    timeoutMs = 300,
+    timeoutMs = 1500,
     onFailure = null,
     isAttached = () => true,
     canRestoreOnFailure = () => true,
@@ -1255,6 +1276,8 @@ export function createComposerBridge({
     draft,
     send,
     hasSeenSendId: (requestId) => Boolean(requestId && seenSendRequestIds.has(requestId)),
+    rememberSendId,
+    forgetSendId,
   };
 }
 
@@ -1346,6 +1369,7 @@ export function deliverComposerMessage({
   documentImpl = globalThis.document ?? null,
   windowImpl = globalThis.window ?? null,
   openThread = getHostOpenThreadHandler(),
+  directSend = getHostDirectSendHandler(),
   resolveThreadId = null,
   mountTimeoutMs = 5000,
   pollIntervalMs = 50,
@@ -1365,7 +1389,44 @@ export function deliverComposerMessage({
     return { ok: false, error: "duplicate_request" };
   }
 
+  const runDirectSend = (envId, tid) => {
+    if (valid.value.requestId) {
+      bridge.rememberSendId?.(valid.value.requestId);
+    }
+    return Promise.resolve()
+      .then(() => directSend({
+        environmentId: envId,
+        threadId: tid,
+        text: valid.value.text,
+        mode: valid.value.mode,
+        requestId: valid.value.requestId,
+      }))
+      .then((res) => {
+        if (res && typeof res === "object" && res.ok === true) {
+          return { ok: true, action: "send" };
+        }
+        bridge.forgetSendId?.(valid.value.requestId);
+        const error = res && typeof res === "object" && typeof res.error === "string" && res.error.trim()
+          ? res.error.trim()
+          : "Delivery failed";
+        return { ok: false, error };
+      })
+      .catch((err) => {
+        bridge.forgetSendId?.(valid.value.requestId);
+        return {
+          ok: false,
+          error: err instanceof Error && err.message ? err.message : String(err ?? "Delivery failed"),
+        };
+      });
+  };
+
   if (!hasExplicitComposerTarget(data)) {
+    if (isSend && typeof directSend === "function" && owningChatKey) {
+      const parsedOwner = parseChatKey(owningChatKey);
+      if (parsedOwner) {
+        return runDirectSend(parsedOwner.environmentId, parsedOwner.threadId);
+      }
+    }
     return isSend
       ? bridge.send({ source, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId })
       : bridge.draft({ source, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId });
@@ -1396,6 +1457,13 @@ export function deliverComposerMessage({
 
   if (!targetChatKey || !environmentId || !threadId) {
     return { ok: false, error: "target thread could not be resolved" };
+  }
+
+  // Prefer native host RPC delivery when available: sends directly to any
+  // (environmentId, threadId) without DOM execCommand, focus stealing,
+  // composer draft clobbering, or cross-thread iframe reloads.
+  if (isSend && typeof directSend === "function") {
+    return runDirectSend(environmentId, threadId);
   }
 
   // If the target matches the owning pane or is already mounted and visible, deliver directly.

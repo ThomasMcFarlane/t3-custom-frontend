@@ -1013,6 +1013,38 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('e.menuKey??e.label', patched_tabs)
         self.assertIn('function bn(e){let n=(0,Z.c)(181),', patched_tabs)
 
+    def test_patch_chat_wires_direct_send_handler(self):
+        chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_direct_send")
+        sample_chat = (
+            '{target:n,background:r}=e;'
+            'function fC(e){let t=(0,Q.c)(82);'
+            't[32]!==n.kind||t[33]!==n.threadRef?(!i&&!s&&a({to:`/`,replace:!0}),t[33]=n.threadRef,t[34]=K):0;'
+            'let q;t[72]!==i||t[73]!==ne?0:0;}'
+            'function HR(e){let t=(0,Q.c)(901);'
+            'reserveTitleBarControlInset:l,forceExpandedMobileComposer:u,embedded:d}=e;'
+            'threadId:n.threadRef.threadId,routeKind:`server`},e),t[68];'
+            'B5(ia,Hn,!_,Or.terminalOpen;'
+            'vf=()=>_||y?void 0:Ep(mf);'
+            'e=null,t.querySelector(`[data-mcp-app-fullscreen]`)!==null;'
+            'z5(_?null:Ji,we);function z5(e,t){'
+            'if(r.current=0,Y0(i)||O3(e.target)||Sy(i.document)!==null||M0(i.document)||t.current?.isModelPickerOpen())return;}'
+            'xT({enabled:!0});'
+            'if(Wc(t.target)&&t.target.closest(`[data-keybinding-capture]`))return;'
+            'if(t.key!==`Escape`||!n&&!e.enabled)return;'
+            't[779]!==Tu||t[780]!==jv||t[781]!==Mv||t[782]!==qv?'
+            '(Xv=(0,$.jsxs)(`div`,{ref:Tu,className:`relative z-10`,style:jv,children:[Mv,qv,Yv]}),'
+            't[779]=Tu,t[780]=jv,t[781]=Mv,t[782]=qv,t[783]=Xv):Xv=t[783];'
+            'let f0=d0;if(!qr){return null}'
+            'let p0=ia?(0,$.jsx)(Tw,{surface:$a,x:1}):null;'
+            'onAddSideChat:u_?x_:void 0,'
+            'case`subagents`:{let e;t[96]===r?e=t[97]:(e=xo(r),t[96]=r,t[97]=e);}'
+            't[101]=we):we=t[101],we});function nP(e){}'
+        )
+        patched = chat_splits.patch_chat(sample_chat)
+        self.assertIn('import {setHostDirectSendHandler} from "./t3-composer-bridge.mjs";', patched)
+        self.assertIn('setHostDirectSendHandler(async({environmentId:envId,threadId:tid,text})=>{', patched)
+        self.assertIn('dispatchMode:`queue`', patched)
+
 
 if __name__ == "__main__":
     unittest.main()

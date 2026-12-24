@@ -2069,3 +2069,172 @@ test("mo-ohew5g R4: queued sends never leak to another thread, preserve draft ac
   assert.equal(failRes.ok, false);
   assert.equal(paneC.editor.innerText, "NEW DRAFT");
 });
+
+test("mo-2un1zv: direct-RPC host handler delivers same-thread and cross-thread sends without DOM/openThread, deduplicates requestId, forgets on failure, skips drafts, and survives split-pane unmount", async () => {
+  const {
+    createComposerBridge,
+    deliverComposerMessage,
+    setHostDirectSendHandler,
+    getHostDirectSendHandler,
+    findComposerForChatKey,
+  } = await import("../src/t3-composer-bridge.mjs");
+
+  const calls = [];
+  let shouldFail = false;
+  let shouldThrow = false;
+
+  const handlerA = async (payload) => {
+    calls.push({ handler: "A", ...payload });
+    if (shouldThrow) throw new Error("socket disconnected");
+    if (shouldFail) return { ok: false, error: "thread_locked" };
+    return { ok: true, action: "send" };
+  };
+  const handlerB = async (payload) => {
+    calls.push({ handler: "B", ...payload });
+    return { ok: true, action: "send" };
+  };
+
+  const cleanupA = setHostDirectSendHandler(handlerA);
+  const cleanupB = setHostDirectSendHandler(handlerB);
+  try {
+    assert.equal(getHostDirectSendHandler(), handlerB);
+    // Unmounting split pane B keeps pane A's handler active.
+    cleanupB();
+    assert.equal(getHostDirectSendHandler(), handlerA);
+
+    const bridge = createComposerBridge({ documentImpl: null, windowImpl: null });
+    let openThreadCalled = 0;
+
+    // 1. Cross-thread t3:composer_submit delivers via directSend without calling openThread or DOM.
+    const crossRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-1",
+        text: "Answer to question:\n\n- Option A",
+        href: "t3-thread://v2/env-1/mcp:launch:abc123",
+      },
+      owningChatKey: "env-1:mcp:launch:inbox",
+      composerBridge: bridge,
+      openThread: () => {
+        openThreadCalled += 1;
+        return { ok: true };
+      },
+    });
+    assert.deepEqual(crossRes, { ok: true, action: "send" });
+    assert.equal(openThreadCalled, 0);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].environmentId, "env-1");
+    assert.equal(calls[0].threadId, "mcp:launch:abc123");
+    assert.equal(calls[0].text, "Answer to question:\n\n- Option A");
+    assert.equal(calls[0].requestId, "answer-moq-1");
+
+    // 2. Duplicate requestId is rejected without calling directSend again.
+    const dupRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-1",
+        text: "Answer to question:\n\n- Option A",
+        href: "t3-thread://v2/env-1/mcp:launch:abc123",
+      },
+      owningChatKey: "env-1:mcp:launch:inbox",
+      composerBridge: bridge,
+    });
+    assert.deepEqual(dupRes, { ok: false, error: "duplicate_request" });
+    assert.equal(calls.length, 1);
+
+    // 3. Same-thread send with no explicit target uses owningChatKey via directSend.
+    const sameRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-2",
+        text: "Same thread reply",
+      },
+      owningChatKey: "env-1:mcp:launch:inbox",
+      composerBridge: bridge,
+    });
+    assert.deepEqual(sameRes, { ok: true, action: "send" });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].threadId, "mcp:launch:inbox");
+
+    // 4. Failed directSend forgets requestId so Retry succeeds.
+    shouldFail = true;
+    const failRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-3",
+        text: "Retry me",
+        chatKey: "env-2:mcp:launch:xyz",
+      },
+      composerBridge: bridge,
+    });
+    assert.deepEqual(failRes, { ok: false, error: "thread_locked" });
+
+    shouldFail = false;
+    shouldThrow = true;
+    const throwRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-3",
+        text: "Retry me",
+        chatKey: "env-2:mcp:launch:xyz",
+      },
+      composerBridge: bridge,
+    });
+    assert.deepEqual(throwRes, { ok: false, error: "socket disconnected" });
+
+    shouldThrow = false;
+    const retryRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-3",
+        text: "Retry me",
+        chatKey: "env-2:mcp:launch:xyz",
+      },
+      composerBridge: bridge,
+    });
+    assert.deepEqual(retryRes, { ok: true, action: "send" });
+
+    // 5. Draft mode NEVER invokes directSend (falls back to DOM composer).
+    const beforeDraftCalls = calls.length;
+    const draftRes = deliverComposerMessage({
+      action: "draft",
+      data: {
+        type: "t3:draft_message",
+        text: "Draft only",
+        chatKey: "env-1:mcp:launch:inbox",
+      },
+      owningChatKey: "env-1:mcp:launch:inbox",
+      composerBridge: bridge,
+      documentImpl: { querySelectorAll: () => [] },
+    });
+    assert.equal(calls.length, beforeDraftCalls);
+    assert.equal(draftRes.ok, false);
+    assert.equal(draftRes.error, "composer_not_found");
+
+    // 6. DOM fallback prefers contenteditable composer over .xterm-helper-textarea.
+    const xtermTextarea = { tagName: "TEXTAREA", className: "xterm-helper-textarea" };
+    const proseMirror = { tagName: "DIV", isContentEditable: true };
+    const mockPane = {
+      dataset: { t3SplitChat: "env-1:t1" },
+      querySelectorAll(sel) {
+        if (sel.includes("contenteditable")) return [proseMirror];
+        if (sel.includes("textarea") && !sel.includes("xterm-helper-textarea")) return [xtermTextarea];
+        return [];
+      },
+    };
+    const found = findComposerForChatKey("env-1:t1", {
+      querySelectorAll: () => [mockPane],
+    });
+    assert.equal(found?.composer, proseMirror);
+  } finally {
+    cleanupA();
+    setHostDirectSendHandler(null);
+  }
+  assert.equal(getHostDirectSendHandler(), null);
+});
