@@ -76,26 +76,23 @@ def main(argv=None):
       });
     }
     function Yue(e)''')
-    replace_once('g=m1(s),[_,v]=ur', 'g=m1(s),[trialExpanded,trialSetExpanded]=ur("t3code:sidebar:orchestrator-expanded",true,Lf),'
+    replace_once('g=m1(s),[_,v]=ur', 'g=m1(s),'
                  'trialPendingRequests=trialUsePendingRequests(),trialAllThreads=trialUseThreadShells(),trialProjects=trialUseProjects(),trialSections=useSidebarSections(Z),'
                  '_trialSeeded=(0,Z.useEffect)(()=>{autoSeedOrchestratorThreads(trialAllThreads,{getKey:RX,isSnoozed:thread=>Ph(thread,{now:Date.now()})});},[trialAllThreads]),[_,v]=ur')
     replace_once(
         '{pinnedThreads:M,activeThreads:N,workingThreads:P,snoozedThreads:F,settledThreads:I}=j,L;',
-        '''{orchestratorGroups:trialOrchestratorGroups,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,customGroupThreads:trialCustomGroupThreads,pinned:M,active:N,working:P,snoozed:F,settled:I,inboxThread:trialInboxThread,inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys,renderedThreadKeys:trialRenderedThreadKeys}=trialPartitionSidebar({
+        '''{orchestratorGroupsByKey:trialOrchestratorGroupsByKey,customGroupThreads:trialCustomGroupThreads,pinned:M,active:N,working:P,snoozed:F,settled:I,inboxThread:trialInboxThread,inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys,renderedThreadKeys:trialRenderedThreadKeys}=trialPartitionSidebar({
           pinned:j.pinnedThreads,active:j.activeThreads,working:j.workingThreads,snoozed:j.snoozedThreads,settled:j.settledThreads,
         },trialAllThreads,trialProjects,a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests),trialSections,e.trialRouteThreadKey??l),
         trialRouteKey=e.trialRouteThreadKey??l,
         trialActiveKey=resolveActiveHighlightKey(e.trialRouteThreadKey,l,{inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys,renderedThreadKeys:trialRenderedThreadKeys}),
-        trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,trialRouteKey)||c.hasActiveDescendant)})).filter(g=>shownInView(g.key,trialRouteKey)||g.visibleChildren.length>0),
         trialExpandOrch=thread=>{const grp=trialOrchestratorGroupsByKey.get(RX(thread));return grp?[thread,...grp.visibleChildren.map(c=>c.thread)]:[thread];},
         trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,trialRouteKey)||Boolean(trialOrchestratorGroupsByKey.get(key)?.hasActiveDescendant))).flatMap(({thread})=>trialExpandOrch(thread));}),L;''',
     )
-    replace_once('ne=[...M,...te===null?', 'ne=[...(trialInboxThread?[trialInboxThread]:[]),...trialVisible.flatMap(g=>[g.thread,...g.visibleChildren.map(c=>c.thread)]),...trialCustomVisible,...M.flatMap(trialExpandOrch),...te===null?')
+    replace_once('ne=[...M,...te===null?', 'ne=[...(trialInboxThread?[trialInboxThread]:[]),...trialCustomVisible,...M.flatMap(trialExpandOrch),...te===null?')
     replace_once(
         '{...j,workingShelfEnabled:m,threads:s,searchableThreads:o===null?j.searchableThreads:[...M,...N,...P,...F,...I],',
         '''{...j,workingShelfEnabled:m,pinnedThreads:M,activeThreads:N,workingThreads:P,snoozedThreads:F,settledThreads:I,
-        orchestratorCount:trialOrchestratorGroups.length,orchestratorShelfExpanded:trialExpanded,
-        toggleOrchestratorShelf:()=>trialSetExpanded(value=>!value),visibleOrchestrators:trialVisible,
         trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,trialPlacedPendingKeys,trialRenderedThreadKeys,trialActiveKey,
         trialCustomGroupThreads,trialPendingRequests,trialAllThreads,trialSections,
         threads:s,searchableThreads:o===null?j.searchableThreads:[...j.pinnedThreads,...j.activeThreads,...j.workingThreads,...j.snoozedThreads,...j.settledThreads],''',
@@ -106,14 +103,13 @@ def main(argv=None):
     )
     replace_once(
         'snoozeNow:er,searchableThreads:tr',
-        'snoozeNow:er,orchestratorCount:trialCount,orchestratorShelfExpanded:trialExpanded,toggleOrchestratorShelf:trialToggle,'
-        'visibleOrchestrators:trialVisible,trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,trialPlacedPendingKeys,trialRenderedThreadKeys,trialActiveKey,'
+        'snoozeNow:er,trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,trialPlacedPendingKeys,trialRenderedThreadKeys,trialActiveKey,'
         'trialCustomGroupThreads,trialPendingRequests:trialPending,trialAllThreads,trialSections,searchableThreads:tr',
     )
     assert code.count('Gn.length+qn.length+Jn.length+Yn.length') == 2
-    code = code.replace('Gn.length+qn.length+Jn.length+Yn.length', '(trialInboxThread?1:0)+trialCount+trialCustomGroupThreads.size+Gn.length+qn.length+Jn.length+Yn.length')
+    code = code.replace('Gn.length+qn.length+Jn.length+Yn.length', '(trialInboxThread?1:0)+trialCustomGroupThreads.size+Gn.length+qn.length+Jn.length+Yn.length')
     replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",trialSections.hoverFlushNonce??0,[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...trialVisibleChildKeys(g.visibleChildren)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.order),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),JSON.stringify(trialSections.sectionSortModes),...yo.slice(1)].join(`\\0`)')
-    replace_once('let Do=Eo.join(`:`)', 'let Do=[trialExpanded,trialSections.hoverFlushNonce??0,JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),JSON.stringify(trialSections.sectionSortModes),...Eo].join(`:`)')
+    replace_once('let Do=Eo.join(`:`)', 'let Do=[trialSections.hoverFlushNonce??0,JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),JSON.stringify(trialSections.sectionSortModes),...Eo].join(`:`)')
     replace_once('s=r||!o?hY:gY,c;', 's=r==="all"?trialOrchestratorSortDisabled:r||!o?hY:gY,c;')
     # In xse, apply per-group "Hide 'Orchestrator' suffix" and widget_attention needs_input
     # pending indicator AFTER dg() resolves the live store thread so rows staying in a
@@ -323,21 +319,6 @@ def main(argv=None):
             a.push(customGroupEmptyRow(Q.jsx,customGroup.id));
           }
         }
-        if(trialCount>0){
-          const trialOrchCompact=isSectionCompact("orchestrators",trialSections.compactSections);
-          const trialOrchLayout=trialOrchCompact?orchestratorCardLayout:void 0;
-          a.push(trialHeader("orchestrators","orchestrator-shelf-header",
-            r({$_hash:"d20a07c5586c88aa",$_tree:"Orchestrators",context:"sidebar section"}),
-            trialCount,trialExpanded,trialToggle));
-          for(const group of trialVisible){
-            const suppressParentPending=shouldSuppressSubagentPending(group,trialAllPendingKeys);
-            a.push(orchestratorParentRow(Q.jsx,group.key,t(group.thread,group.section,undefined,"orchestrators",trialOrchLayout,suppressParentPending),{
-              expanded:group.expanded,childCount:group.children.length,originalTitle:group.thread.title,compact:trialOrchCompact,isActive:Boolean(group.isActive),hasActiveDescendant:Boolean(group.hasActiveDescendant),
-            }));
-            const orchTree=renderOrchestratorTree(Q.jsx,group.key,group,(child,pKey)=>t(child.thread,child.section,undefined,"orch-child:"+pKey,trialOrchCompact?nestedChildCardLayout:void 0,shouldSuppressSubagentPending(child,trialAllPendingKeys)),{compact:trialOrchCompact,pendingKeys:trialAllPendingKeys});
-            if(orchTree)a.push(orchTree);
-          }
-        }
         a.push(customGroupCreatorRow(Q.jsx,Z,s6.createPortal));
         const trialEverythingExpanded=trialSections.expanded.everything!==false;
         for(let e of pinnedSection(mo,
@@ -357,12 +338,6 @@ def main(argv=None):
 
     write_changed(main_bundle, code)
     translations = {
-        "d20a07c5586c88aa": {
-            "de": "Orchestratoren", "en": "Orchestrators", "es": "Orquestadores",
-            "fr": "Orchestrateurs", "ja": "オーケストレーター", "ko": "오케스트레이터",
-            "pl": "Orkiestratorzy", "pt-BR": "Orquestradores", "ru": "Оркестраторы",
-            "sv": "Orkestrerare", "zh": "编排器",
-        },
         "ad1e0b7a93c4f268": {
             "de": "Ausstehend", "en": "Pending", "es": "Pendiente", "fr": "En attente",
             "ja": "保留中", "ko": "대기 중", "pl": "Oczekujące", "pt-BR": "Pendente",
@@ -375,7 +350,7 @@ def main(argv=None):
             "sv": "Allt annat", "zh": "其他全部",
         },
     }
-    for locale in translations["d20a07c5586c88aa"]:
+    for locale in translations["ad1e0b7a93c4f268"]:
         candidates = [
             path for path in dist.glob(f"assets/{locale}-*.js")
             if "fffe0c4762768026" in path.read_text()

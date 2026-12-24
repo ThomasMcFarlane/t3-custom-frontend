@@ -213,10 +213,9 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("customGroupThreadRow(", build_assets)
         self.assertIn("customGroupCreatorRow(Q.jsx,Z,s6.createPortal)", build_assets)
         self.assertIn("e.style?{...e.style,...g}:g", build_assets)
-        self.assertIn(
-            "trialVisible=trialExpanded?trialOrchestratorGroups:trialOrchestratorGroups.map(g=>({...g,visibleChildren:g.visibleChildren.filter(c=>shownInView(c.key,trialRouteKey)||c.hasActiveDescendant)})).filter(g=>shownInView(g.key,trialRouteKey)||g.visibleChildren.length>0)",
-            build_assets,
-        )
+        self.assertIn("autoSeedOrchestratorThreads(", build_assets)
+        self.assertNotIn("orchestrator-shelf-header", build_assets)
+        self.assertNotIn("trialExpanded", build_assets)
         self.assertIn(
             "trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,trialRouteKey)||Boolean(trialOrchestratorGroupsByKey.get(key)?.hasActiveDescendant))).flatMap(({thread})=>trialExpandOrch(thread));})",
             build_assets,

@@ -3,7 +3,6 @@
 import {
   ALL_GROUP_ICONS,
   GROUP_ICON_CATEGORIES,
-  ICON_SHAPES,
   getGroupIconShapes,
   isValidGroupIconId,
   searchGroupIcons,
@@ -25,6 +24,7 @@ export const threadOrderKey = "t3code:sidebar:thread-order:v1";
 export const sectionSortModesKey = "t3code:sidebar:section-sort-modes:v1";
 export const orchestratorsSeededKey = "t3code:sidebar:orchestrators-seeded:v1";
 export const seenOrchestratorsKey = "t3code:sidebar:seen-orchestrators:v1";
+export const legacyOrchestratorExpandedKey = "t3code:sidebar:orchestrator-expanded";
 
 export const ORCHESTRATORS_GROUP_ID = "orchestrators";
 export const ORCHESTRATORS_SECTION_ID = "custom:orchestrators";
@@ -366,8 +366,14 @@ function loadInitialState() {
   const orchestratorsSeeded = readJson(orchestratorsSeededKey) === true;
   if (!orchestratorsSeeded) {
     if (!customGroups.groups.some((g) => g.id === ORCHESTRATORS_GROUP_ID)) {
+      const legacyExpanded = readJson(legacyOrchestratorExpandedKey);
       customGroups.groups = [
-        { id: ORCHESTRATORS_GROUP_ID, name: "Orchestrators", expanded: true, icon: "network" },
+        {
+          id: ORCHESTRATORS_GROUP_ID,
+          name: "Orchestrators",
+          expanded: legacyExpanded !== false,
+          icon: "network",
+        },
         ...customGroups.groups,
       ];
     }
@@ -842,10 +848,40 @@ function pruneThreadFromSectionState(secId, threadKey, next) {
   }
 }
 
+const BLOCKED_UPSTREAM_MENU_IDS = new Set(["pin", "unpin", "group", "groups", "ungroup"]);
+
+function isOrganizeSubmenu(item) {
+  if (!item || typeof item !== "object") return false;
+  if (typeof item.id === "string" && item.id.toLowerCase() === "organize") return true;
+  if (typeof item.label === "string" && item.label.trim().toLowerCase() === "organize") return true;
+  return false;
+}
+
+function filterUpstreamContextMenuItems(items) {
+  if (!Array.isArray(items)) return items;
+  const out = [];
+  for (const item of items) {
+    if (!item || BLOCKED_UPSTREAM_MENU_IDS.has(item.id)) continue;
+    if (Array.isArray(item.children)) {
+      const nextChildren = filterUpstreamContextMenuItems(item.children);
+      if (nextChildren.length === 0) continue;
+      if (isOrganizeSubmenu(item) && nextChildren.length === 1) {
+        out.push(nextChildren[0]);
+        continue;
+      }
+      out.push({ ...item, children: nextChildren });
+      continue;
+    }
+    out.push(item);
+  }
+  return out;
+}
+
 export function appendCustomGroupContextMenu(items, threadKey, options = {}) {
   if (!Array.isArray(items)) return items;
-  // Remove upstream global Pin/Unpin and folder-group items so custom groups & per-group pinning are the sole model.
-  const filtered = items.filter((item) => item?.id !== "pin" && item?.id !== "unpin" && item?.id !== "group" && item?.id !== "groups" && item?.id !== "ungroup");
+  // Remove upstream global Pin/Unpin and folder-group items (including nested inside Organize)
+  // so custom groups & per-group pinning are the sole model.
+  const filtered = filterUpstreamContextMenuItems(items);
   const isInbox = Boolean(options?.isInbox) || (typeof threadKey === "string" && threadKey === lastInboxKey);
   const result = [];
   if (!isInbox && typeof threadKey === "string" && threadKey) {
@@ -895,34 +931,45 @@ export function autoSeedOrchestratorThreads(
   { getKey = (thread) => `${thread.environmentId}:${thread.id}`, isSnoozed = () => false } = {},
 ) {
   if (!Array.isArray(threads) || threads.length === 0) return false;
-  if (!state.customGroups.groups.some((g) => g.id === ORCHESTRATORS_GROUP_ID)) return false;
+  // Re-read storage before writing so seeding never clobbers groups, assignments, or seen flags created in another window.
+  const rawStoredGroups = readJson(customGroupsKey);
+  const hasStoredGroups = rawStoredGroups !== null && typeof rawStoredGroups === "object" && !Array.isArray(rawStoredGroups);
+  const storedCustomGroups = hasStoredGroups ? normaliseCustomGroups(rawStoredGroups) : null;
+  const baseGroups = storedCustomGroups ? storedCustomGroups.groups : state.customGroups.groups;
+  if (!baseGroups.some((g) => g.id === ORCHESTRATORS_GROUP_ID)) return false;
+
+  const storedSeen = normaliseSeenOrchestrators(readJson(seenOrchestratorsKey));
+  const nextSeen = { ...state.seenOrchestrators, ...storedSeen };
+  const nextAssignments = storedCustomGroups
+    ? { ...storedCustomGroups.assignments }
+    : { ...state.customGroups.assignments };
+
   let seenChanged = false;
   let assignChanged = false;
-  let nextSeen = state.seenOrchestrators;
-  let nextAssignments = state.customGroups.assignments;
   for (const thread of threads) {
     if (!thread || !isOrchestratorThread(thread)) continue;
     if (isInboxThread(thread) || isArchivedThread(thread) || isSettledThread(thread) || isSnoozed(thread)) continue;
     const key = getKey(thread);
     if (typeof key !== "string" || !key) continue;
     if (nextSeen[key]) continue;
-    if (!seenChanged) {
-      nextSeen = { ...state.seenOrchestrators };
-      seenChanged = true;
-    }
     nextSeen[key] = true;
+    seenChanged = true;
     if (!nextAssignments[key]) {
-      if (!assignChanged) {
-        nextAssignments = { ...state.customGroups.assignments };
-        assignChanged = true;
-      }
       nextAssignments[key] = ORCHESTRATORS_GROUP_ID;
+      assignChanged = true;
     }
   }
   if (!seenChanged && !assignChanged) return false;
   const next = { seenOrchestrators: nextSeen };
   if (assignChanged) {
-    next.customGroups = { ...state.customGroups, assignments: nextAssignments };
+    const storedIcons = normaliseCustomGroupIcons(readJson(customGroupIconsKey), baseGroups);
+    const mergedGroups = baseGroups.map((g) => ({
+      ...g,
+      icon: storedIcons[g.id] ?? g.icon ?? DEFAULT_CUSTOM_GROUP_ICON,
+    }));
+    next.customGroups = { groups: mergedGroups, assignments: nextAssignments };
+    next.customGroupIcons = storedIcons;
+    next.order = normaliseOrder(readJson(orderKey) ?? state.order, mergedGroups);
   }
   update(next, { userAction: false });
   return true;
@@ -1027,8 +1074,27 @@ export function assignThreadToCustomGroup(threadKey, groupId) {
   const prevGroupId = state.customGroups.assignments[threadKey];
   const assignments = { ...state.customGroups.assignments, [threadKey]: groupId };
   const next = { customGroups: { ...state.customGroups, assignments } };
+  if (!state.seenOrchestrators[threadKey]) {
+    next.seenOrchestrators = {
+      ...normaliseSeenOrchestrators(readJson(seenOrchestratorsKey)),
+      ...state.seenOrchestrators,
+      [threadKey]: true,
+    };
+  }
+  const targetSecId = customSectionId(groupId);
   if (prevGroupId && prevGroupId !== groupId) {
     pruneThreadFromSectionState(customSectionId(prevGroupId), threadKey, next);
+  } else if (!prevGroupId) {
+    const sourceSecId = normaliseSectionId(getSectionForThread(threadKey));
+    if (sourceSecId && sourceSecId !== targetSecId) {
+      pruneThreadFromSectionState(sourceSecId, threadKey, next);
+    } else {
+      for (const builtInSec of sectionIds) {
+        if (isThreadPinnedInGroup(builtInSec, threadKey)) {
+          pruneThreadFromSectionState(builtInSec, threadKey, next);
+        }
+      }
+    }
   }
   update(next);
   return true;
@@ -1040,6 +1106,13 @@ export function unassignThreadFromCustomGroup(threadKey) {
   const assignments = { ...state.customGroups.assignments };
   delete assignments[threadKey];
   const next = { customGroups: { ...state.customGroups, assignments } };
+  if (!state.seenOrchestrators[threadKey]) {
+    next.seenOrchestrators = {
+      ...normaliseSeenOrchestrators(readJson(seenOrchestratorsKey)),
+      ...state.seenOrchestrators,
+      [threadKey]: true,
+    };
+  }
   if (prevGroupId) {
     pruneThreadFromSectionState(customSectionId(prevGroupId), threadKey, next);
   }
@@ -4109,30 +4182,6 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
     });
   }, [renamingGroup?.id]);
 
-  React.useEffect(() => {
-    if ((!creating && !renamingGroup && !iconPickerGroup) || typeof document === "undefined") return;
-    const onKeyDown = (event) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      if (iconPickerGroup) {
-        closeIconPickerForCustomGroup();
-      } else if (renamingGroup) {
-        setRenameDraft("");
-        closeRenameCustomGroup();
-      } else if (creating) {
-        setDraft("");
-        setCompact(false);
-        setSelectedIcon(DEFAULT_CUSTOM_GROUP_ICON);
-        setCreating(false);
-      }
-    };
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown, true);
-    };
-  }, [creating, renamingGroup?.id ?? null, iconPickerGroup?.id ?? null]);
-
   const close = () => {
     setDraft("");
     setCompact(false);
@@ -4149,6 +4198,31 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
     setIconLimit(96);
     closeIconPickerForCustomGroup();
   };
+
+  const closeRename = () => {
+    setRenameDraft("");
+    closeRenameCustomGroup();
+  };
+
+  React.useEffect(() => {
+    if ((!creating && !renamingGroup && !iconPickerGroup) || typeof document === "undefined") return;
+    const onKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      if (iconPickerGroup) {
+        closeIconPicker();
+      } else if (renamingGroup) {
+        closeRename();
+      } else if (creating) {
+        close();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [creating, renamingGroup?.id ?? null, iconPickerGroup?.id ?? null]);
 
   const iconPickerProps = {
     query: iconQuery,
@@ -4168,11 +4242,6 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
   const submit = () => {
     if (draft.trim()) createCustomGroup(draft, { compact, icon: selectedIcon });
     close();
-  };
-
-  const closeRename = () => {
-    setRenameDraft("");
-    closeRenameCustomGroup();
   };
 
   const submitRename = () => {

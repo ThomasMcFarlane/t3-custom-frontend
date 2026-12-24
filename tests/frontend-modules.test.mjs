@@ -19,6 +19,10 @@ import {
 } from "../src/pending-requests.js";
 import { trialOrderProviders } from "../src/provider-order.js";
 import {
+  CATEGORY_ICON_IDS,
+  ICON_SHAPES,
+} from "../src/group-icons.mjs";
+import {
   BUILTIN_SECTION_ICONS,
   CUSTOM_GROUP_ICONS,
   CustomGroupCreator,
@@ -70,6 +74,7 @@ import {
   isSidebarHoverFrozen,
   isSubagentThread,
   isThreadPinnedInGroup,
+  legacyOrchestratorExpandedKey,
   moveSection,
   nestedChildCardLayout,
   openIconPickerForCustomGroup,
@@ -88,6 +93,7 @@ import {
   matchOrchestratorByProject,
   normaliseProjectName,
   partitionSidebarThreads,
+  pinThreadInGroup,
   pinnedGroupsKey,
   pinnedSection,
   pinnedThreadsKey,
@@ -5133,5 +5139,255 @@ test("mo-7cd6z7: Move to group submenu, Orchestrators standard group auto-seed o
     // Verify patch-pending.py passes (c, x.value.slice(20)) in correct argument order.
     const patchPendingSrc = readFileSync(new URL("../src/patch-pending.py", import.meta.url), "utf8");
     assert.match(patchPendingSrc, /assignThreadToCustomGroup\(c,x\.value\.slice\(20\)\)/);
+  });
+});
+
+test("mo-7cd6z7 R1 regression 1: appendCustomGroupContextMenu recursively filters Organize submenu and drops/flattens 0- or 1-item Organize", () => {
+  withMemoryStorage(() => {
+    // 0 surviving items inside Organize -> drop Organize completely.
+    const onlyBlockedOrganize = [
+      {
+        id: "organize",
+        label: "Organize",
+        children: [
+          { id: "pin", label: "Pin" },
+          { id: "group", label: "Add to group" },
+          { id: "groups", label: "Move to group" },
+          { id: "ungroup", label: "Remove from group" },
+        ],
+      },
+      { id: "delete", label: "Delete" },
+    ];
+    const res0 = appendCustomGroupContextMenu(onlyBlockedOrganize, "hq0:t1", { sectionId: "everything" });
+    assert.equal(res0.some((i) => i.id === "organize"), false);
+    assert.equal(res0.some((i) => i.id === "delete"), true);
+
+    // 1 surviving item inside Organize -> flatten that item to top level.
+    const oneSurvivingOrganize = [
+      {
+        id: "organize",
+        label: "Organize",
+        children: [
+          { id: "unpin", label: "Unpin" },
+          { id: "group", label: "Add to group" },
+          { id: "rename", label: "Rename" },
+        ],
+      },
+    ];
+    const res1 = appendCustomGroupContextMenu(oneSurvivingOrganize, "hq0:t1", { sectionId: "everything" });
+    assert.equal(res1.some((i) => i.id === "organize"), false);
+    assert.equal(res1.some((i) => i.id === "rename"), true);
+
+    // 2 surviving items inside Organize -> keep Organize with only surviving children.
+    const twoSurvivingOrganize = [
+      {
+        id: "organize",
+        label: "Organize",
+        children: [
+          { id: "group", label: "Add to group" },
+          { id: "rename", label: "Rename" },
+          { id: "archive", label: "Archive" },
+        ],
+      },
+    ];
+    const res2 = appendCustomGroupContextMenu(twoSurvivingOrganize, "hq0:t1", { sectionId: "everything" });
+    const org = res2.find((i) => i.id === "organize");
+    assert.ok(org);
+    assert.deepEqual(org.children.map((c) => c.id), ["rename", "archive"]);
+  });
+});
+
+test("mo-7cd6z7 R1 regression 2: autoSeedOrchestratorThreads re-reads localStorage so other windows' groups and assignments are preserved", () => {
+  withMemoryStorage((store) => {
+    // Window A has only the initial Orchestrators group in memory.
+    assert.deepEqual(getSidebarState().customGroups.groups.map((g) => g.id), [ORCHESTRATORS_GROUP_ID]);
+
+    // Window B creates a "Games" group and assigns hq0:t-game -> games directly in localStorage.
+    const storedByOtherWindow = {
+      groups: [
+        { id: ORCHESTRATORS_GROUP_ID, name: "Orchestrators", expanded: true, icon: "network" },
+        { id: "grp-other-win", name: "Games", expanded: true, icon: "minecraft-creeper" },
+      ],
+      assignments: {
+        "hq0:t-game": "grp-other-win",
+      },
+    };
+    store.set(customGroupsKey, JSON.stringify(storedByOtherWindow));
+
+    // Window A now seeds a newly seen orchestrator without reloading state first.
+    const newOrch = { environmentId: "hq0", id: "o-new", title: "Gamma Orchestrator", updatedAt: 5000, archivedAt: null, settledOverride: null };
+    assert.equal(autoSeedOrchestratorThreads([newOrch]), true);
+
+    const persisted = JSON.parse(store.get(customGroupsKey));
+    assert.equal(persisted.groups.some((g) => g.id === "grp-other-win" && g.name === "Games"), true);
+    assert.equal(persisted.assignments["hq0:t-game"], "grp-other-win");
+    assert.equal(persisted.assignments["hq0:o-new"], ORCHESTRATORS_GROUP_ID);
+  });
+});
+
+test("mo-7cd6z7 R1 regression 3: assigning or removing a snoozed/settled orchestrator marks it seen so waking never forces it back into Orchestrators", () => {
+  withMemoryStorage(() => {
+    const games = createCustomGroup("Games", { icon: "gamepad-2" });
+    const snoozedOrch = { environmentId: "hq0", id: "o-snoozed", title: "Snoozed Orchestrator", updatedAt: 5000, archivedAt: null, settledOverride: null };
+    const settledOrch = { environmentId: "hq0", id: "o-settled", title: "Settled Orchestrator", updatedAt: 4000, archivedAt: null, settledOverride: "settled" };
+
+    // While snoozed/settled, auto-seed skips them and does not mark them seen.
+    assert.equal(autoSeedOrchestratorThreads([snoozedOrch, settledOrch], { isSnoozed: (t) => t.id === "o-snoozed" }), false);
+
+    // User manually assigns snoozedOrch to Orchestrators then removes it while still snoozed.
+    assert.equal(assignThreadToCustomGroup("hq0:o-snoozed", ORCHESTRATORS_GROUP_ID), true);
+    assert.equal(unassignThreadFromCustomGroup("hq0:o-snoozed"), true);
+
+    // User manually assigns settledOrch to Games while settled.
+    assert.equal(assignThreadToCustomGroup("hq0:o-settled", games.id), true);
+
+    // Now both wake up (no longer snoozed/settled): autoSeed must NOT force either back into Orchestrators.
+    const awakeSettled = { ...settledOrch, settledOverride: null };
+    assert.equal(autoSeedOrchestratorThreads([snoozedOrch, awakeSettled]), false);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:o-snoozed"], undefined);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:o-settled"], games.id);
+  });
+});
+
+test("mo-7cd6z7 R1 regression 4: seeding Orchestrators preserves legacy t3code:sidebar:orchestrator-expanded=false", () => {
+  withMemoryStorage((store) => {
+    store.clear();
+    store.set(legacyOrchestratorExpandedKey, JSON.stringify(false));
+    reloadSidebarState();
+    const orchGroup = getSidebarState().customGroups.groups.find((g) => g.id === ORCHESTRATORS_GROUP_ID);
+    assert.ok(orchGroup);
+    assert.equal(orchGroup.expanded, false);
+  });
+});
+
+test("mo-7cd6z7 R1 regression 5: pressing Escape in icon picker or New group modal resets icon search, category, and limit state", () => {
+  withMemoryStorage(() => {
+    const prevDocument = globalThis.document;
+    const keydownListeners = new Set();
+    const fakeBody = { nodeName: "BODY" };
+    globalThis.document = {
+      body: fakeBody,
+      documentElement: fakeBody,
+      addEventListener(type, fn) {
+        if (type === "keydown") keydownListeners.add(fn);
+      },
+      removeEventListener(type, fn) {
+        if (type === "keydown") keydownListeners.delete(fn);
+      },
+      querySelector() {
+        return null;
+      },
+    };
+    try {
+      const states = [];
+      let stateIdx = 0;
+      const cleanups = [];
+      const fakeReact = {
+        useState(init) {
+          const i = stateIdx++;
+          if (!(i in states)) states[i] = typeof init === "function" ? init() : init;
+          return [states[i], (val) => { states[i] = typeof val === "function" ? val(states[i]) : val; }];
+        },
+        useRef(init) {
+          return { current: init };
+        },
+        useEffect(fn) {
+          const cleanup = fn();
+          if (typeof cleanup === "function") cleanups.push(cleanup);
+        },
+      };
+      const jsx = (type, props, key) => ({ type, props, key });
+      const portalCalls = [];
+      const fakeCreatePortal = (node, target) => {
+        portalCalls.push({ node, target });
+        return { $$portal: true, node, target };
+      };
+      const render = () => {
+        while (cleanups.length) cleanups.pop()();
+        stateIdx = 0;
+        portalCalls.length = 0;
+        return CustomGroupCreator({ React: fakeReact, jsx, createPortal: fakeCreatePortal });
+      };
+      const findNodes = (node, predicate, out = []) => {
+        if (!node || typeof node !== "object") return out;
+        if (Array.isArray(node)) {
+          for (const item of node) findNodes(item, predicate, out);
+          return out;
+        }
+        if (predicate(node)) out.push(node);
+        if (node.props?.children) findNodes(node.props.children, predicate, out);
+        return out;
+      };
+
+      const grp = createCustomGroup("Ops", { icon: "folder" });
+
+      // 1. Open icon picker modal, change search query and category, then press Escape.
+      openIconPickerForCustomGroup(grp.id);
+      render();
+      const searchInput1 = findNodes(portalCalls[0].node, (n) => n.props?.["data-t3-icon-search"] === "true")[0];
+      const gamesCat1 = findNodes(portalCalls[0].node, (n) => n.props?.["data-t3-icon-category"] === "games")[0];
+      assert.ok(searchInput1 && gamesCat1);
+      searchInput1.props.onChange({ target: { value: "minecraft" } });
+      gamesCat1.props.onClick({ stopPropagation() {} });
+      render();
+      assert.equal(findNodes(portalCalls[0].node, (n) => n.props?.["data-t3-icon-search"] === "true")[0].props.value, "minecraft");
+
+      for (const listener of [...keydownListeners]) {
+        listener({ key: "Escape", preventDefault() {}, stopPropagation() {} });
+      }
+      assert.equal(getSidebarState().iconPickerGroupId, null);
+
+      // Reopen icon picker -> search query and category must be reset to "" and "popular".
+      openIconPickerForCustomGroup(grp.id);
+      render();
+      const searchInput2 = findNodes(portalCalls[0].node, (n) => n.props?.["data-t3-icon-search"] === "true")[0];
+      const popularCat2 = findNodes(portalCalls[0].node, (n) => n.props?.["data-t3-icon-category"] === "popular")[0];
+      assert.equal(searchInput2.props.value, "");
+      assert.match(popularCat2.props.className, /t3-icon-picker-cat-btn-active/);
+      closeIconPickerForCustomGroup();
+
+      // 2. Open New group modal, change draft, search query, and category, then press Escape.
+      states[0] = true;
+      render();
+      const createSearch1 = findNodes(portalCalls[0].node, (n) => n.props?.["data-t3-icon-search"] === "true")[0];
+      const createAiCat1 = findNodes(portalCalls[0].node, (n) => n.props?.["data-t3-icon-category"] === "ai")[0];
+      const nameInput1 = findNodes(portalCalls[0].node, (n) => n.props?.className === "t3-custom-group-input")[0];
+      assert.ok(createSearch1 && createAiCat1 && nameInput1);
+      nameInput1.props.onChange({ target: { value: "Temp Group" } });
+      createSearch1.props.onChange({ target: { value: "brain" } });
+      createAiCat1.props.onClick({ stopPropagation() {} });
+      render();
+      for (const listener of [...keydownListeners]) {
+        listener({ key: "Escape", preventDefault() {}, stopPropagation() {} });
+      }
+      assert.equal(states[0], false);
+
+      // Reopen New group modal -> draft, search query, and category must all be reset.
+      states[0] = true;
+      render();
+      const createSearch2 = findNodes(portalCalls[0].node, (n) => n.props?.["data-t3-icon-search"] === "true")[0];
+      const createPopularCat2 = findNodes(portalCalls[0].node, (n) => n.props?.["data-t3-icon-category"] === "popular")[0];
+      const nameInput2 = findNodes(portalCalls[0].node, (n) => n.props?.className === "t3-custom-group-input")[0];
+      assert.equal(nameInput2.props.value, "");
+      assert.equal(createSearch2.props.value, "");
+      assert.match(createPopularCat2.props.className, /t3-icon-picker-cat-btn-active/);
+    } finally {
+      globalThis.document = prevDocument;
+    }
+  });
+});
+
+test("mo-7cd6z7 R1 minor cleanups: all category icon IDs exist in ICON_SHAPES and context-menu move clears built-in section pin", () => {
+  for (const [cat, ids] of Object.entries(CATEGORY_ICON_IDS)) {
+    for (const id of ids) {
+      assert.ok(id in ICON_SHAPES, `Category ${cat} references missing icon ID: ${id}`);
+    }
+  }
+  withMemoryStorage(() => {
+    const games = createCustomGroup("Games", { icon: "gamepad-2" });
+    assert.equal(pinThreadInGroup("everything", "hq0:t-pin"), true);
+    assert.equal(isThreadPinnedInGroup("everything", "hq0:t-pin"), true);
+    assert.equal(assignThreadToCustomGroup("hq0:t-pin", games.id), true);
+    assert.equal(isThreadPinnedInGroup("everything", "hq0:t-pin"), false);
   });
 });
