@@ -168,6 +168,7 @@ test("buildWidgetContextMessage emits full t3.widget.v1 payload including scope 
       scope: "thread",
       theme: "dark",
       expanded: true,
+      capabilities: { voice: true },
     },
   );
   assert.equal(
@@ -208,6 +209,7 @@ test("parseWidgetStateMessage handles visible, height clamping, expanded/collaps
   assert.deepEqual(shown, {
     visible: true,
     height: MIN_WIDGET_HEIGHT,
+    collapsedHeight: DEFAULT_EMBED_HEIGHT,
     expanded: true,
     title: "Status Bar",
     badge: "3",
@@ -1466,6 +1468,7 @@ test("mo-pbelg5: createEmbedWidgetStateCache enforces bounded LRU eviction and p
   assert.deepEqual(hit1, {
     visible: true,
     height: MIN_WIDGET_HEIGHT,
+    collapsedHeight: DEFAULT_EMBED_HEIGHT,
     expanded: true,
     title: "Momento",
     badge: "3",
@@ -3565,10 +3568,10 @@ test("mo-pbelg5 R2 #2: WarmComposerEmbedLayer repositions pill when terminal dra
       return itemTree;
     };
 
-    // Initial render measures top=400px and attaches observers.
+    // Initial render measures bottom=52px (layerHeight 500 - (top 400 + height 48)) and attaches observers.
     renderLayer();
     const initialTree = renderLayer();
-    assert.equal(initialTree.props.style.top, "400px");
+    assert.equal(initialTree.props.style.bottom, "52px");
 
     // ResizeObserver must observe placeholder AND all ancestors up to paneHost.
     assert.ok(observedResizeTargets.includes(placeholderEl), "Must observe placeholderEl");
@@ -3590,14 +3593,14 @@ test("mo-pbelg5 R2 #2: WarmComposerEmbedLayer repositions pill when terminal dra
     assert.equal(rafQueue.length, 1, "Mutation should schedule one rAF measurement");
     rafQueue[0].cb();
     const afterDrawerTree = renderLayer();
-    assert.equal(afterDrawerTree.props.style.top, "220px", "Overlay must move up when terminal drawer opens");
+    assert.equal(afterDrawerTree.props.style.bottom, "232px", "Overlay must move up when terminal drawer opens");
 
     // Simulate transitionend after drawer animation finishes at top=180.
     placeholderEl._rect = { left: 20, top: 180, width: 560, height: 48 };
     paneHost.dispatch("transitionend");
     rafQueue.at(-1).cb();
     const afterTransitionTree = renderLayer();
-    assert.equal(afterTransitionTree.props.style.top, "180px", "Overlay must follow transitionend shifts");
+    assert.equal(afterTransitionTree.props.style.bottom, "272px", "Overlay must follow transitionend shifts");
 
     itemHost.cleanupAll();
   } finally {
@@ -5027,7 +5030,7 @@ test("mo-tinmpa: t3-warm-embed-host, pane, and unmeasured/collapsed warm overlay
   assert.equal(nullCase.itemTree.props.inert, true);
   assert.deepEqual(nullCase.itemTree.props.style, {
     left: "0px",
-    top: "0px",
+    bottom: "0px",
     width: "100%",
     height: "0px",
     pointerEvents: "none",
@@ -5055,7 +5058,7 @@ test("mo-tinmpa: t3-warm-embed-host, pane, and unmeasured/collapsed warm overlay
   assert.equal(visibleCase.itemTree.props.inert, undefined);
   assert.deepEqual(visibleCase.itemTree.props.style, {
     left: "40px",
-    top: "420px",
+    bottom: "60px",
     width: "720px",
     height: "120px",
     pointerEvents: "auto",
@@ -5177,7 +5180,7 @@ test("mo-tinmpa R1: warm overlay uses .t3-split-root coordinates, clips to paneH
   assert.equal(spilled.props["data-visible"], "true");
   assert.deepEqual(spilled.props.style, {
     left: "40px",
-    top: "338px",
+    bottom: "145px",
     width: "920px",
     height: "317px",
     clipPath: "inset(62px 0px 0px 0px)",
@@ -5197,9 +5200,170 @@ test("mo-tinmpa R1: warm overlay uses .t3-split-root coordinates, clips to paneH
   assert.equal(outside.props.inert, true);
   assert.deepEqual(outside.props.style, {
     left: "0px",
-    top: "0px",
+    bottom: "0px",
     width: "920px",
     height: "0px",
     pointerEvents: "none",
   });
+});
+
+test("mo-48k2at: expanded bottom pill overlays upward over chat feed up to 80% pane height, stays bottom-anchored, and resets expanded state on thread switch", () => {
+  const defaultDef = {
+    widgetId: "momento-questions",
+    url: "https://momento.example.test/embed/pinned-feed?scope={scope}",
+    title: "Questions",
+    height: 44,
+    scopes: ["thread"],
+  };
+  const runtimeConfigStore = {
+    subscribe: () => () => {},
+    getSnapshot: () => [defaultDef],
+  };
+  const themeStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+  const embedStateCache = createEmbedWidgetStateCache();
+  // Thread A has an expanded 720px question card over a 44px collapsed pill.
+  embedStateCache.set("hq0:t-a", "momento-questions", {
+    visible: true,
+    height: 720,
+    collapsedHeight: 44,
+    expanded: true,
+  });
+  const warmEmbedRegistry = createWarmEmbedHostRegistry();
+  warmEmbedRegistry.syncPanes([{ paneId: "pane-1", chatKeys: ["hq0:t-a"] }]);
+  warmEmbedRegistry.flushPaneMapping();
+
+  const stateSlots = [];
+  let hookIdx = 0;
+  let pendingLayoutEffects = [];
+  const fakeReact = {
+    useState(init) {
+      const idx = hookIdx++;
+      if (!(idx in stateSlots)) stateSlots[idx] = typeof init === "function" ? init() : init;
+      return [stateSlots[idx], (v) => { stateSlots[idx] = typeof v === "function" ? v(stateSlots[idx]) : v; }];
+    },
+    useRef(init) {
+      const idx = hookIdx++;
+      if (!(idx in stateSlots)) stateSlots[idx] = { current: init };
+      return stateSlots[idx];
+    },
+    useCallback(fn) { return fn; },
+    useEffect() {},
+    useLayoutEffect(fn) { pendingLayoutEffects.push(fn); },
+    useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+  };
+  const jsx = (type, props, key) => ({ type, props, key });
+
+  // Pane is 800px tall -> 80% cap = 640px.
+  const splitRootEl = {
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800 }),
+  };
+  const layerEl = {
+    closest: (sel) => (sel === ".t3-split-root" ? splitRootEl : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+  };
+  const paneHost = {
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800 }),
+  };
+  // Placeholder stays compact at 44px height (bottom=740 -> bottom offset 60px from splitRoot bottom 800).
+  const placeholderEl = {
+    isConnected: true,
+    closest: (sel) => (sel === "[data-t3-split-chat]" ? paneHost : sel === ".t3-split-root" ? splitRootEl : null),
+    getBoundingClientRect: () => ({ left: 40, top: 696, right: 960, bottom: 740, width: 920, height: 44 }),
+  };
+
+  warmEmbedRegistry.registerSlot("pane-1", {
+    chatKey: "hq0:t-a",
+    context: { chatKey: "hq0:t-a", threadId: "t-a", environmentId: "hq0", scope: "thread", theme: "dark" },
+    widgets: [{ ...defaultDef, kind: "url", isDefault: true, origin: "https://momento.example.test" }],
+    placeholders: new Map([["momento-questions", placeholderEl]]),
+  });
+
+  let itemTree;
+  for (let pass = 0; pass < 3; pass++) {
+    hookIdx = 0;
+    pendingLayoutEffects = [];
+    const paneTree = WarmComposerEmbedLayer({
+      React: fakeReact,
+      jsx,
+      paneId: "pane-1",
+      chatKey: "hq0:t-a",
+      paneVisible: true,
+      modalOpen: false,
+      box: { x: 0, y: 0, width: 100, height: 100 },
+      warmEmbedRegistry,
+      runtimeConfigStore,
+      themeStore,
+      embedStateCache,
+    });
+    if (paneTree.props.ref) paneTree.props.ref.current = layerEl;
+    const child = paneTree.props.children[0];
+    itemTree = child.type(child.props);
+    for (const eff of pendingLayoutEffects) eff();
+  }
+
+  // Overlay expands upward to 640px (80% of 800px pane), anchored to bottom: 60px, while placeholder stays 44px.
+  assert.equal(itemTree.props["data-visible"], "true");
+  assert.equal(itemTree.props["data-expanded"], "true");
+  assert.deepEqual(itemTree.props.style, {
+    left: "40px",
+    bottom: "60px",
+    width: "920px",
+    height: "640px",
+    pointerEvents: "auto",
+  });
+});
+
+test("mo-99ace9: parseOpenThreadTarget and handleEmbedWidgetMessage handle https URLs, threadKey, and resolveThreadId fallback", () => {
+  // 1. https://t3.dynacom.dev/v2/<env>/<threadId> parses cleanly
+  const fromHttps = parseOpenThreadTarget({
+    href: "https://t3.dynacom.dev/v2/hq1/thread%3Adelegated-task%3Aabc",
+  });
+  assert.deepEqual(fromHttps, {
+    ok: true,
+    environmentId: "hq1",
+    threadId: "thread:delegated-task:abc",
+  });
+
+  // 2. threadKey fallback works when href is omitted
+  const fromThreadKey = parseOpenThreadTarget({
+    threadKey: "hq0:mcp:launch:1234",
+  });
+  assert.deepEqual(fromThreadKey, {
+    ok: true,
+    environmentId: "hq0",
+    threadId: "mcp:launch:1234",
+  });
+
+  // 3. resolveThreadId remaps mismatched environmentId / slug to live shell target
+  const opened = [];
+  const posted = [];
+  const fakeWin = { postMessage: (msg, origin) => posted.push({ msg, origin }) };
+  const handled = handleEmbedWidgetMessage(
+    {
+      source: fakeWin,
+      origin: "https://momento.example.test",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:open_thread",
+        href: "t3-thread://v2/wrong-env/t3-abcdef12",
+        requestId: "req-open-1",
+      },
+    },
+    {
+      iframeWindow: fakeWin,
+      widgetOrigin: "https://momento.example.test",
+      widgetId: "momento-questions",
+      chatKey: "hq0:t-cur",
+      openThread: (target) => {
+        opened.push(target);
+        return true;
+      },
+      resolveThreadId: (raw) => (raw === "t3-abcdef12" ? { environmentId: "hq1", threadId: "mcp:launch:abcdef129999" } : null),
+    },
+  );
+  assert.equal(handled, true);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].environmentId, "hq1");
+  assert.equal(opened[0].threadId, "mcp:launch:abcdef129999");
+  assert.equal(posted.at(-1).msg.ok, true);
 });

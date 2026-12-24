@@ -146,8 +146,6 @@
   max-width: 100%;
   box-sizing: border-box;
   pointer-events: none;
-  max-height: min(45dvh, 360px);
-  transition: height 140ms ease;
 }
 
 .t3-composer-embed-placeholder[data-visible="false"] {
@@ -183,6 +181,7 @@
   box-sizing: border-box;
   pointer-events: none;
   overflow: hidden;
+  transition: height 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .t3-warm-embed-item[data-visible="true"] {
@@ -195,6 +194,18 @@
   visibility: hidden;
   pointer-events: none !important;
   overflow: hidden;
+  transition: none;
+}
+
+.t3-warm-embed-item > .t3-composer-embed-item {
+  height: 100%;
+}
+
+.t3-warm-embed-item .t3-composer-embed-frame {
+  height: 100% !important;
+  max-height: none;
+  overflow: hidden;
+  transition: none;
 }
 
 .t3-warm-embed-pane[data-pane-visible="false"] .t3-warm-embed-item {
@@ -247,10 +258,9 @@
   border: 0;
   background: transparent;
   color-scheme: inherit;
-  max-height: min(45dvh, 360px);
-  overflow-x: clip;
-  overflow-y: auto;
-  transition: height 140ms ease;
+  max-height: 80dvh;
+  overflow: hidden;
+  transition: height 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .t3-composer-pinned-card {
