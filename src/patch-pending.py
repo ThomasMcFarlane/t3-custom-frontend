@@ -82,10 +82,20 @@ def patch_pending(patch, add_module):
          '"data-pending-user-input-options":K,"data-trial-question":trialQuestionKey(i,n.requestId),onOpenChange:te'),
         ("let fe=Y(de),pe;return t[81]!==z||t[82]!==R||t[83]!==N",
          "let fe=Y(de),pe;"
+         "const trialChatKey=i&&r?`${r}:${i}`:null;"
          "const trialCanOperate=Ni(r,Xi);"
-         "usePublishThreadApprovals(Z,{chatKey:i&&r?`${r}:${i}`:null,environmentId:r,threadId:i,"
-         "approvals:F,respondingRequestIds:T,canOperate:Boolean(r&&trialCanOperate),onRespond:V});"
-         "return t[81]!==z||t[82]!==R||t[83]!==N"),
+         "const trialPillHandlesApprovals=useHostApprovalsReady(Z,trialChatKey);"
+         "usePublishThreadApprovals(Z,{chatKey:trialChatKey,environmentId:r,threadId:i,"
+         "approvals:F,respondingRequestIds:T,userInputs:I,userInputRespondingRequestIds:O,"
+         "canOperate:Boolean(r&&trialCanOperate),onRespond:V,onRespondUserInput:U});"
+         "const trialVisibleUserInputs=Z.useMemo(()=>filterVisibleUserInputs(I,trialPillHandlesApprovals),[I,trialPillHandlesApprovals]);"
+         "const trialVisibleActiveUserInput=trialVisibleUserInputs[0]??null;"
+         "const trialVisibleActiveIsResponding=trialVisibleActiveUserInput?trialVisibleActiveUserInput.responseCapability===`not_resumable`||O.includes(trialVisibleActiveUserInput.requestId):!1;"
+         "return t[81]!==z||t[82]!==trialVisibleActiveIsResponding||t[83]!==trialVisibleActiveUserInput"),
+        ("||t[91]!==F||t[92]!==I||t[93]!==T?(pe={pendingApprovals:F,pendingUserInputs:I,activePendingApproval:z,activePendingUserInput:N,activePendingIsResponding:R,",
+         "||t[91]!==F||t[92]!==trialVisibleUserInputs||t[93]!==T?(pe={pendingApprovals:F,pendingUserInputs:trialVisibleUserInputs,activePendingApproval:z,activePendingUserInput:trialVisibleActiveUserInput,activePendingIsResponding:trialVisibleActiveIsResponding,"),
+        (",t[81]=z,t[82]=R,t[83]=N,t[84]=le,t[85]=ue,t[86]=se,t[87]=W,t[88]=fe,t[89]=V,t[90]=ne,t[91]=F,t[92]=I,t[93]=T,t[94]=pe)",
+         ",t[81]=z,t[82]=trialVisibleActiveIsResponding,t[83]=trialVisibleActiveUserInput,t[84]=le,t[85]=ue,t[86]=se,t[87]=W,t[88]=fe,t[89]=V,t[90]=ne,t[91]=F,t[92]=trialVisibleUserInputs,t[93]=T,t[94]=pe)"),
         ("function j5(e){let t=(0,Q.c)(6),{threadRef:n}=e,r;t[0]===n?r=t[1]:(r=ah(n),t[0]=n,t[1]=r);let i=hu(r);if(i.length===0)return null;",
          "const TRIAL_CHILD_APPROVAL_RPC_OPTS={reportFailure:!1};"
          "const trialUseChildOperate=envId=>Ni(envId,Xi);"
@@ -102,7 +112,7 @@ def patch_pending(patch, add_module):
          "(0,$.jsx)($.Fragment,{children:[trialChildBridge,trialPillHandlesApprovals?null:o]})}"),
     ], prefix='import {useTrialPendingTarget,watchTrialOpenCards,prioritizeTrialQuestion,'
     'focusTrialQuestion,trialQuestionKey} from "./trial-pending-requests.js";\n'
-    'import {useHostApprovalsReady,usePublishThreadApprovals,TrialChildApprovalsBridge}'
+    'import {filterVisibleUserInputs,useHostApprovalsReady,usePublishThreadApprovals,TrialChildApprovalsBridge}'
     ' from "./host-approvals.mjs";\n')
 
     patch("ReadOnlyThreadTimeline", [

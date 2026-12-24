@@ -3,6 +3,7 @@ export const WIDGET_PROTOCOL = "t3.widget.v1";
 export const ALLOWED_APPROVAL_DECISIONS = Object.freeze([
   "accept",
   "acceptForSession",
+  "acceptAlways",
   "decline",
   "cancel",
 ]);
@@ -16,6 +17,200 @@ const APPROVAL_KIND_LABELS = Object.freeze({
   permission: "App permission approval",
   "mcp-elicitation": "App access approval",
 });
+
+// Keywords that identify a native AskUserQuestion / pendingUserInput prompt as
+// an access, secret, resource, or permission approval (Keywarden SSH approvals,
+// agent-resource raise prompts, Cloudwarden secret_request, MCP allow-access).
+const APPROVAL_PROMPT_TITLE_RE =
+  /\b(keywarden|cloudwarden|agent-resource|ssh approval|approval|permission|allow access|secret[_\s-]?request|raise\s+(?:limit|quota|memory|ram|cpu|disk))\b/i;
+
+const APPROVAL_OPTION_POSITIVE_RE =
+  /^\s*(approve|allow|grant|permit|accept|yes\b)/i;
+const APPROVAL_OPTION_NEGATIVE_RE =
+  /^\s*(refuse|deny|decline|reject|block|cancel|no\b)/i;
+const APPROVAL_OPTION_SESSION_RE =
+  /\b(always|for\s+this\s+session|for\s+session|remember|persist)\b/i;
+
+/**
+ * Returns true when a native T3 `pendingUserInput` prompt is a single-question
+ * binary/choice permission or approval prompt (such as Keywarden SSH approval,
+ * agent-resource limit raise, Cloudwarden secret_request, or MCP allow-access)
+ * that must be bridged into the custom bottom pill's yellow-shield Approvals
+ * bucket rather than rendered in the native composer prompt drawer.
+ */
+export function isApprovalUserInput(userInput) {
+  if (!userInput || typeof userInput !== "object") return false;
+  if (!cleanString(userInput.requestId)) return false;
+  const questions = Array.isArray(userInput.questions) ? userInput.questions : null;
+  if (!questions || questions.length !== 1) return false;
+  const q = questions[0];
+  if (!q || typeof q !== "object") return false;
+  if (q.multiSelect) return false;
+  const options = Array.isArray(q.options) ? q.options : null;
+  if (!options || options.length < 2 || options.length > 4) return false;
+
+  const hasPositive = options.some((opt) =>
+    APPROVAL_OPTION_POSITIVE_RE.test(cleanString(opt?.label) ?? cleanString(opt?.value) ?? ""),
+  );
+  const hasNegative = options.some((opt) =>
+    APPROVAL_OPTION_NEGATIVE_RE.test(cleanString(opt?.label) ?? cleanString(opt?.value) ?? ""),
+  );
+  if (!hasPositive || !hasNegative) return false;
+
+  const headerText = cleanString(q.header) ?? "";
+  const questionText = cleanString(q.question) ?? "";
+  if (APPROVAL_PROMPT_TITLE_RE.test(headerText) || APPROVAL_PROMPT_TITLE_RE.test(questionText)) {
+    return true;
+  }
+
+  // Also match concise approve/allow vs deny/refuse prompts even if the prompt
+  // text omits the exact tool name (e.g. "Allow 16G" / "Deny", "Allow access" / "Deny").
+  const strongVerbPositive = options.some((opt) =>
+    /^\s*(approve|allow|grant|permit)\b/i.test(cleanString(opt?.label) ?? ""),
+  );
+  const strongVerbNegative = options.some((opt) =>
+    /^\s*(refuse|deny|decline|reject)\b/i.test(cleanString(opt?.label) ?? ""),
+  );
+  return strongVerbPositive && strongVerbNegative;
+}
+
+/**
+ * Maps a bridged approval `pendingUserInput` into a standard `t3:host_approvals`
+ * item (`requestKind: "permission"`) plus an internal decision -> `{ [questionId]: value }`
+ * answer map for `onRespondToUserInput`.
+ */
+export function serialiseApprovalUserInput(
+  userInput,
+  {
+    chatKey,
+    environmentId = null,
+    threadId = null,
+    threadTitle = null,
+    projectKey = null,
+    projectName = null,
+    projectIconUrl = null,
+    source = "thread",
+    canOperate = true,
+    isResponding = false,
+  } = {},
+) {
+  if (!isApprovalUserInput(userInput)) return null;
+  const requestId = cleanString(userInput.requestId);
+  const resolvedChatKey = cleanString(chatKey);
+  if (!requestId || !resolvedChatKey) return null;
+
+  const q = userInput.questions[0];
+  const questionId = cleanString(q.id) ?? "question";
+  const header = cleanString(q.header);
+  const questionText = cleanString(q.question) ?? "";
+  const title = header || "Permission approval";
+  const responseCapability = cleanString(userInput.responseCapability) ?? "live";
+  const canRespond = responseCapability !== "not_resumable" && Boolean(canOperate);
+
+  const usedDecisions = new Set();
+  const options = [];
+  const decisionToAnswerValue = Object.create(null);
+  const descriptions = [];
+
+  for (const opt of q.options) {
+    if (!opt || typeof opt !== "object") continue;
+    const label = cleanString(opt.label) ?? cleanString(opt.value);
+    const answerValue = cleanString(opt.value) ?? label;
+    if (!label || !answerValue) continue;
+    const desc = cleanString(opt.description);
+    if (desc) descriptions.push(`${label}: ${desc}`);
+
+    let decision = null;
+    if (APPROVAL_OPTION_NEGATIVE_RE.test(label)) {
+      decision = usedDecisions.has("decline") ? "cancel" : "decline";
+    } else if (APPROVAL_OPTION_SESSION_RE.test(label) && !usedDecisions.has("acceptForSession")) {
+      decision = "acceptForSession";
+    } else if (APPROVAL_OPTION_POSITIVE_RE.test(label)) {
+      if (!usedDecisions.has("accept")) {
+        decision = "accept";
+      } else if (!usedDecisions.has("acceptForSession")) {
+        decision = "acceptForSession";
+      } else if (!usedDecisions.has("acceptAlways")) {
+        decision = "acceptAlways";
+      }
+    }
+    if (!decision || usedDecisions.has(decision)) {
+      // Deterministic fallback for any remaining option slot.
+      for (const fallback of ALLOWED_APPROVAL_DECISIONS) {
+        if (!usedDecisions.has(fallback)) {
+          decision = fallback;
+          break;
+        }
+      }
+    }
+    if (!decision || usedDecisions.has(decision)) continue;
+    usedDecisions.add(decision);
+    decisionToAnswerValue[decision] = answerValue;
+    const entry = { decision, label };
+    options.push(Object.freeze(entry));
+  }
+
+  if (options.length === 0) return null;
+
+  const detail = questionText || descriptions.join("\n");
+  const reason = questionText && descriptions.length > 0 ? descriptions.join(" · ") : null;
+  const resolvedProjectKey = cleanString(projectKey);
+  const resolvedProjectName = cleanString(projectName);
+  const resolvedProjectIconUrl = cleanString(projectIconUrl);
+  const allowSession = options.some(
+    (opt) => opt.decision === "acceptForSession" || opt.decision === "acceptAlways",
+  );
+
+  const item = Object.freeze({
+    requestId,
+    chatKey: resolvedChatKey,
+    environmentId: cleanString(environmentId),
+    threadId: cleanString(threadId),
+    threadTitle: cleanString(threadTitle),
+    ...(resolvedProjectKey ? { projectKey: resolvedProjectKey } : {}),
+    ...(resolvedProjectName ? { projectName: resolvedProjectName } : {}),
+    ...(resolvedProjectIconUrl ? { projectIconUrl: resolvedProjectIconUrl } : {}),
+    source: source === "child" ? "child" : "thread",
+    requestKind: "permission",
+    title,
+    detail,
+    command: null,
+    allowSession,
+    reason,
+    appName: header,
+    responseCapability,
+    canRespond,
+    isResponding: Boolean(isResponding),
+    fullAccessOverride: false,
+    supportsFeedback: false,
+    options: Object.freeze(options),
+  });
+
+  return {
+    item,
+    questionId,
+    decisionToAnswerValue: Object.freeze(decisionToAnswerValue),
+  };
+}
+
+/**
+ * Filters bridged approval prompts out of a thread's `pendingUserInputs` list
+ * only when the custom bottom pill is actively ready to render them.
+ */
+export function filterVisibleUserInputs(userInputs, pillHandlesApprovals) {
+  if (!Array.isArray(userInputs) || userInputs.length === 0) return userInputs;
+  if (!pillHandlesApprovals) return userInputs;
+  let removedAny = false;
+  const kept = [];
+  for (const item of userInputs) {
+    if (isApprovalUserInput(item)) {
+      removedAny = true;
+    } else {
+      kept.push(item);
+    }
+  }
+  return removedAny ? (kept.length === 0 ? EMPTY_APPROVALS : kept) : userInputs;
+}
 
 const EMPTY_APPROVALS = Object.freeze([]);
 const DEFAULT_GLOBAL_KEY = "__t3HostApprovalsStore";
@@ -558,8 +753,11 @@ export function usePublishThreadApprovals(
     projectIconUrl = null,
     approvals = EMPTY_APPROVALS,
     respondingRequestIds = EMPTY_APPROVALS,
+    userInputs = EMPTY_APPROVALS,
+    userInputRespondingRequestIds = EMPTY_APPROVALS,
     canOperate = true,
     onRespond = null,
+    onRespondUserInput = null,
     store = getHostApprovalsStore(),
   } = {},
 ) {
@@ -568,9 +766,16 @@ export function usePublishThreadApprovals(
   if (!ownerTokenRef.current) ownerTokenRef.current = Symbol("thread-approvals");
   const respondRef = useRef(onRespond);
   respondRef.current = onRespond;
+  const respondUserInputRef = useRef(onRespondUserInput);
+  respondUserInputRef.current = onRespondUserInput;
 
   const respondingSet = new Set(Array.isArray(respondingRequestIds) ? respondingRequestIds : []);
+  const userInputRespondingSet = new Set(
+    Array.isArray(userInputRespondingRequestIds) ? userInputRespondingRequestIds : [],
+  );
   const serialised = [];
+  const seenRequestIds = new Set();
+  const bridgedUserInputByRequestId = new Map();
   if (chatKey && Array.isArray(approvals)) {
     for (const approval of approvals) {
       const item = serialiseHostApproval(approval, {
@@ -585,9 +790,35 @@ export function usePublishThreadApprovals(
         canOperate,
         isResponding: respondingSet.has(approval?.requestId),
       });
-      if (item) serialised.push(item);
+      if (item && !seenRequestIds.has(item.requestId)) {
+        seenRequestIds.add(item.requestId);
+        serialised.push(item);
+      }
     }
   }
+  if (chatKey && Array.isArray(userInputs)) {
+    for (const userInput of userInputs) {
+      const bridged = serialiseApprovalUserInput(userInput, {
+        chatKey,
+        environmentId,
+        threadId,
+        threadTitle,
+        projectKey,
+        projectName,
+        projectIconUrl,
+        source: "thread",
+        canOperate,
+        isResponding: userInputRespondingSet.has(userInput?.requestId),
+      });
+      if (bridged && !seenRequestIds.has(bridged.item.requestId)) {
+        seenRequestIds.add(bridged.item.requestId);
+        serialised.push(bridged.item);
+        bridgedUserInputByRequestId.set(bridged.item.requestId, bridged);
+      }
+    }
+  }
+  const bridgedMapRef = useRef(bridgedUserInputByRequestId);
+  bridgedMapRef.current = bridgedUserInputByRequestId;
   const signature = JSON.stringify(serialised);
 
   useEffect(() => {
@@ -595,7 +826,21 @@ export function usePublishThreadApprovals(
     store.publishThreadApprovals(
       chatKey,
       serialised,
-      (requestId, decision, feedback) => respondRef.current?.(requestId, decision, feedback),
+      (requestId, decision, feedback) => {
+        const bridged = bridgedMapRef.current.get(requestId);
+        if (bridged) {
+          const answerValue = bridged.decisionToAnswerValue[decision];
+          if (!answerValue) {
+            return { ok: false, error: `Unsupported approval decision: ${decision}` };
+          }
+          const respondFn = respondUserInputRef.current;
+          if (typeof respondFn !== "function") {
+            return { ok: false, error: "User input responder is unavailable." };
+          }
+          return respondFn(requestId, { [bridged.questionId]: answerValue });
+        }
+        return respondRef.current?.(requestId, decision, feedback);
+      },
       ownerTokenRef.current,
     );
   }, [store, chatKey, signature]);
