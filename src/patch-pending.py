@@ -14,12 +14,29 @@ def patch_pending(patch, add_module):
          "function trialUseThreadShells(){return vf(km.threadShellsAtom);}"
          "function trialUseProjects(){return vf(g_.projectsAtom);}"
          "function Yae(e){"),
+        ("function oF(e){return!e.startsWith(`trial-split:`)&&",
+         "function oF(e){return!e.startsWith(`trial-split:`)&&!e.startsWith(`trial:`)&&"),
         ("o.contextMenu.show(_F({trialSplit:!0,",
          "o.contextMenu.show(appendCustomGroupContextMenu(_F({trialSplit:!0,"),
         ("confirmsDelete:T},i),t,n,{minWidth:176})",
-         "confirmsDelete:T},i),c,{isInbox:isInboxThread(u)}),t,n,{minWidth:176})"),
+         "confirmsDelete:T},i),c,{isInbox:isInboxThread(u),"
+         "isThreadRunning:key=>{const th=Ci.current.get(key)??tr.find(e=>RX(e)===key)??$t.find(e=>RX(e)===key)??trialAllThreads.find(e=>RX(e)===key);return Boolean(th&&!be(th.runtime));}"
+         "}),t,n,{minWidth:176})"),
         ("if(x.value?.startsWith(`snooze:`)){",
          "if(x.value?.startsWith(`trial:move-to-group:`)){notifySidebarUserAction();assignThreadToCustomGroup(c,x.value.slice(20));return;}"
+         "const trialResolveThread=key=>Ci.current.get(key)??tr.find(e=>RX(e)===key)??$t.find(e=>RX(e)===key)??trialAllThreads.find(e=>RX(e)===key);"
+         "if(await executeBulkContextMenuAction(x.value,{threadKey:c,"
+         "resolveRef:key=>{const th=trialResolveThread(key);return th?Nd(th.environmentId,th.id):null;},"
+         "isThreadRunning:key=>{const th=trialResolveThread(key);return Boolean(th&&!be(th.runtime));},"
+         "canMutate:(keys,{isTriage})=>{const ths=keys.map(trialResolveThread).filter(Boolean);return ths.length>0&&VX(ths,isTriage,i);},"
+         "resolveSnoozeUntil:async preset=>preset===`custom`?await u6():PU(y,preset,D,u.environmentId,i),"
+         "onBulkSnooze:async(keys,until)=>{const nowIso=new Date().toISOString();const ths=keys.map(trialResolveThread).filter(th=>th&&d.has(th.environmentId)&&$p(th,{now:nowIso}));if(ths.length>0)await ts(ths,until);},"
+         "onSnooze:(ref,until,opts)=>Xo(ref,until,opts),onUnsnooze:ref=>ga(ref),"
+         "onBulkSettle:keys=>{const ths=keys.map(trialResolveThread).filter(th=>th&&d.has(th.environmentId)&&th.settledOverride!==`settled`&&!wi.current.has(RX(th)));if(ths.length===0)return;const coKeys=new Set(ths.map(RX));for(const th of ths)ra(Nd(th.environmentId,th.id),{coSettlingKeys:coKeys});},"
+         "onSettle:(ref,opts)=>ra(ref,opts),onUnsettle:ref=>ma(ref),"
+         "onArchive:async ref=>{let archived=!1,res=await ee(ref,{onArchived:()=>{archived=!0}});if(res&&res._tag===`Failure`){if(ct(res))return{ok:!1,cancelled:!0};let err=ec(res);return{ok:!1,archived,error:sd(err,i)??r({$_hash:`4f6f8b15315d1da7`,$_tree:`An error occurred.`})};}return{ok:!0};},"
+         "onError:({failedKeys,firstError,reason})=>{q.add(C_({type:`error`,title:reason===`running`?`Cannot archive running threads`:failedKeys.length>0?(failedKeys.length===1?r({$_hash:`bce781677dec6069`,$_tree:`Failed to archive thread`}):`Failed to archive ${failedKeys.length} threads`):r({$_hash:`0b4cbe90b5ec4cd8`,$_tree:`Thread archived, but navigation failed`}),description:firstError??r({$_hash:`4f6f8b15315d1da7`,$_tree:`An error occurred.`})}));},"
+         "confirmArchive:E?async count=>{const res=await a(()=>o.dialogs.confirm(count===1?r({$_hash:`4bc62b1c19ddcfc8`,$_tree:[`Archive thread \"`,[`title`],`\"?`]},{title:u.title}):`Archive ${count} selected threads?`));return res._tag!==`Failure`&&Boolean(res.value);}:null}))return;"
          "if(x.value?.startsWith(`snooze:`)){"),
         ("case`ungroup`:jr(CU([u]));return;",
          "case`trial:pin-in-group`:case`trial:unpin-in-group`:notifySidebarUserAction();toggleThreadPinInGroup(getSectionForThread(c),c);return;"
@@ -35,7 +52,8 @@ def patch_pending(patch, add_module):
     'orchestratorCardLayout,nestedChildCardLayout,isNestedChildShelf,orchestratorParentRow,'
     'orchestratorChildrenGroup,orchestratorChildRow,renderOrchestratorTree,shouldSuppressSubagentPending,'
     'appendCustomGroupContextMenu,assignThreadToCustomGroup,unassignThreadFromCustomGroup,'
-    'toggleThreadPinInGroup,autoSeedOrchestratorThreads,'
+    'toggleThreadPinInGroup,autoSeedOrchestratorThreads,isMultiSelectMode,toggleThreadSelected,'
+    'executeBulkContextMenuAction,pruneSelectedThreadKeys,'
     'getSectionForThread,setNativeThreadDropHandler,setSidebarHoverFrozen,notifySidebarUserAction,'
     'freezeSidebarPendingGroups,buildPendingDisplayGroups,resolveActiveHighlightKey}'
     ' from "./trial-sidebar-sections.js";\n')

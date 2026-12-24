@@ -117,14 +117,26 @@ The embed posts `t3:widget_state` to show, hide, or resize itself:
 window.parent.postMessage({
   protocol: "t3.widget.v1",
   type: "t3:widget_state",
-  visible: true,     // false hides the embed completely
-  height: 44,        // clamped to >= 28px and CSS max-height: min(45dvh, 360px)
-  expanded: false,   // or collapsed: true
-  title: "Status",   // optional iframe accessible title
-  badge: "2",        // optional metadata
-  iconUrl: null,     // optional http(s) or data:image/* URL
+  chatKey: "env-1:thread-42", // optional; recommended for warm default embeds to tag the active thread
+  visible: true,              // false hides the embed completely
+  height: 44,                 // clamped to >= 28px and CSS max-height: min(45dvh, 360px)
+  expanded: false,            // or collapsed: true
+  title: "Status",            // optional iframe accessible title
+  badge: "2",                 // optional metadata
+  iconUrl: null,              // optional http(s) or data:image/* URL
 }, "*");
 ```
+
+- **Thread-switch safety (`chatKey`)**: Warm default embeds stay mounted at the
+  split-pane level across thread switches and receive updated `t3:widget_context`
+  messages without reloading. Embeds should echo the active `chatKey` from
+  `t3:widget_context` on every `t3:widget_state` message. When `chatKey` is
+  present, the host enforces an exact match against the active thread before
+  updating visible state (out-of-order reports for another thread never leak into
+  the active thread). When `chatKey` is omitted after a thread switch, the host
+  ignores untagged reports during the post-switch grace window (and strictly
+  rejects untagged reports once an embed has sent a tagged `chatKey`). Single-
+  thread embeds that omit `chatKey` on initial mount remain supported.
 
 ## Persistence & Controls
 

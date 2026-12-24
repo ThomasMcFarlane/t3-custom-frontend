@@ -506,6 +506,93 @@ export function getHostOpenThreadHandler() {
   return registeredOpenThreadHandler;
 }
 
+const registeredDirectSendHandlers = new Set();
+
+export function setHostDirectSendHandler(handler) {
+  if (typeof handler !== "function") {
+    registeredDirectSendHandlers.clear();
+    return () => {};
+  }
+  registeredDirectSendHandlers.add(handler);
+  return () => {
+    registeredDirectSendHandlers.delete(handler);
+  };
+}
+
+export function getHostDirectSendHandler() {
+  let latest = null;
+  for (const handler of registeredDirectSendHandlers) {
+    latest = handler;
+  }
+  return latest;
+}
+
+const registeredDraftChatKeys = new Map();
+
+export function registerHostDraftChatKey(chatKey) {
+  if (typeof chatKey !== "string" || !chatKey.trim()) {
+    return () => {};
+  }
+  const key = chatKey.trim();
+  registeredDraftChatKeys.set(key, (registeredDraftChatKeys.get(key) ?? 0) + 1);
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    const count = registeredDraftChatKeys.get(key) ?? 0;
+    if (count <= 1) {
+      registeredDraftChatKeys.delete(key);
+    } else {
+      registeredDraftChatKeys.set(key, count - 1);
+    }
+  };
+}
+
+export function isHostDraftChatKey(chatKey) {
+  if (typeof chatKey !== "string" || !chatKey.trim()) return false;
+  return (registeredDraftChatKeys.get(chatKey.trim()) ?? 0) > 0;
+}
+
+let generatedIdCounter = 0;
+function makeDirectSendId(prefix) {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return `${prefix}_${globalThis.crypto.randomUUID()}`;
+  }
+  generatedIdCounter += 1;
+  return `${prefix}_${Date.now().toString(36)}_${generatedIdCounter.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+const AMBIGUOUS_DELIVERY_ERROR_TAGS = new Set([
+  "RpcClientError",
+  "EnvironmentRpcUnavailableError",
+]);
+
+function isAmbiguousDeliveryError(value) {
+  if (!value || typeof value !== "object") return false;
+  if (value.ambiguous === true) return true;
+  return typeof value._tag === "string" && AMBIGUOUS_DELIVERY_ERROR_TAGS.has(value._tag);
+}
+
+const directSendSenderIds = new WeakMap();
+let nextDirectSendSenderId = 1;
+
+function getDirectSendSenderKey(source) {
+  if (!source || (typeof source !== "object" && typeof source !== "function")) {
+    return "anon";
+  }
+  let id = directSendSenderIds.get(source);
+  if (!id) {
+    id = `s${nextDirectSendSenderId++}`;
+    directSendSenderIds.set(source, id);
+  }
+  return id;
+}
+
+function buildDirectSendKey(source, targetChatKey, requestId) {
+  if (!requestId) return null;
+  return `${getDirectSendSenderKey(source)}|${targetChatKey ?? ""}|${requestId}`;
+}
+
 export function buildOpenThreadResultMessage({ requestId = null, ok, error = null } = {}) {
   const payload = {
     protocol: WIDGET_PROTOCOL,
@@ -582,10 +669,10 @@ export function executeOpenThreadRequest(
 }
 
 const COMPOSER_SELECTORS = Object.freeze([
-  "textarea:not([disabled]):not([readonly])",
   '[contenteditable="true"]:not([aria-disabled="true"])',
   '[contenteditable=""]:not([aria-disabled="true"])',
   '[role="textbox"][contenteditable]:not([contenteditable="false"])',
+  'textarea:not([disabled]):not([readonly]):not(.xterm-helper-textarea)',
 ]);
 
 const SUBMIT_BUTTON_SELECTORS = Object.freeze([
@@ -1000,7 +1087,7 @@ function waitForEnabledSubmitAndClick(
     expectedText = "",
     originalText = "",
     restoreDraftOnSuccess = false,
-    timeoutMs = 300,
+    timeoutMs = 1500,
     onFailure = null,
     isAttached = () => true,
     canRestoreOnFailure = () => true,
@@ -1063,6 +1150,26 @@ export function createComposerBridge({
   windowImpl = globalThis.window ?? null,
 } = {}) {
   const seenSendRequestIds = new Set();
+  const directSendEntries = new Map();
+
+  function getDirectSendEntry(requestId) {
+    if (!requestId) return null;
+    return directSendEntries.get(requestId) ?? null;
+  }
+
+  function setDirectSendEntry(requestId, entry) {
+    if (!requestId) return;
+    directSendEntries.set(requestId, entry);
+    if (directSendEntries.size > MAX_REMEMBERED_SEND_IDS) {
+      const oldest = directSendEntries.keys().next().value;
+      if (oldest !== undefined) directSendEntries.delete(oldest);
+    }
+  }
+
+  function deleteDirectSendEntry(requestId) {
+    if (!requestId) return;
+    directSendEntries.delete(requestId);
+  }
   const composerQueues = new WeakMap();
   const composerGenerations = new WeakMap();
 
@@ -1255,6 +1362,11 @@ export function createComposerBridge({
     draft,
     send,
     hasSeenSendId: (requestId) => Boolean(requestId && seenSendRequestIds.has(requestId)),
+    rememberSendId,
+    forgetSendId,
+    getDirectSendEntry,
+    setDirectSendEntry,
+    deleteDirectSendEntry,
   };
 }
 
@@ -1346,6 +1458,8 @@ export function deliverComposerMessage({
   documentImpl = globalThis.document ?? null,
   windowImpl = globalThis.window ?? null,
   openThread = getHostOpenThreadHandler(),
+  directSend = getHostDirectSendHandler(),
+  allowSilentCrossThread = false,
   resolveThreadId = null,
   mountTimeoutMs = 5000,
   pollIntervalMs = 50,
@@ -1361,13 +1475,126 @@ export function deliverComposerMessage({
     return { ok: false, error: valid.error };
   }
 
-  if (isSend && valid.value.requestId && bridge.hasSeenSendId?.(valid.value.requestId)) {
-    return { ok: false, error: "duplicate_request" };
-  }
+  const runDirectSend = (envId, tid, fallbackToDomFn) => {
+    const reqId = valid.value.requestId;
+    const directTargetKey = `${envId}:${tid}`;
+    const entryKey = buildDirectSendKey(source, directTargetKey, reqId);
+    const prevEntry = entryKey ? bridge.getDirectSendEntry?.(entryKey) : null;
+    if (prevEntry) {
+      if (prevEntry.text !== valid.value.text) {
+        return { ok: false, error: "duplicate_request" };
+      }
+      if (prevEntry.status === "pending" && prevEntry.promise) {
+        return prevEntry.promise;
+      }
+      if (prevEntry.status === "ok" && prevEntry.result) {
+        return Promise.resolve(prevEntry.result);
+      }
+    } else if (reqId && bridge.hasSeenSendId?.(reqId)) {
+      return { ok: false, error: "duplicate_request" };
+    }
+
+    const commandId = prevEntry?.status === "ambiguous_error" && prevEntry.commandId
+      ? prevEntry.commandId
+      : makeDirectSendId("cmd");
+    const messageId = prevEntry?.status === "ambiguous_error" && prevEntry.messageId
+      ? prevEntry.messageId
+      : makeDirectSendId("msg");
+
+    const promise = Promise.resolve()
+      .then(() => directSend({
+        environmentId: envId,
+        threadId: tid,
+        text: valid.value.text,
+        mode: valid.value.mode,
+        requestId: reqId,
+        commandId,
+        messageId,
+      }))
+      .then((res) => {
+        if (res && typeof res === "object" && res.fallbackToDom === true && typeof fallbackToDomFn === "function") {
+          bridge.deleteDirectSendEntry?.(entryKey);
+          return fallbackToDomFn();
+        }
+        if (res && typeof res === "object" && res.ok === true) {
+          const okResult = { ok: true, action: "send" };
+          if (entryKey) {
+            bridge.setDirectSendEntry?.(entryKey, {
+              status: "ok",
+              result: okResult,
+              text: valid.value.text,
+              commandId,
+              messageId,
+            });
+          }
+          return okResult;
+        }
+        const error = res && typeof res === "object" && typeof res.error === "string" && res.error.trim()
+          ? res.error.trim()
+          : "Delivery failed";
+        if (entryKey) {
+          if (isAmbiguousDeliveryError(res)) {
+            bridge.setDirectSendEntry?.(entryKey, {
+              status: "ambiguous_error",
+              text: valid.value.text,
+              commandId,
+              messageId,
+            });
+          } else {
+            bridge.deleteDirectSendEntry?.(entryKey);
+          }
+        }
+        return { ok: false, error };
+      })
+      .catch((err) => {
+        const error = err instanceof Error && err.message ? err.message : String(err ?? "Delivery failed");
+        if (entryKey) {
+          if (isAmbiguousDeliveryError(err)) {
+            bridge.setDirectSendEntry?.(entryKey, {
+              status: "ambiguous_error",
+              text: valid.value.text,
+              commandId,
+              messageId,
+            });
+          } else {
+            bridge.deleteDirectSendEntry?.(entryKey);
+          }
+        }
+        return { ok: false, error };
+      });
+
+    if (entryKey) {
+      bridge.setDirectSendEntry?.(entryKey, {
+        status: "pending",
+        promise,
+        text: valid.value.text,
+        commandId,
+        messageId,
+      });
+    }
+    return promise;
+  };
 
   if (!hasExplicitComposerTarget(data)) {
+    const domSend = () => bridge.send({
+      source,
+      text: valid.value.text,
+      mode: valid.value.mode,
+      requestId: valid.value.requestId,
+    });
+    if (
+      isSend &&
+      typeof directSend === "function" &&
+      owningChatKey &&
+      !isHostDraftChatKey(owningChatKey)
+    ) {
+      const parsedOwner = parseChatKey(owningChatKey);
+      if (parsedOwner) {
+        return runDirectSend(parsedOwner.environmentId, parsedOwner.threadId, domSend);
+      }
+    }
     return isSend
-      ? bridge.send({ source, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId })
+      ? domSend()
       : bridge.draft({ source, text: valid.value.text, mode: valid.value.mode, requestId: valid.value.requestId });
   }
 
@@ -1396,6 +1623,29 @@ export function deliverComposerMessage({
 
   if (!targetChatKey || !environmentId || !threadId) {
     return { ok: false, error: "target thread could not be resolved" };
+  }
+
+  const isSameThread = Boolean(owningChatKey && owningChatKey === targetChatKey);
+  const canUseDirectSend =
+    isSend &&
+    typeof directSend === "function" &&
+    !isHostDraftChatKey(targetChatKey) &&
+    (isSameThread || Boolean(allowSilentCrossThread));
+
+  // Prefer native host RPC delivery when available and permitted: sends directly
+  // without DOM execCommand, focus stealing, draft clobbering, or iframe reloads.
+  // Sandboxed cards targeting a different thread keep visible openThread navigation.
+  if (canUseDirectSend) {
+    const domFallback = isSameThread
+      ? () => bridge.send({
+          source,
+          targetChatKey,
+          text: valid.value.text,
+          mode: valid.value.mode,
+          requestId: valid.value.requestId,
+        })
+      : null;
+    return runDirectSend(environmentId, threadId, domFallback);
   }
 
   // If the target matches the owning pane or is already mounted and visible, deliver directly.

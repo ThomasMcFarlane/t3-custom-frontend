@@ -87,7 +87,8 @@ def main(argv=None):
         trialRouteKey=e.trialRouteThreadKey??l,
         trialActiveKey=resolveActiveHighlightKey(e.trialRouteThreadKey,l,{inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys,renderedThreadKeys:trialRenderedThreadKeys}),
         trialExpandOrch=thread=>{const grp=trialOrchestratorGroupsByKey.get(RX(thread));return grp?[thread,...grp.visibleChildren.map(c=>c.thread)]:[thread];},
-        trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,trialRouteKey)||Boolean(trialOrchestratorGroupsByKey.get(key)?.hasActiveDescendant))).flatMap(({thread})=>trialExpandOrch(thread));}),L;''',
+        trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,trialRouteKey)||Boolean(trialOrchestratorGroupsByKey.get(key)?.hasActiveDescendant))).flatMap(({thread})=>trialExpandOrch(thread));}),
+        _trialPruneSelected=(0,Z.useEffect)(()=>{pruneSelectedThreadKeys(trialRenderedThreadKeys);},[trialRenderedThreadKeys]),L;''',
     )
     replace_once('ne=[...M,...te===null?', 'ne=[...(trialInboxThread?[trialInboxThread]:[]),...trialCustomVisible,...M.flatMap(trialExpandOrch),...te===null?')
     replace_once(
@@ -108,8 +109,8 @@ def main(argv=None):
     )
     assert code.count('Gn.length+qn.length+Jn.length+Yn.length') == 2
     code = code.replace('Gn.length+qn.length+Jn.length+Yn.length', '(trialInboxThread?1:0)+trialCustomGroupThreads.size+Gn.length+qn.length+Jn.length+Yn.length')
-    replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",trialSections.hoverFlushNonce??0,[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...trialVisibleChildKeys(g.visibleChildren)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.order),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),JSON.stringify(trialSections.sectionSortModes),...yo.slice(1)].join(`\\0`)')
-    replace_once('let Do=Eo.join(`:`)', 'let Do=[trialSections.hoverFlushNonce??0,JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),JSON.stringify(trialSections.sectionSortModes),...Eo].join(`:`)')
+    replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...trialVisibleChildKeys(g.visibleChildren)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.order),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),JSON.stringify(trialSections.sectionSortModes),...yo.slice(1)].join(`\\0`)')
+    replace_once('let Do=Eo.join(`:`)', 'let Do=[trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),JSON.stringify(trialSections.sectionSortModes),...Eo].join(`:`)')
     replace_once('s=r||!o?hY:gY,c;', 's=r==="all"?trialOrchestratorSortDisabled:r||!o?hY:gY,c;')
     # In xse, apply per-group "Hide 'Orchestrator' suffix" and widget_attention needs_input
     # pending indicator AFTER dg() resolves the live store thread so rows staying in a
@@ -154,8 +155,8 @@ def main(argv=None):
                  'trialSuppressSubagentPending:Boolean(trialSuppressSubagentPending),'
                  'trialNeedsInput:trialAllPendingKeys.has(i),')
     replace_once('onThreadClick:ea,onThreadActivate:Ii,onStartRename:Ji,',
-                 'onThreadClick:(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))?(...x)=>(selectPendingThread(t),ea(...x)):ea,'
-                 'onThreadActivate:(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))?(...x)=>(selectPendingThread(t),Ii(...x)):Ii,'
+                 'onThreadClick:(...x)=>{if(inTrialShelf!=="inbox"&&isMultiSelectMode()){x[0]?.preventDefault?.();toggleThreadSelected(i);return;}if(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))selectPendingThread(t);return ea(...x);},'
+                 'onThreadActivate:(...x)=>{if(inTrialShelf!=="inbox"&&isMultiSelectMode()){toggleThreadSelected(i);return;}if(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))selectPendingThread(t);return Ii(...x);},'
                  'onStartRename:(ref,_title)=>Ji(ref,t.title),')
     replace_once('onSettle:ia,onActionSweepStart:Ka,onUnsettle:ma,onSnooze:Xo,onUnsnooze:ga,onUnpin:Xa,',
                  'onSettle:(...x)=>(notifySidebarUserAction(),ia(...x)),'

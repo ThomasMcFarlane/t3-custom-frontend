@@ -46,11 +46,11 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   flex: none;
   -webkit-app-region: drag;
 }
-.t3-split-chrome { pointer-events: none; z-index: 1; }
+.t3-split-chrome { pointer-events: none; z-index: 2; }
 [data-t3-split-dragging] .t3-split-chrome { pointer-events: auto; }
 .t3-split-divider {
   position: absolute;
-  z-index: 2;
+  z-index: 3;
   background: transparent;
   touch-action: none;
 }
@@ -356,12 +356,136 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   background-size: var(--surface-grain-size);
 }
 .t3-section-pinned {
-  top: calc(var(--t3-inbox-offset, 0px) + var(--t3-sticky-top-index, 0) * var(--t3-section-header-h, 2rem));
+  top: calc(var(--t3-inbox-offset, 0px) + var(--t3-multiselect-offset, 0px) + var(--t3-sticky-top-index, 0) * var(--t3-section-header-h, 2rem));
   z-index: calc(20 + var(--t3-pinned-header-count, 0) - var(--t3-sticky-top-index, 0));
 }
 .t3-section-flow-sticky {
-  top: calc(var(--t3-inbox-offset, 0px) + var(--t3-pinned-header-count, 0) * var(--t3-section-header-h, 2rem));
+  top: calc(var(--t3-inbox-offset, 0px) + var(--t3-multiselect-offset, 0px) + var(--t3-pinned-header-count, 0) * var(--t3-section-header-h, 2rem));
   z-index: 10;
+}
+
+/* Multi-select mode: sticky selection toolbar, row checkboxes, selection highlight, and bulk drag badge. */
+.t3-multi-select-toolbar {
+  position: sticky;
+  top: var(--t3-inbox-offset, 0px);
+  z-index: calc(24 + var(--t3-pinned-header-count, 0));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  height: var(--t3-multiselect-height, 2rem);
+  margin-inline: calc(-1 * var(--sidebar-content-inset, 0.5rem));
+  padding: 2px calc(var(--sidebar-content-inset, 0.5rem) + 0.25rem);
+  overflow-x: clip;
+  background-color: var(--sidebar);
+  background-image: linear-gradient(
+    color-mix(in srgb, var(--ring) 12%, transparent),
+    color-mix(in srgb, var(--ring) 12%, transparent)
+  ), var(--surface-grain);
+  background-repeat: no-repeat, repeat;
+  background-size: auto, var(--surface-grain-size);
+  border-bottom: 1px solid color-mix(in srgb, var(--ring) 35%, var(--border));
+}
+.t3-multi-select-count {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.t3-multi-select-clear-btn {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.t3-multi-select-clear-btn:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.t3-multi-select-clear-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -1px;
+}
+.t3-thread-drag-host.t3-thread-selectable {
+  display: flex;
+  align-items: center;
+}
+.t3-thread-select-checkbox {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  margin: 0 4px 0 6px;
+  padding: 0;
+  border: 1.5px solid color-mix(in srgb, var(--muted-foreground) 65%, var(--border));
+  border-radius: 4px;
+  background: var(--background);
+  color: var(--primary-foreground, var(--background));
+  cursor: pointer;
+  transition: background-color 100ms ease, border-color 100ms ease;
+}
+.t3-thread-select-checkbox:hover {
+  border-color: var(--ring);
+}
+.t3-thread-select-checkbox:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.t3-thread-select-checkbox-checked {
+  border-color: var(--primary, var(--ring));
+  background: var(--primary, var(--ring));
+}
+.t3-thread-select-check-svg {
+  display: block;
+  width: 11px;
+  height: 11px;
+}
+.t3-thread-selected {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ring) 14%, transparent);
+}
+.t3-multi-drag-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border: 1px solid var(--ring);
+  border-radius: 999px;
+  background: var(--popover, var(--background));
+  color: var(--popover-foreground, var(--foreground));
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 6px 18px color-mix(in srgb, #000 28%, transparent);
+  pointer-events: none;
+}
+[data-t3-thread-drop-count] {
+  position: relative;
+}
+[data-t3-thread-drop-count]::after {
+  content: attr(data-t3-thread-drop-count);
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--primary, var(--ring));
+  color: var(--primary-foreground, var(--background));
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  pointer-events: none;
 }
 
 /* Custom sidebar groups, per-group pinned threads, and thread drag-and-drop overrides. */

@@ -43,11 +43,18 @@ export function compactText(text, maxLength = 0) {
 export function isSafeIconUrl(url) {
   if (typeof url !== "string") return false;
   const trimmed = url.trim();
-  return (
-    trimmed.length > 0 &&
-    !UNSAFE_ID_PATTERN.test(trimmed) &&
-    SAFE_ICON_URL_PATTERN.test(trimmed)
-  );
+  if (!trimmed || UNSAFE_ID_PATTERN.test(trimmed) || !SAFE_ICON_URL_PATTERN.test(trimmed)) {
+    return false;
+  }
+  if (!trimmed.toLowerCase().startsWith("data:")) {
+    const pathEnd = trimmed.search(/[?#]/);
+    const pathOnly = pathEnd === -1 ? trimmed : trimmed.slice(0, pathEnd);
+    const basename = pathOnly.slice(pathOnly.lastIndexOf("/") + 1).toLowerCase();
+    if (basename === "project-favicon-missing") {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function normaliseMarkerState(state) {

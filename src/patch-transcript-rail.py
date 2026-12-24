@@ -30,6 +30,7 @@ def _inject_named_import(code: str, pattern: re.Pattern[str], symbol: str, alias
 def transform_timeline_bundle(code: str) -> str:
     """Mount T3TranscriptRail in ReadOnlyThreadTimeline and tag html-render rows."""
     code = _inject_named_import(code, PIERRE_IMPORT_RE, "db", "trialRailProjects", "PierreEntryIcon")
+    code = _inject_named_import(code, PIERRE_IMPORT_RE, "Mb", "trialRailThreads", "PierreEntryIcon")
     code = _inject_named_import(code, OWNER_IMPORT_RE, "qa", "trialRailFaviconCache", "ownerWindow")
     code = _inject_named_import(code, OWNER_IMPORT_RE, "Zr", "trialRailFaviconAtom", "ownerWindow")
     code = _inject_named_import(code, OWNER_IMPORT_RE, "aD", "trialRailAtomRegistry", "ownerWindow")
@@ -61,9 +62,10 @@ def transform_timeline_bundle(code: str) -> str:
     replacement = (
         f"let {var_name}=(0,{jsx_ns}.jsx)(T3TranscriptRail,{{"
         f"React:$,jsx:{jsx_ns}.jsx,"
-        f"railRef:Fi,containerRef:co,listRef:N,rows:or,threadKey:jt||K,"
+        f"railRef:Fi,containerRef:co,listRef:N,rows:or,"
+        f'threadKey:(typeof e.displayThreadKey==="string"&&e.displayThreadKey)||(typeof e.routeThreadKey==="string"&&e.routeThreadKey)||(typeof K==="string"&&K)||"",'
         f"activeThreadEnvironmentId:e.activeThreadEnvironmentId,"
-        f"projectsAtom:trialRailProjects.projectsAtom,threadShellsAtom:ea.threadShellsAtom,"
+        f"projectsAtom:trialRailProjects.projectsAtom,threadShellsAtom:trialRailThreads.threadShellsAtom,"
         f"useAtomValue:sr,faviconCache:trialRailFaviconCache,"
         f"faviconAtomFamily:trialRailFaviconAtom,atomRegistry:trialRailAtomRegistry,"
         f"onBeforeJump:Wr,onWheel:ys}});"

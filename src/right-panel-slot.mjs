@@ -207,6 +207,7 @@ export async function handleRightPanelMessage(event, {
         documentImpl,
         windowImpl,
         openThread: openThreadHandler === undefined ? getHostOpenThreadHandler() : openThreadHandler,
+        allowSilentCrossThread: true,
         resolveThreadId: resolveThreadId ?? getHostThreadIdResolver(),
       });
     } catch (err) {

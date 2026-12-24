@@ -748,7 +748,7 @@ class PatcherTests(unittest.TestCase):
             'import{Mb as ea}from"./PierreEntryIcon-D4B9lXOK.js";'
             'function z2(e){return(0,Z.jsx)(`div`,{className:`html-preview-lane min-w-0 px-1`,'
             'children:(0,Z.jsx)(Hy,{htmlRender:n.htmlRender})})}'
-            'function L3(){let t=[];'
+            'function L3(e){let t=[],ea=(0,$.useRef)(null);'
             'let Is;t[471]!==ys||t[472]!==mi||t[473]!==Ni||t[474]!==Tr||t[475]!==_n||t[476]!==Fs?'
             '(Is=(0,Z.jsx)(c1,{ref:Fi,items:Tr,hasPersistentGutter:mi,hitStrip:Ni,stripMap:_n,onWheel:ys,onSelect:Fs}),'
             't[471]=ys,t[472]=mi,t[473]=Ni,t[474]=Tr,t[475]=_n,t[476]=Fs,t[477]=Is):Is=t[477];return Is;}'
@@ -756,16 +756,60 @@ class PatcherTests(unittest.TestCase):
         transformed = ns["IMPORTS"] + ns["transform_timeline_bundle"](sample)
         self.assertIn('import {T3TranscriptRail} from "./t3-transcript-rail.mjs";', transformed)
         self.assertIn('db as trialRailProjects', transformed)
+        self.assertIn('Mb as trialRailThreads', transformed)
         self.assertIn('Zr as trialRailFaviconAtom', transformed)
         self.assertIn('aD as trialRailAtomRegistry', transformed)
+        self.assertIn('projectsAtom:trialRailProjects.projectsAtom', transformed)
+        self.assertIn('threadShellsAtom:trialRailThreads.threadShellsAtom', transformed)
+        self.assertNotIn('threadShellsAtom:ea.threadShellsAtom', transformed)
         self.assertIn('faviconAtomFamily:trialRailFaviconAtom', transformed)
         self.assertIn('atomRegistry:trialRailAtomRegistry', transformed)
-        self.assertIn('threadKey:jt||K', transformed)
+        self.assertIn(
+            'threadKey:(typeof e.displayThreadKey==="string"&&e.displayThreadKey)||(typeof e.routeThreadKey==="string"&&e.routeThreadKey)||(typeof K==="string"&&K)||""',
+            transformed,
+        )
+        self.assertNotIn('threadKey:jt||K', transformed)
         self.assertIn('qa as trialRailFaviconCache', transformed)
         self.assertIn('"data-html-render-row-id":n.id', transformed)
         self.assertIn('"data-html-render-attachment-id":n.htmlRender.attachmentId', transformed)
         self.assertIn('(0,Z.jsx)(T3TranscriptRail,{', transformed)
         self.assertNotIn('(0,Z.jsx)(c1,{', transformed)
+
+        # Verify no external/imported identifier passed into T3TranscriptRail is shadowed
+        # by a local declaration inside ReadOnlyThreadTimeline (regression for mo-z2zyvl
+        # where local `let ea=(0,$.useRef)(null)` shadowed `import{Mb as ea}`).
+        import re
+
+        l3_start = transformed.index("function L3(e){")
+        l3_body = transformed[l3_start:]
+        rail_call = re.search(r"\(0,Z\.jsx\)\(T3TranscriptRail,\{([^}]+)\}\)", l3_body)
+        self.assertIsNotNone(rail_call)
+        props_text = rail_call.group(1)
+        # Collect locally declared variable names in L3 before the T3TranscriptRail call.
+        local_decls = set(
+            re.findall(r"(?:let|const|var)\s+([A-Za-z_$][\w$]*)\s*=", l3_body[: rail_call.start()])
+        )
+        # Also catch comma-chained bindings such as `let t=[],ea=(0,$.useRef)(null);`.
+        for stmt in re.findall(r"(?:let|const|var)\s+([^;]+);", l3_body[: rail_call.start()]):
+            local_decls.update(re.findall(r"(?:^|,)\s*([A-Za-z_$][\w$]*)\s*=", stmt))
+        self.assertIn("ea", local_decls)
+
+        for prop_name in (
+            "projectsAtom",
+            "threadShellsAtom",
+            "useAtomValue",
+            "faviconCache",
+            "faviconAtomFamily",
+            "atomRegistry",
+        ):
+            m = re.search(rf"\b{prop_name}:([A-Za-z_$][\w$]*)", props_text)
+            self.assertIsNotNone(m, f"Missing prop {prop_name} in T3TranscriptRail call")
+            root_ident = m.group(1)
+            self.assertNotIn(
+                root_ident,
+                local_decls,
+                f"Prop {prop_name} references locally shadowed identifier {root_ident!r}",
+            )
 
         with tempfile.TemporaryDirectory() as tmp:
             mjs = Path(tmp) / "timeline.mjs"
@@ -1165,6 +1209,76 @@ assert.equal(toggles, 2);
 
         build_assets = (SRC / "build-assets.py").read_text()
         self.assertIn('"collapsed-links"', build_assets)
+
+    def test_mo_o57gki_multi_select_patchers_and_css(self):
+        patch_pending_src = (SRC / "patch-pending.py").read_text()
+        self.assertIn("isMultiSelectMode", patch_pending_src)
+        self.assertIn("toggleThreadSelected", patch_pending_src)
+        self.assertIn("executeBulkContextMenuAction", patch_pending_src)
+        self.assertIn("pruneSelectedThreadKeys", patch_pending_src)
+        self.assertIn('!e.startsWith(`trial:`)&&', patch_pending_src)
+        self.assertIn("VX(ths,isTriage,i)", patch_pending_src)
+        self.assertIn("await ts(ths,until)", patch_pending_src)
+        self.assertIn("coSettlingKeys:coKeys", patch_pending_src)
+        self.assertIn("!be(th.runtime)", patch_pending_src)
+        self.assertIn("res._tag===`Failure`", patch_pending_src)
+        self.assertIn("q.add(C_(", patch_pending_src)
+
+        build_assets_src = (SRC / "build-assets.py").read_text()
+        self.assertIn("trialSections.multiSelectMode", build_assets_src)
+        self.assertIn("trialSections.selectedThreadKeys", build_assets_src)
+        self.assertIn('inTrialShelf!=="inbox"&&isMultiSelectMode()', build_assets_src)
+        self.assertIn("pruneSelectedThreadKeys(trialRenderedThreadKeys)", build_assets_src)
+
+        css_src = (SRC / "chat-splits.css").read_text()
+        for selector in [
+            ".t3-multi-select-toolbar",
+            ".t3-multi-select-count",
+            ".t3-multi-select-clear-btn",
+            ".t3-thread-select-checkbox",
+            ".t3-thread-selected",
+            ".t3-multi-drag-badge",
+            "--t3-multiselect-offset",
+        ]:
+            self.assertIn(selector, css_src)
+        self.assertIn("overflow-x: clip;", css_src)
+
+    def test_patch_chat_wires_direct_send_handler(self):
+        chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_direct_send")
+        sample_chat = (
+            '{target:n,background:r}=e;'
+            'function fC(e){let t=(0,Q.c)(82);'
+            't[32]!==n.kind||t[33]!==n.threadRef?(!i&&!s&&a({to:`/`,replace:!0}),t[33]=n.threadRef,t[34]=K):0;'
+            'let q;t[72]!==i||t[73]!==ne?0:0;}'
+            'function HR(e){let t=(0,Q.c)(901);'
+            'reserveTitleBarControlInset:l,forceExpandedMobileComposer:u,embedded:d}=e;'
+            'threadId:n.threadRef.threadId,routeKind:`server`},e),t[68];'
+            'B5(ia,Hn,!_,Or.terminalOpen;'
+            'vf=()=>_||y?void 0:Ep(mf);'
+            'e=null,t.querySelector(`[data-mcp-app-fullscreen]`)!==null;'
+            'z5(_?null:Ji,we);function z5(e,t){'
+            'if(r.current=0,Y0(i)||O3(e.target)||Sy(i.document)!==null||M0(i.document)||t.current?.isModelPickerOpen())return;}'
+            'xT({enabled:!0});'
+            'if(Wc(t.target)&&t.target.closest(`[data-keybinding-capture]`))return;'
+            'if(t.key!==`Escape`||!n&&!e.enabled)return;'
+            't[779]!==Tu||t[780]!==jv||t[781]!==Mv||t[782]!==qv?'
+            '(Xv=(0,$.jsxs)(`div`,{ref:Tu,className:`relative z-10`,style:jv,children:[Mv,qv,Yv]}),'
+            't[779]=Tu,t[780]=jv,t[781]=Mv,t[782]=qv,t[783]=Xv):Xv=t[783];'
+            'let f0=d0;if(!qr){return null}'
+            'let p0=ia?(0,$.jsx)(Tw,{surface:$a,x:1}):null;'
+            'onAddSideChat:u_?x_:void 0,'
+            'case`subagents`:{let e;t[96]===r?e=t[97]:(e=xo(r),t[96]=r,t[97]=e);}'
+            't[101]=we):we=t[101],we});function nP(e){}'
+        )
+        patched = chat_splits.patch_chat(sample_chat)
+        self.assertIn('import {setHostDirectSendHandler,registerHostDraftChatKey} from "./t3-composer-bridge.mjs";', patched)
+        self.assertIn('setHostDirectSendHandler(async({environmentId:envId,threadId:tid,text,commandId:cid,messageId:mid})=>{', patched)
+        self.assertIn('registerHostDraftChatKey(O)', patched)
+        self.assertIn('fallbackToDom:!0', patched)
+        self.assertIn('dispatchMode:`queue`', patched)
+        self.assertIn('RpcClientError', patched)
+        self.assertIn('EnvironmentRpcUnavailableError', patched)
+        self.assertIn('ambiguous:!0', patched)
 
 
 if __name__ == "__main__":

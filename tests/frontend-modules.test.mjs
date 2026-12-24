@@ -39,6 +39,9 @@ import {
   applyManualThreadOrder,
   applyOrchestratorDisplayTitle,
   assignThreadToCustomGroup,
+  assignThreadsToCustomGroup,
+  bulkThreadDragType,
+  clearThreadSelection,
   closeIconPickerForCustomGroup,
   closeRenameCustomGroup,
   closeSectionMenu,
@@ -53,7 +56,11 @@ import {
   customHeaderKey,
   customSectionId,
   deleteCustomGroup,
+  deselectThreadKey,
+  enterMultiSelectMode,
   everythingRows,
+  executeBulkContextMenuAction,
+  exitMultiSelectMode,
   formatOrchestratorDisplayTitle,
   freezeSidebarPendingGroups,
   getCustomGroupForThread,
@@ -61,21 +68,27 @@ import {
   getGroupIconId,
   getPinnedThreadsForSection,
   getQualifyingSidebarSections,
+  getSelectedThreadCount,
+  getSelectedThreadKeys,
   getSidebarState,
   getThreadOrderForSection,
+  handleMultiSelectKeyDown,
   hideOrchestratorSuffixKey,
   inboxTopRow,
   inboxTrayIcon,
   isGroupPinned,
   isInboxThread,
+  isMultiSelectMode,
   isNestedChildShelf,
   isOrchestratorThread,
   isSectionCompact,
   isSidebarHoverFrozen,
   isSubagentThread,
   isThreadPinnedInGroup,
+  isThreadSelected,
   legacyOrchestratorExpandedKey,
   moveSection,
+  multiSelectToolbarRow,
   nestedChildCardLayout,
   openIconPickerForCustomGroup,
   openRenameCustomGroup,
@@ -85,6 +98,7 @@ import {
   orchestratorGroupsKey,
   orchestratorParentRow,
   orderSidebarSections,
+  pruneSelectedThreadKeys,
   buildProjectLookup,
   createOrchestratorProjectMatcher,
   extractWorkspaceBasename,
@@ -93,7 +107,9 @@ import {
   matchOrchestratorByProject,
   normaliseProjectName,
   partitionSidebarThreads,
+  performBulkThreadDropIntoSection,
   pinThreadInGroup,
+  pinThreadsInGroups,
   pinnedGroupsKey,
   pinnedSection,
   pinnedThreadsKey,
@@ -110,6 +126,7 @@ import {
   sectionIconSvg,
   sectionIds,
   sectionMenuPopoverStyle,
+  selectThreadKey,
   setCustomGroupIcon,
   setNativeThreadDropHandler,
   setSectionCompact,
@@ -118,6 +135,10 @@ import {
   shouldHideOrchestratorSuffix,
   sortThreadsOrchestratorFirst,
   subagentToggleRow,
+  threadSelectionCheckbox,
+  toggleThreadSelected,
+  unassignThreadsFromCustomGroup,
+  unpinThreadsInGroups,
   subagentsExpandedKey,
   threadDragType,
   threadDragWrap,
@@ -460,17 +481,17 @@ test("custom groups support CRUD, localStorage persistence, and thread drag-and-
     assert.equal(Array.isArray(customRow.props.children.props.children), false);
     assert.equal(customRow.props.children.props.children.props.className, "t3-custom-thread-main");
 
-    // Right-click context menu prepends "Pin in group" (replacing native "Pin") and appends "Move to group" + "Remove from <group name>".
+    // Right-click context menu prepends "Pin in group" (replacing native "Pin") and appends "Move to group" + "Remove from <group name>" + "Select".
     const baseMenu = [{ id: "pin", label: "Pin" }, { id: "rename", label: "Rename" }];
     const withRemove = appendCustomGroupContextMenu(baseMenu, "e1:t-42", { sectionId: customSectionId(created.id) });
-    assert.deepEqual(withRemove.map((i) => i.id), ["trial:pin-in-group", "rename", "trial:move-to-group", "trial:unassign-custom-group"]);
+    assert.deepEqual(withRemove.map((i) => i.id), ["trial:pin-in-group", "rename", "trial:move-to-group", "trial:unassign-custom-group", "trial:select"]);
     assert.equal(withRemove[0].label, "Pin in group");
     assert.deepEqual(withRemove[3], {
       id: "trial:unassign-custom-group",
       label: "Remove from Incident Room",
     });
     const unassignedMenu = appendCustomGroupContextMenu(baseMenu, "e1:unassigned", { sectionId: "everything" });
-    assert.deepEqual(unassignedMenu.map((i) => i.id), ["trial:pin-in-group", "rename", "trial:move-to-group"]);
+    assert.deepEqual(unassignedMenu.map((i) => i.id), ["trial:pin-in-group", "rename", "trial:move-to-group", "trial:select"]);
     assert.equal(getCustomGroupForThread("e1:t-42")?.name, "Incident Room");
 
     // Unassigning via context menu action removes override back to default.
@@ -2616,7 +2637,7 @@ test("mo-mwk1xe req 6 & 7: 4+ pinned groups including Snoozed stack cleanly with
     // CSS guarantees pinned z-index >= 21 > flow-sticky z-index 10, and footer right-anchors Create group.
     const css = readFileSync(new URL("../src/chat-splits.css", import.meta.url), "utf8");
     assert.match(css, /\.t3-section-pinned\s*\{[^}]*z-index:\s*calc\(20 \+ var\(--t3-pinned-header-count, 0\) - var\(--t3-sticky-top-index, 0\)\);/);
-    assert.match(css, /\.t3-section-flow-sticky\s*\{[^}]*top:\s*calc\(var\(--t3-inbox-offset, 0px\) \+ var\(--t3-pinned-header-count, 0\) \* var\(--t3-section-header-h, 2rem\)\);[^}]*z-index:\s*10;/);
+    assert.match(css, /\.t3-section-flow-sticky\s*\{[^}]*top:\s*calc\(var\(--t3-inbox-offset, 0px\) \+ var\(--t3-multiselect-offset, 0px\) \+ var\(--t3-pinned-header-count, 0\) \* var\(--t3-section-header-h, 2rem\)\);[^}]*z-index:\s*10;/);
     assert.match(css, /\.t3-footer-new-group-item\s*\{[^}]*order:\s*999;[^}]*margin-left:\s*auto;/);
     assert.match(css, /:has\(\[data-sidebar-update\], \[data-host-pressure\]\)\s*>\s*\.t3-footer-new-group-item\s*\{[^}]*margin-left:\s*0;/);
   });
@@ -5390,4 +5411,726 @@ test("mo-7cd6z7 R1 minor cleanups: all category icon IDs exist in ICON_SHAPES an
     assert.equal(assignThreadToCustomGroup("hq0:t-pin", games.id), true);
     assert.equal(isThreadPinnedInGroup("everything", "hq0:t-pin"), false);
   });
+});
+
+test("mo-o57gki: entering/exiting multi-select mode, toggling checkboxes, Clear button, and Esc key", () => {
+  withMemoryStorage(() => {
+    const jsx = (type, props, key) => ({ type, props, key });
+
+    // Inactive by default.
+    assert.equal(isMultiSelectMode(), false);
+    assert.deepEqual(getSelectedThreadKeys(), []);
+    assert.equal(getSelectedThreadCount(), 0);
+
+    // Enter multi-select mode with first thread selected.
+    assert.equal(enterMultiSelectMode("hq0:t1"), true);
+    assert.equal(isMultiSelectMode(), true);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:t1"]);
+    assert.equal(isThreadSelected("hq0:t1"), true);
+    assert.equal(isThreadSelected("hq0:t2"), false);
+
+    // Clicking checkbox on another thread toggles it into selection without bubbling.
+    let stopped = false;
+    let prevented = false;
+    const cb2 = threadSelectionCheckbox(jsx, "hq0:t2", isThreadSelected("hq0:t2"));
+    assert.ok(cb2);
+    assert.equal(cb2.props["aria-checked"], false);
+    cb2.props.onClick({
+      stopPropagation() { stopped = true; },
+      preventDefault() { prevented = true; },
+    });
+    assert.equal(stopped, true);
+    assert.equal(prevented, true);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:t1", "hq0:t2"]);
+    assert.equal(getSelectedThreadCount(), 2);
+
+    // Checked checkbox renders checkmark svg and aria-checked=true.
+    const cb2Checked = threadSelectionCheckbox(jsx, "hq0:t2", isThreadSelected("hq0:t2"));
+    assert.equal(cb2Checked.props["aria-checked"], true);
+    assert.match(cb2Checked.props.className, /t3-thread-select-checkbox-checked/);
+
+    // Toolbar shows "2 selected" and Clear button exits multi-select mode.
+    const toolbar = multiSelectToolbarRow(jsx, getSelectedThreadCount());
+    assert.ok(toolbar);
+    assert.equal(toolbar.props["data-t3-multi-select-toolbar"], "true");
+    assert.equal(toolbar.props.children[0].props.children, "2 selected");
+    const clearBtn = toolbar.props.children[1];
+    clearBtn.props.onClick({ stopPropagation() {}, preventDefault() {} });
+    assert.equal(isMultiSelectMode(), false);
+    assert.deepEqual(getSelectedThreadKeys(), []);
+
+    // Deselecting the last selected thread auto-exits multi-select mode.
+    enterMultiSelectMode("hq0:t1");
+    selectThreadKey("hq0:t2");
+    assert.equal(deselectThreadKey("hq0:t1"), true);
+    assert.equal(isMultiSelectMode(), true);
+    assert.equal(deselectThreadKey("hq0:t2"), true);
+    assert.equal(isMultiSelectMode(), false);
+
+    // Esc key exits multi-select mode via handleMultiSelectKeyDown (unless inside an input or menu).
+    enterMultiSelectMode("hq0:t3");
+    let escPrevented = false;
+    assert.equal(handleMultiSelectKeyDown({
+      key: "Escape",
+      target: { tagName: "INPUT" },
+      preventDefault() { escPrevented = true; },
+    }), false);
+    assert.equal(isMultiSelectMode(), true);
+    assert.equal(handleMultiSelectKeyDown({
+      key: "Escape",
+      target: { tagName: "DIV" },
+      preventDefault() { escPrevented = true; },
+    }), true);
+    assert.equal(escPrevented, true);
+    assert.equal(isMultiSelectMode(), false);
+
+    // toggleThreadSelected works for toggling in and out.
+    enterMultiSelectMode("hq0:t4");
+    assert.equal(toggleThreadSelected("hq0:t5"), true);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:t4", "hq0:t5"]);
+    assert.equal(toggleThreadSelected("hq0:t5"), false);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:t4"]);
+    assert.equal(clearThreadSelection(), true);
+    assert.equal(isMultiSelectMode(), false);
+  });
+});
+
+test("mo-o57gki: multi-select UI injects sticky toolbar, row checkboxes, and leaves normal mode unchanged", () => {
+  withMemoryStorage(() => {
+    const jsx = (type, props, key) => ({ type, props, key });
+    const fakeReact = {
+      cloneElement: (el, props) => ({ ...el, props: { ...el.props, ...props } }),
+      createElement: (type, props, ...children) => ({
+        type,
+        props: { ...(props ?? {}), children: children.length <= 1 ? children[0] : children },
+        key: props?.key ?? null,
+      }),
+    };
+
+    const header = (key) => ({ key, props: { className: "base" } });
+    const row = (key) => ({ key, props: {} });
+    const inboxRow = { key: "trial-inbox-row", props: { className: "t3-inbox-row" } };
+
+    // When multi-select mode is inactive: no toolbar, --t3-multiselect-offset is 0px, no checkbox on rows.
+    const stateOff = getSidebarState();
+    const orderedOff = orderSidebarSections(
+      fakeReact,
+      [inboxRow, header("everything-else-header"), row("e1")],
+      stateOff.order,
+      stateOff.pinnedGroups,
+      stateOff.customGroups.groups,
+    );
+    assert.equal(orderedOff.some((el) => el?.key === "t3-multi-select-toolbar"), false);
+    const hdrOff = orderedOff.find((el) => el?.key === "everything-else-header");
+    assert.equal(hdrOff.props.style["--t3-multiselect-offset"], "0px");
+    const wrappedOff = threadDragWrap(jsx, "hq0:t1", "row-child", { sectionId: "everything" });
+    assert.equal(wrappedOff.props["data-t3-thread-selected"], undefined);
+    assert.equal(Array.isArray(wrappedOff.props.children), false);
+
+    // When multi-select mode is active: sticky toolbar inserted after Inbox, --t3-multiselect-offset set, rows get checkboxes.
+    enterMultiSelectMode("hq0:t1");
+    const stateOn = getSidebarState();
+    const orderedOn = orderSidebarSections(
+      fakeReact,
+      [inboxRow, header("everything-else-header"), row("e1")],
+      stateOn.order,
+      stateOn.pinnedGroups,
+      stateOn.customGroups.groups,
+    );
+    assert.equal(orderedOn[0].key, "trial-inbox-row");
+    assert.equal(orderedOn[1].key, "t3-multi-select-toolbar");
+    const hdrOn = orderedOn.find((el) => el?.key === "everything-else-header");
+    assert.equal(hdrOn.props.style["--t3-multiselect-offset"], "var(--t3-multiselect-height, 2rem)");
+
+    const wrappedSelected = threadDragWrap(jsx, "hq0:t1", "row-child", { sectionId: "everything" });
+    assert.equal(wrappedSelected.props["data-t3-thread-selected"], "true");
+    assert.match(wrappedSelected.props.className, /t3-thread-selectable/);
+    assert.match(wrappedSelected.props.className, /t3-thread-selected/);
+    assert.equal(Array.isArray(wrappedSelected.props.children), true);
+    assert.equal(wrappedSelected.props.children[0].props["data-t3-thread-select-checkbox"], "hq0:t1");
+
+    const wrappedUnselected = threadDragWrap(jsx, "hq0:t2", "row-child", { sectionId: "everything" });
+    assert.equal(wrappedUnselected.props["data-t3-thread-selected"], "false");
+    assert.match(wrappedUnselected.props.className, /t3-thread-selectable/);
+    assert.doesNotMatch(wrappedUnselected.props.className, /t3-thread-selected/);
+    assert.equal(wrappedUnselected.props.children[0].props["data-t3-thread-select-checkbox"], "hq0:t2");
+
+    // Inbox row never renders a selection checkbox.
+    const inboxWrapped = threadDragWrap(jsx, "hq0:inbox", "inbox-child", { sectionId: "inbox" });
+    assert.equal(Array.isArray(inboxWrapped.props.children), false);
+
+    exitMultiSelectMode();
+  });
+});
+
+test("mo-o57gki: bulk drag-and-drop moves all selected threads into a custom group or out to Everything else", () => {
+  withMemoryStorage(() => {
+    const jsx = (type, props, key) => ({ type, props, key });
+    const grp = createCustomGroup("Ops");
+    const grpSec = customSectionId(grp.id);
+
+    const makeDragTransfer = () => {
+      const data = new Map();
+      return {
+        effectAllowed: "",
+        dropEffect: "",
+        get types() { return [...data.keys()]; },
+        setData(k, v) { data.set(k, String(v)); },
+        getData(k) { return data.get(k) ?? ""; },
+        setDragImage() {},
+      };
+    };
+
+    // Enter multi-select with 3 selected threads.
+    enterMultiSelectMode("hq0:t1");
+    selectThreadKey("hq0:t2");
+    selectThreadKey("hq0:t3");
+
+    // Start drag on a selected thread -> carries all 3 keys via bulkThreadDragType.
+    const dt = makeDragTransfer();
+    const rowEl = threadDragWrap(jsx, "hq0:t2", "child", { sectionId: "everything" });
+    const dragStartTarget = { dataset: {} };
+    rowEl.props.onDragStart({
+      dataTransfer: dt,
+      currentTarget: dragStartTarget,
+      stopPropagation() {},
+    });
+    assert.deepEqual(JSON.parse(dt.getData(bulkThreadDragType)), ["hq0:t1", "hq0:t2", "hq0:t3"]);
+
+    // Drop onto custom group header -> all 3 threads assigned to Ops in one operation.
+    const headerNode = sectionDragWrap(jsx, grpSec, "Ops header", { pinned: false, customGroupId: grp.id });
+    const headerTarget = { dataset: {} };
+    headerNode.props.onDragOver({
+      dataTransfer: dt,
+      currentTarget: headerTarget,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    assert.equal(headerTarget.dataset.t3ThreadDrop, "into");
+    assert.equal(headerTarget.dataset.t3ThreadDropCount, "3");
+    headerNode.props.onDrop({
+      dataTransfer: dt,
+      currentTarget: headerTarget,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    assert.equal(getSidebarState().customGroups.assignments["hq0:t1"], grp.id);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:t2"], grp.id);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:t3"], grp.id);
+
+    // Drop all 3 threads out to "everything" -> unassigns all 3 and invokes native drop handler per thread.
+    const nativeDrops = [];
+    setNativeThreadDropHandler((key, sectionId) => nativeDrops.push({ key, sectionId }));
+    try {
+      const evHeader = sectionDragWrap(jsx, "everything", "Everything else", { pinned: false });
+      const evTarget = { dataset: {} };
+      evHeader.props.onDrop({
+        dataTransfer: dt,
+        currentTarget: evTarget,
+        preventDefault() {},
+        stopPropagation() {},
+      });
+      assert.equal(getSidebarState().customGroups.assignments["hq0:t1"], undefined);
+      assert.equal(getSidebarState().customGroups.assignments["hq0:t2"], undefined);
+      assert.equal(getSidebarState().customGroups.assignments["hq0:t3"], undefined);
+      assert.deepEqual(nativeDrops, [
+        { key: "hq0:t1", sectionId: "everything" },
+        { key: "hq0:t2", sectionId: "everything" },
+        { key: "hq0:t3", sectionId: "everything" },
+      ]);
+    } finally {
+      setNativeThreadDropHandler(null);
+    }
+
+    // Dragging an UNSELECTED thread while in multi-select mode drags only that single thread.
+    const dtSingle = makeDragTransfer();
+    const unselectedRow = threadDragWrap(jsx, "hq0:t-solo", "child", { sectionId: "everything" });
+    unselectedRow.props.onDragStart({
+      dataTransfer: dtSingle,
+      currentTarget: { dataset: {} },
+      stopPropagation() {},
+    });
+    assert.equal(dtSingle.getData(bulkThreadDragType), "");
+    unselectedRow.props.onDragEnd();
+    assert.equal(performBulkThreadDropIntoSection(["hq0:t-solo"], grpSec), true);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:t-solo"], grp.id);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:t1"], undefined);
+
+    // Bulk drop into empty custom group row also works.
+    const grp2 = createCustomGroup("Staging");
+    const dtBulk2 = makeDragTransfer();
+    rowEl.props.onDragStart({
+      dataTransfer: dtBulk2,
+      currentTarget: { dataset: {} },
+      stopPropagation() {},
+    });
+    const emptyRow = customGroupEmptyRow(jsx, grp2.id);
+    emptyRow.props.onDrop({
+      dataTransfer: dtBulk2,
+      currentTarget: { dataset: {} },
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    assert.equal(getSidebarState().customGroups.assignments["hq0:t1"], grp2.id);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:t2"], grp2.id);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:t3"], grp2.id);
+
+    exitMultiSelectMode();
+  });
+});
+
+test("mo-o57gki: bulk right-click context menu items and executeBulkContextMenuAction", async () => {
+  const prevStorage = globalThis.localStorage;
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+    clear: () => { store.clear(); },
+  };
+  reloadSidebarState();
+  try {
+    const ops = createCustomGroup("Ops");
+    const opsSec = customSectionId(ops.id);
+    const baseMenu = [
+      { id: "pin", label: "Pin" },
+      { id: "rename", label: "Rename" },
+      { id: "snooze", label: "Snooze", children: [{ id: "snooze:1h", label: "For 1 hour" }] },
+      { id: "settle", label: "Settle" },
+      { id: "archive", label: "Archive" },
+    ];
+
+    // 1. Inactive mode: single-thread menu gets "Select" appended; Inbox does NOT.
+    const singleMenu = appendCustomGroupContextMenu(baseMenu, "hq0:t1", { sectionId: "everything" });
+    assert.equal(singleMenu[singleMenu.length - 1].id, "trial:select");
+    assert.equal(singleMenu[singleMenu.length - 1].label, "Select");
+    const inboxMenu = appendCustomGroupContextMenu(baseMenu, "hq0:inbox", { sectionId: "inbox" });
+    assert.equal(inboxMenu.some((i) => i.id === "trial:select"), false);
+
+    // 2. Clicking "trial:select" via executeBulkContextMenuAction enters multi-select mode.
+    assert.equal(await executeBulkContextMenuAction("trial:select", { threadKey: "hq0:t1" }), true);
+    assert.equal(isMultiSelectMode(), true);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:t1"]);
+
+    // 3. Right-clicking an unselected thread while in multi-select mode offers "Select" + "Clear selection (1)" + single-thread items.
+    const unselectedMenu = appendCustomGroupContextMenu(baseMenu, "hq0:t2", { sectionId: "everything" });
+    assert.equal(unselectedMenu[0].id, "trial:select");
+    assert.equal(unselectedMenu[1].id, "trial:clear-selection");
+    assert.equal(unselectedMenu[1].label, "Clear selection (1)");
+    assert.equal(unselectedMenu.some((i) => i.id === "rename"), true);
+
+    // Select t2 as well.
+    assert.equal(await executeBulkContextMenuAction("trial:select", { threadKey: "hq0:t2" }), true);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:t1", "hq0:t2"]);
+
+    // 4. Right-clicking a selected thread shows bulk actions for all 2 selected threads.
+    const bulkMenu = appendCustomGroupContextMenu(baseMenu, "hq0:t1", { sectionId: "everything" });
+    const bulkIds = bulkMenu.map((i) => i.id);
+    assert.ok(bulkIds.includes("trial:deselect"));
+    assert.ok(bulkIds.includes("trial:clear-selection"));
+    assert.ok(bulkIds.includes("trial:bulk-pin-in-group"));
+    assert.ok(bulkIds.includes("trial:bulk-move-to-group"));
+    assert.ok(bulkIds.includes("trial:bulk-snooze"));
+    assert.ok(bulkIds.includes("trial:bulk-settle"));
+    assert.ok(bulkIds.includes("trial:bulk-archive"));
+    assert.equal(bulkMenu.find((i) => i.id === "trial:bulk-pin-in-group").label, "Pin in group (2)");
+    assert.equal(bulkMenu.find((i) => i.id === "trial:bulk-move-to-group").label, "Move to group (2)");
+    assert.equal(bulkMenu.find((i) => i.id === "trial:bulk-archive").label, "Archive (2)");
+
+    // 5. Execute bulk Move to group -> assigns both threads to Ops.
+    assert.equal(
+      await executeBulkContextMenuAction(`trial:bulk-move-to-group:${ops.id}`, { threadKey: "hq0:t1" }),
+      true,
+    );
+    assert.equal(getSidebarState().customGroups.assignments["hq0:t1"], ops.id);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:t2"], ops.id);
+    assert.equal(isMultiSelectMode(), true);
+
+    // 6. Execute bulk Pin in group -> pins both in Ops, then menu switches to Unpin in group (2).
+    assert.equal(
+      await executeBulkContextMenuAction("trial:bulk-pin-in-group", { threadKey: "hq0:t1" }),
+      true,
+    );
+    assert.equal(isThreadPinnedInGroup(opsSec, "hq0:t1"), true);
+    assert.equal(isThreadPinnedInGroup(opsSec, "hq0:t2"), true);
+    const pinnedBulkMenu = appendCustomGroupContextMenu(baseMenu, "hq0:t1", { sectionId: opsSec });
+    assert.equal(pinnedBulkMenu.some((i) => i.id === "trial:bulk-unpin-in-group"), true);
+
+    // Unpin both.
+    assert.equal(
+      await executeBulkContextMenuAction("trial:bulk-unpin-in-group", { threadKey: "hq0:t1" }),
+      true,
+    );
+    assert.equal(isThreadPinnedInGroup(opsSec, "hq0:t1"), false);
+    assert.equal(isThreadPinnedInGroup(opsSec, "hq0:t2"), false);
+
+    // 7. Execute bulk Remove from group -> unassigns both.
+    assert.equal(
+      await executeBulkContextMenuAction("trial:bulk-unassign-custom-group", { threadKey: "hq0:t1" }),
+      true,
+    );
+    assert.equal(getSidebarState().customGroups.assignments["hq0:t1"], undefined);
+    assert.equal(getSidebarState().customGroups.assignments["hq0:t2"], undefined);
+
+    // 8. Execute bulk Snooze -> calls onSnooze for both and auto-exits multi-select mode.
+    const snoozedCalls = [];
+    const resolveRef = (k) => ({ environmentId: k.split(":")[0], threadId: k.split(":")[1] });
+    assert.equal(
+      await executeBulkContextMenuAction("trial:bulk-snooze:1h", {
+        threadKey: "hq0:t1",
+        resolveRef,
+        resolveSnoozeUntil: () => 999999,
+        onSnooze: async (ref, until) => { snoozedCalls.push({ ref, until }); },
+      }),
+      true,
+    );
+    assert.deepEqual(snoozedCalls, [
+      { ref: { environmentId: "hq0", threadId: "t1" }, until: 999999 },
+      { ref: { environmentId: "hq0", threadId: "t2" }, until: 999999 },
+    ]);
+    assert.equal(isMultiSelectMode(), false);
+
+    // 9. Execute bulk Settle -> calls onSettle for both and auto-exits multi-select mode.
+    enterMultiSelectMode("hq0:t1");
+    selectThreadKey("hq0:t2");
+    const settledCalls = [];
+    assert.equal(
+      await executeBulkContextMenuAction("trial:bulk-settle", {
+        threadKey: "hq0:t1",
+        resolveRef,
+        onSettle: async (ref) => { settledCalls.push(ref); },
+      }),
+      true,
+    );
+    assert.deepEqual(settledCalls, [
+      { environmentId: "hq0", threadId: "t1" },
+      { environmentId: "hq0", threadId: "t2" },
+    ]);
+    assert.equal(isMultiSelectMode(), false);
+
+    // 10. Execute bulk Archive -> respects confirmArchive=false (cancels without archiving or exiting) and confirmArchive=true (archives all & exits).
+    enterMultiSelectMode("hq0:t1");
+    selectThreadKey("hq0:t2");
+    const archivedCalls = [];
+    assert.equal(
+      await executeBulkContextMenuAction("trial:bulk-archive", {
+        threadKey: "hq0:t1",
+        resolveRef,
+        confirmArchive: () => false,
+        onArchive: async (ref) => { archivedCalls.push(ref); },
+      }),
+      true,
+    );
+    assert.deepEqual(archivedCalls, []);
+    assert.equal(isMultiSelectMode(), true);
+
+    assert.equal(
+      await executeBulkContextMenuAction("trial:bulk-archive", {
+        threadKey: "hq0:t1",
+        resolveRef,
+        confirmArchive: (n) => n === 2,
+        onArchive: async (ref) => { archivedCalls.push(ref); },
+      }),
+      true,
+    );
+    assert.deepEqual(archivedCalls, [
+      { environmentId: "hq0", threadId: "t1" },
+      { environmentId: "hq0", threadId: "t2" },
+    ]);
+    assert.equal(isMultiSelectMode(), false);
+
+    // 11. Single-thread actions return false from executeBulkContextMenuAction so native/single handlers still run.
+    assert.equal(await executeBulkContextMenuAction("trial:pin-in-group", { threadKey: "hq0:t1" }), false);
+    assert.equal(await executeBulkContextMenuAction("rename", { threadKey: "hq0:t1" }), false);
+
+    // Direct bulk helper checks.
+    assignThreadsToCustomGroup(["hq0:a", "hq0:b"], ops.id);
+    assert.equal(pinThreadsInGroups(["hq0:a", "hq0:b"]), true);
+    assert.equal(unpinThreadsInGroups(["hq0:a", "hq0:b"]), true);
+    assert.equal(unassignThreadsFromCustomGroup(["hq0:a", "hq0:b"]), true);
+  } finally {
+    globalThis.localStorage = prevStorage;
+    reloadSidebarState();
+  }
+});
+
+function makeMemoryStorage() {
+  const store = new Map();
+  return {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+    clear: () => { store.clear(); },
+  };
+}
+
+test("mo-o57gki R1: failed bulk archives keep failed threads selected and report errors", async () => {
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = makeMemoryStorage();
+  reloadSidebarState();
+  try {
+    const resolveRef = (key) => {
+      const [environmentId, threadId] = key.split(":");
+      return { environmentId, threadId };
+    };
+
+    // 1. Mixed success, upstream Failure tag, and thrown error: only failed threads stay selected.
+    enterMultiSelectMode("hq0:t1");
+    selectThreadKey("hq0:t2");
+    selectThreadKey("hq0:t3");
+    const reportedErrors = [];
+    const res = await executeBulkContextMenuAction("trial:bulk-archive", {
+      threadKey: "hq0:t1",
+      resolveRef,
+      onArchive: async (ref) => {
+        if (ref.threadId === "t1") return { _tag: "Success" };
+        if (ref.threadId === "t2") return { _tag: "Failure", error: "Permission denied" };
+        throw new Error("Network timeout");
+      },
+      onError: (info) => reportedErrors.push(info),
+    });
+    assert.equal(res, true);
+    assert.equal(isMultiSelectMode(), true);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:t2", "hq0:t3"]);
+    assert.equal(reportedErrors.length, 1);
+    assert.deepEqual(reportedErrors[0].failedKeys, ["hq0:t2", "hq0:t3"]);
+    assert.equal(reportedErrors[0].firstError, "Permission denied");
+
+    // 2. Wrapper { ok: false } also keeps failed thread selected; { ok: true } clears it.
+    reportedErrors.length = 0;
+    await executeBulkContextMenuAction("trial:bulk-archive", {
+      threadKey: "hq0:t2",
+      resolveRef,
+      onArchive: async (ref) => (
+        ref.threadId === "t2" ? { ok: true } : { ok: false, error: "Still failing" }
+      ),
+      onError: (info) => reportedErrors.push(info),
+    });
+    assert.equal(isMultiSelectMode(), true);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:t3"]);
+    assert.equal(reportedErrors[0].firstError, "Still failing");
+  } finally {
+    globalThis.localStorage = prevStorage;
+    reloadSidebarState();
+  }
+});
+
+test("mo-o57gki R1: running threads disable and block bulk archive", async () => {
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = makeMemoryStorage();
+  reloadSidebarState();
+  try {
+    const baseItems = [
+      { id: "settle", label: "Settle" },
+      { id: "archive", label: "Archive", disabled: false },
+    ];
+    enterMultiSelectMode("hq0:idle1");
+    selectThreadKey("hq0:running1");
+
+    // Menu disables bulk archive when any selected thread is running.
+    const runningSet = new Set(["hq0:running1"]);
+    const menuWithRunning = appendCustomGroupContextMenu(baseItems, "hq0:idle1", {
+      isThreadRunning: (key) => runningSet.has(key),
+    });
+    assert.equal(menuWithRunning.find((i) => i.id === "trial:bulk-archive")?.disabled, true);
+
+    // Menu enables bulk archive when no selected thread is running.
+    const menuAllIdle = appendCustomGroupContextMenu(baseItems, "hq0:idle1", {
+      isThreadRunning: () => false,
+    });
+    assert.equal(menuAllIdle.find((i) => i.id === "trial:bulk-archive")?.disabled, false);
+
+    // Handler guard refuses to prompt or archive when any selected thread is running.
+    let confirmed = false;
+    let archived = false;
+    const errors = [];
+    const handled = await executeBulkContextMenuAction("trial:bulk-archive", {
+      threadKey: "hq0:idle1",
+      isThreadRunning: (key) => runningSet.has(key),
+      confirmArchive: () => { confirmed = true; return true; },
+      onArchive: async () => { archived = true; },
+      onError: (info) => errors.push(info),
+    });
+    assert.equal(handled, true);
+    assert.equal(confirmed, false);
+    assert.equal(archived, false);
+    assert.equal(isMultiSelectMode(), true);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:idle1", "hq0:running1"]);
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].reason, "running");
+  } finally {
+    globalThis.localStorage = prevStorage;
+    reloadSidebarState();
+  }
+});
+
+test("mo-o57gki R1: bulk lifecycle actions enforce canMutate permission check and pass batch co-keys", async () => {
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = makeMemoryStorage();
+  reloadSidebarState();
+  try {
+    const ops = createCustomGroup("Ops");
+    enterMultiSelectMode("hq0:allowed");
+    selectThreadKey("eu2:readonly");
+
+    const permissionChecks = [];
+    const denyMixed = (keys, meta) => {
+      permissionChecks.push({ keys, ...meta });
+      return false;
+    };
+
+    // 1. All five server/lifecycle bulk actions are blocked by canMutate without mutating or prompting.
+    let mutated = false;
+    let prompted = false;
+    for (const [actionId, expectedTriage] of [
+      ["trial:bulk-snooze:1h", true],
+      ["trial:bulk-unsnooze", true],
+      ["trial:bulk-settle", true],
+      ["trial:bulk-unsettle", true],
+      ["trial:bulk-archive", false],
+    ]) {
+      permissionChecks.length = 0;
+      const handled = await executeBulkContextMenuAction(actionId, {
+        threadKey: "hq0:allowed",
+        canMutate: denyMixed,
+        resolveSnoozeUntil: async () => { prompted = true; return "2026-12-25T00:00:00Z"; },
+        confirmArchive: async () => { prompted = true; return true; },
+        onBulkSnooze: async () => { mutated = true; },
+        onUnsnooze: () => { mutated = true; },
+        onBulkSettle: async () => { mutated = true; },
+        onUnsettle: () => { mutated = true; },
+        onArchive: async () => { mutated = true; },
+      });
+      assert.equal(handled, true);
+      assert.equal(permissionChecks.length, 1);
+      assert.deepEqual(permissionChecks[0].keys, ["hq0:allowed", "eu2:readonly"]);
+      assert.equal(permissionChecks[0].isTriage, expectedTriage);
+      assert.equal(mutated, false);
+      assert.equal(prompted, false);
+      assert.equal(isMultiSelectMode(), true);
+    }
+
+    // 2. Local-only trial: bulk actions bypass canMutate.
+    permissionChecks.length = 0;
+    assert.equal(
+      await executeBulkContextMenuAction(`trial:bulk-move-to-group:${ops.id}`, {
+        threadKey: "hq0:allowed",
+        canMutate: denyMixed,
+      }),
+      true,
+    );
+    assert.equal(permissionChecks.length, 0);
+
+    // 3. Batch settle and snooze invoke onBulkSettle/onBulkSnooze or pass coSettlingKeys/coSnoozingKeys.
+    exitMultiSelectMode();
+    const bulkSettled = [];
+    enterMultiSelectMode("hq0:a");
+    selectThreadKey("hq0:b");
+    await executeBulkContextMenuAction("trial:bulk-settle", {
+      threadKey: "hq0:a",
+      canMutate: () => true,
+      onBulkSettle: (keys) => bulkSettled.push(...keys),
+    });
+    assert.deepEqual(bulkSettled, ["hq0:a", "hq0:b"]);
+    assert.equal(isMultiSelectMode(), false);
+
+    const coSnoozeSets = [];
+    enterMultiSelectMode("hq0:a");
+    selectThreadKey("hq0:b");
+    await executeBulkContextMenuAction("trial:bulk-snooze:1h", {
+      threadKey: "hq0:a",
+      canMutate: () => true,
+      resolveSnoozeUntil: async () => "2026-12-25T00:00:00Z",
+      onSnooze: (_ref, _until, opts) => coSnoozeSets.push([...opts.coSnoozingKeys]),
+    });
+    assert.deepEqual(coSnoozeSets, [["hq0:a", "hq0:b"], ["hq0:a", "hq0:b"]]);
+    assert.equal(isMultiSelectMode(), false);
+  } finally {
+    globalThis.localStorage = prevStorage;
+    reloadSidebarState();
+  }
+});
+
+test("mo-o57gki R1: stale selection pruning and Escape with open dialog/popover", () => {
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = makeMemoryStorage();
+  reloadSidebarState();
+  try {
+    // 1. Prune disappeared/archived threads from selection.
+    enterMultiSelectMode("hq0:t1");
+    selectThreadKey("hq0:t2");
+    selectThreadKey("hq0:t3");
+
+    // No-op when all selected keys are still live.
+    assert.equal(pruneSelectedThreadKeys(new Set(["hq0:t1", "hq0:t2", "hq0:t3", "hq0:t4"])), false);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:t1", "hq0:t2", "hq0:t3"]);
+
+    // Pruning a deleted/archived thread shrinks selection and updates count.
+    assert.equal(
+      pruneSelectedThreadKeys([
+        { environmentId: "hq0", id: "t1" },
+        { environmentId: "hq0", id: "t2", archivedAt: "2026-12-24T00:00:00Z" },
+      ]),
+      true,
+    );
+    assert.equal(isMultiSelectMode(), true);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:t1"]);
+    assert.equal(getSelectedThreadCount(), 1);
+
+    // Pruning the last remaining thread auto-exits multi-select mode.
+    assert.equal(pruneSelectedThreadKeys(new Set(["hq0:other"])), true);
+    assert.equal(isMultiSelectMode(), false);
+    assert.deepEqual(getSelectedThreadKeys(), []);
+
+    // 2. Escape does not exit multi-select when defaultPrevented or when a dialog/menu/popup is open.
+    enterMultiSelectMode("hq0:t1");
+    let prevented = false;
+    assert.equal(
+      handleMultiSelectKeyDown({
+        key: "Escape",
+        defaultPrevented: true,
+        target: { tagName: "DIV" },
+        preventDefault: () => { prevented = true; },
+      }),
+      false,
+    );
+    assert.equal(isMultiSelectMode(), true);
+    assert.equal(prevented, false);
+
+    assert.equal(
+      handleMultiSelectKeyDown({
+        key: "Escape",
+        defaultPrevented: false,
+        target: {
+          tagName: "DIV",
+          ownerDocument: {
+            querySelector: (sel) => (sel.includes('[role="dialog"]') ? { role: "dialog" } : null),
+          },
+        },
+        preventDefault: () => { prevented = true; },
+      }),
+      false,
+    );
+    assert.equal(isMultiSelectMode(), true);
+    assert.equal(prevented, false);
+
+    // Escape exits multi-select cleanly when no dialog/menu/popover is open.
+    assert.equal(
+      handleMultiSelectKeyDown({
+        key: "Escape",
+        defaultPrevented: false,
+        target: {
+          tagName: "DIV",
+          ownerDocument: { querySelector: () => null },
+        },
+        preventDefault: () => { prevented = true; },
+      }),
+      true,
+    );
+    assert.equal(isMultiSelectMode(), false);
+    assert.equal(prevented, true);
+  } finally {
+    globalThis.localStorage = prevStorage;
+    reloadSidebarState();
+  }
 });
