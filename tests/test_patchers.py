@@ -1289,6 +1289,8 @@ assert.equal(toggles, 2);
     def test_patch_chat_wires_direct_send_handler(self):
         chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_direct_send")
         sample_chat = (
+            'import{Mb as Ug}from"./PierreEntryIcon-D4B9lXOK.js";'
+            'import{aD as Sa}from"./ownerWindow-ByoOs3xe.js";'
             '{target:n,background:r}=e;'
             'function fC(e){let t=(0,Q.c)(82);'
             't[32]!==n.kind||t[33]!==n.threadRef?(!i&&!s&&a({to:`/`,replace:!0}),t[33]=n.threadRef,t[34]=K):0;'
@@ -1340,6 +1342,11 @@ assert.equal(toggles, 2);
         self.assertIn('trialVoiceStore.registerVoiceController(trialVoiceChatKey,{ownerKey:trialVoiceOwnerKey,', patched)
         self.assertIn('"data-t3-voice-status-docked":`true`', patched)
         self.assertIn('trialVoiceActiveDockHost?(0,CE.createPortal)(Su,trialVoiceActiveDockHost):_u?', patched)
+        # Live atom metadata & project favicons wired to ComposerWidgetSlot
+        self.assertIn('db as trialSlotProjects', patched)
+        self.assertIn('qa as trialSlotFaviconCache', patched)
+        self.assertIn('Zr as trialSlotFaviconAtom', patched)
+        self.assertIn('projectsAtom:trialSlotProjects.projectsAtom,threadShellsAtom:Ug.threadShellsAtom,useAtomValue:hu,', patched)
 
     def test_mo_xaky5p_voice_dock_css_and_strict_anchors(self):
         chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_voice_dock")

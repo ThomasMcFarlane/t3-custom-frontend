@@ -278,6 +278,243 @@ export function readHostThemeCssVars(
   return count > 0 ? vars : null;
 }
 
+const SAFE_EMBED_ICON_URL_PATTERN =
+  /^(?:https?:\/\/|\/(?![\/\\])|data:image\/(?:png|jpeg|jpg|gif|webp|avif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,)/i;
+const ICON_CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+const RAW_THREAD_ID_PREFIX_PATTERN = /^(?:mcp:launch:|thread:delegated-task:|node:delegated-task:|t3-thread:\/\/)/i;
+const RAW_OPAQUE_THREAD_ID_PATTERN = /^(?:mcp|thread|node):[^\s]{6,}$/i;
+const FORBIDDEN_MAP_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isSafeMapKey(key) {
+  return typeof key === "string" && key.length > 0 && !FORBIDDEN_MAP_KEYS.has(key);
+}
+
+export function isRawThreadIdentifier(value, { threadId = null, chatKey = null } = {}) {
+  if (typeof value !== "string") return true;
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  if (threadId && trimmed === String(threadId).trim()) return true;
+  if (chatKey && trimmed === String(chatKey).trim()) return true;
+  if (RAW_THREAD_ID_PREFIX_PATTERN.test(trimmed)) return true;
+  if (RAW_OPAQUE_THREAD_ID_PATTERN.test(trimmed)) return true;
+  return false;
+}
+
+export function cleanHumanThreadTitle(title, { threadId = null, chatKey = null } = {}) {
+  if (typeof title !== "string") return null;
+  const trimmed = title.trim();
+  if (!trimmed || isRawThreadIdentifier(trimmed, { threadId, chatKey })) return null;
+  return trimmed;
+}
+
+export function resolveEmbedSafeIconUrl(rawUrl, hostOrigin = null) {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || ICON_CONTROL_CHAR_PATTERN.test(trimmed) || !SAFE_EMBED_ICON_URL_PATTERN.test(trimmed)) {
+    return null;
+  }
+  const lower = trimmed.toLowerCase();
+  if (!lower.startsWith("data:")) {
+    const pathEnd = trimmed.search(/[?#]/);
+    const pathOnly = pathEnd === -1 ? trimmed : trimmed.slice(0, pathEnd);
+    const basename = pathOnly.slice(pathOnly.lastIndexOf("/") + 1).toLowerCase();
+    if (basename === "project-favicon-missing") {
+      return null;
+    }
+  }
+  if (trimmed.startsWith("/")) {
+    const origin = typeof hostOrigin === "string" && /^https?:\/\/[^/\s]+$/i.test(hostOrigin.trim())
+      ? hostOrigin.trim().replace(/\/+$/, "")
+      : null;
+    return origin ? `${origin}${trimmed}` : null;
+  }
+  return trimmed;
+}
+
+function projectFaviconCacheKey(project) {
+  if (!project || typeof project !== "object") return "";
+  return `${project.environmentId ?? ""}\0${project.workspaceRoot ?? ""}\0${project.faviconPath ?? ""}`;
+}
+
+function repoSlugsForProjectEntry(project) {
+  if (!project || typeof project !== "object") return [];
+  const repo = project.repositoryIdentity;
+  const identityOwnerName =
+    typeof repo?.owner === "string" && repo.owner.trim() && typeof repo?.name === "string" && repo.name.trim()
+      ? `${repo.owner.trim()}/${repo.name.trim()}`
+      : null;
+  const topLevelOwnerName =
+    typeof project.owner === "string" && project.owner.trim() && typeof project.name === "string" && project.name.trim()
+      ? `${project.owner.trim()}/${project.name.trim()}`
+      : null;
+  const candidates = [
+    repo?.nameWithOwner,
+    identityOwnerName,
+    repo?.slug,
+    topLevelOwnerName,
+    deriveProjectKey(null, project.workspaceRoot),
+  ];
+  const out = [];
+  const seen = new Set();
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue;
+    const trimmed = candidate.trim();
+    if (!trimmed || !isSafeMapKey(trimmed)) continue;
+    const lower = trimmed.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function resolveProjectEntryIconUrl(project, { faviconCache = null, resolvedFavicons = null, hostOrigin = null } = {}) {
+  if (!project || typeof project !== "object") return null;
+  if (resolvedFavicons && typeof resolvedFavicons.get === "function") {
+    const resolved = resolvedFavicons.get(projectFaviconCacheKey(project));
+    const safe = resolveEmbedSafeIconUrl(resolved, hostOrigin);
+    if (safe) return safe;
+  }
+  if (faviconCache && typeof faviconCache.peek === "function") {
+    try {
+      const cached = faviconCache.peek({
+        environmentId: project.environmentId,
+        cwd: project.workspaceRoot,
+        faviconPath: project.faviconPath,
+      });
+      const safe = resolveEmbedSafeIconUrl(cached, hostOrigin);
+      if (safe) return safe;
+    } catch {
+      // Ignore favicon cache errors.
+    }
+  }
+  return resolveEmbedSafeIconUrl(project.iconUrl, hostOrigin);
+}
+
+export function buildThreadTitlesMap(threadShells) {
+  if (!Array.isArray(threadShells) || threadShells.length === 0) return null;
+  const titles = {};
+  let count = 0;
+  for (const thread of threadShells) {
+    if (!thread || typeof thread !== "object") continue;
+    const rawId = thread.id ?? thread.threadId;
+    const threadId = typeof rawId === "string" ? rawId.trim() : "";
+    if (!threadId || !isSafeMapKey(threadId)) continue;
+    const envId = typeof thread.environmentId === "string" ? thread.environmentId.trim() : "";
+    const chatKey = envId ? `${envId}:${threadId}` : null;
+    const title = cleanHumanThreadTitle(thread.title, { threadId, chatKey });
+    if (!title) continue;
+    if (chatKey && isSafeMapKey(chatKey)) {
+      titles[chatKey] = title;
+      count += 1;
+    }
+    if (!Object.prototype.hasOwnProperty.call(titles, threadId)) {
+      titles[threadId] = title;
+      count += 1;
+    }
+  }
+  return count > 0 ? titles : null;
+}
+
+export function buildProjectIconsMetadata(
+  projects,
+  {
+    faviconCache = null,
+    resolvedFavicons = null,
+    hostOrigin = null,
+    activeProject = null,
+    activeProjectKey = null,
+    activeProjectName = null,
+  } = {},
+) {
+  const projectIcons = {};
+  const projectIconsLower = new Map();
+  const projectMetaById = new Map();
+  let iconCount = 0;
+
+  const list = Array.isArray(projects) ? projects : [];
+  const resolvedEntries = [];
+
+  for (const project of list) {
+    if (!project || typeof project !== "object") continue;
+    const slugs = repoSlugsForProjectEntry(project);
+    const projectName = typeof project.title === "string" && project.title.trim() ? project.title.trim() : null;
+    const projectKey = slugs[0] ?? projectName ?? null;
+    const iconUrl = resolveProjectEntryIconUrl(project, { faviconCache, resolvedFavicons, hostOrigin });
+    if (project.id) {
+      projectMetaById.set(String(project.id), { projectKey, projectName, projectIconUrl: iconUrl });
+    }
+    if (iconUrl) {
+      resolvedEntries.push({ slugs, projectName, iconUrl });
+    }
+  }
+
+  // Pass 1: exact owner/repo slugs always win.
+  for (const entry of resolvedEntries) {
+    for (const slug of entry.slugs) {
+      if (!Object.prototype.hasOwnProperty.call(projectIcons, slug)) {
+        projectIcons[slug] = entry.iconUrl;
+        projectIconsLower.set(slug.toLowerCase(), entry.iconUrl);
+        iconCount += 1;
+      }
+    }
+  }
+
+  // Pass 2: project display names fill any non-colliding key.
+  for (const entry of resolvedEntries) {
+    if (entry.projectName && isSafeMapKey(entry.projectName)) {
+      if (!Object.prototype.hasOwnProperty.call(projectIcons, entry.projectName)) {
+        projectIcons[entry.projectName] = entry.iconUrl;
+        if (!projectIconsLower.has(entry.projectName.toLowerCase())) {
+          projectIconsLower.set(entry.projectName.toLowerCase(), entry.iconUrl);
+        }
+        iconCount += 1;
+      }
+    }
+  }
+
+  let projectIconUrl = resolveProjectEntryIconUrl(activeProject, {
+    faviconCache,
+    resolvedFavicons,
+    hostOrigin,
+  });
+  if (!projectIconUrl && typeof activeProjectKey === "string" && activeProjectKey.trim()) {
+    const trimmedKey = activeProjectKey.trim();
+    projectIconUrl = projectIcons[trimmedKey] ?? projectIconsLower.get(trimmedKey.toLowerCase()) ?? null;
+  }
+  if (!projectIconUrl && typeof activeProjectName === "string" && activeProjectName.trim()) {
+    const trimmedName = activeProjectName.trim();
+    projectIconUrl = projectIcons[trimmedName] ?? projectIconsLower.get(trimmedName.toLowerCase()) ?? null;
+  }
+
+  return {
+    projectIconUrl: projectIconUrl ?? null,
+    projectIcons: iconCount > 0 ? projectIcons : null,
+    projectMetaById,
+  };
+}
+
+function serialiseStringRecordSignature(record) {
+  if (!record || typeof record !== "object") return "";
+  const keys = Object.keys(record).sort();
+  if (keys.length === 0) return "";
+  return JSON.stringify(keys.map((key) => [key, record[key]]));
+}
+
+function sanitiseStringRecord(record, valueTransform = (v) => (typeof v === "string" && v.trim() ? v.trim() : null)) {
+  if (!record || typeof record !== "object" || Array.isArray(record)) return null;
+  const out = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(record)) {
+    if (!isSafeMapKey(key)) continue;
+    const nextValue = valueTransform(value, key);
+    if (!nextValue) continue;
+    out[key] = nextValue;
+    count += 1;
+  }
+  return count > 0 ? out : null;
+}
+
 export function buildWidgetContextMessage({
   chatKey = null,
   threadId = null,
@@ -285,7 +522,10 @@ export function buildWidgetContextMessage({
   workspacePath = null,
   projectKey = null,
   projectName = null,
+  projectIconUrl = null,
   threadTitle = null,
+  threadTitles = null,
+  projectIcons = null,
   scope = null,
   theme = "dark",
   expanded = false,
@@ -293,11 +533,26 @@ export function buildWidgetContextMessage({
   voiceSupported = true,
   voiceDockActive = false,
   voiceJoined = false,
+  voiceJoinMode = null,
   pinnedWidgetIds = null,
   pinned = null,
   cssVars = null,
 } = {}) {
   const resolvedScope = deriveWidgetScope({ scope, threadTitle });
+  const resolvedVoiceJoinMode = voiceJoinMode === "side" || voiceJoinMode === "bottom" || voiceJoinMode === "none"
+    ? voiceJoinMode
+    : (voiceJoined ? "side" : "none");
+  const resolvedVoiceJoined = resolvedVoiceJoinMode !== "none";
+  const hostOrigin = typeof globalThis.window?.location?.origin === "string"
+    ? globalThis.window.location.origin
+    : null;
+  const safeProjectIconUrl = resolveEmbedSafeIconUrl(projectIconUrl, hostOrigin);
+  const safeThreadTitles = sanitiseStringRecord(threadTitles, (value, key) =>
+    cleanHumanThreadTitle(value, { chatKey: key, threadId: key }),
+  );
+  const safeProjectIcons = sanitiseStringRecord(projectIcons, (value) =>
+    resolveEmbedSafeIconUrl(value, hostOrigin),
+  );
   const payload = {
     protocol: WIDGET_PROTOCOL,
     type: "t3:widget_context",
@@ -312,9 +567,19 @@ export function buildWidgetContextMessage({
     theme: theme === "light" ? "light" : "dark",
     expanded: Boolean(expanded),
     voiceDockActive: Boolean(voiceDockActive),
-    voiceJoined: Boolean(voiceJoined),
+    voiceJoined: resolvedVoiceJoined,
+    voiceJoinMode: resolvedVoiceJoinMode,
     capabilities: { voice: Boolean(voiceSupported) },
   };
+  if (safeProjectIconUrl) {
+    payload.projectIconUrl = safeProjectIconUrl;
+  }
+  if (safeThreadTitles) {
+    payload.threadTitles = safeThreadTitles;
+  }
+  if (safeProjectIcons) {
+    payload.projectIcons = safeProjectIcons;
+  }
   if (Array.isArray(pinnedWidgetIds)) {
     payload.pinnedWidgetIds = pinnedWidgetIds.filter((id) => typeof id === "string" && id.trim().length > 0);
   }
@@ -328,6 +593,78 @@ export function buildWidgetContextMessage({
     payload.cssVars = cssVars;
   }
   return payload;
+}
+
+export function enrichHostApprovalsWithContext(approvals, context = {}) {
+  if (!Array.isArray(approvals) || approvals.length === 0) return EMPTY_LIST;
+  const hostOrigin = typeof globalThis.window?.location?.origin === "string"
+    ? globalThis.window.location.origin
+    : null;
+  const threadTitles = context?.threadTitles && typeof context.threadTitles === "object" ? context.threadTitles : null;
+  const projectIcons = context?.projectIcons && typeof context.projectIcons === "object" ? context.projectIcons : null;
+  const threadProjectMeta = context?.threadProjectMeta instanceof Map ? context.threadProjectMeta : null;
+  const activeChatKey = typeof context?.chatKey === "string" ? context.chatKey : null;
+  const activeThreadTitle = cleanHumanThreadTitle(context?.threadTitle, {
+    chatKey: activeChatKey,
+    threadId: context?.threadId ?? null,
+  });
+  const activeProjectKey = typeof context?.projectKey === "string" && context.projectKey.trim()
+    ? context.projectKey.trim()
+    : null;
+  const activeProjectName = typeof context?.projectName === "string" && context.projectName.trim()
+    ? context.projectName.trim()
+    : null;
+  const activeProjectIconUrl = resolveEmbedSafeIconUrl(context?.projectIconUrl, hostOrigin);
+
+  return approvals.map((item) => {
+    if (!item || typeof item !== "object") return item;
+    const itemChatKey = typeof item.chatKey === "string" ? item.chatKey : null;
+    const itemThreadId = typeof item.threadId === "string" ? item.threadId : null;
+    const isSameChat = Boolean(activeChatKey && itemChatKey === activeChatKey);
+
+    const resolvedTitle =
+      cleanHumanThreadTitle(item.threadTitle, { threadId: itemThreadId, chatKey: itemChatKey })
+      ?? (itemChatKey && threadTitles ? cleanHumanThreadTitle(threadTitles[itemChatKey], { threadId: itemThreadId, chatKey: itemChatKey }) : null)
+      ?? (itemThreadId && threadTitles ? cleanHumanThreadTitle(threadTitles[itemThreadId], { threadId: itemThreadId, chatKey: itemChatKey }) : null)
+      ?? (isSameChat ? activeThreadTitle : null);
+
+    const threadProj =
+      (itemChatKey ? threadProjectMeta?.get(itemChatKey) : null)
+      ?? (itemThreadId ? threadProjectMeta?.get(itemThreadId) : null)
+      ?? null;
+
+    const resolvedProjectKey =
+      (typeof item.projectKey === "string" && item.projectKey.trim() ? item.projectKey.trim() : null)
+      ?? threadProj?.projectKey
+      ?? (isSameChat ? activeProjectKey : null);
+    const resolvedProjectName =
+      (typeof item.projectName === "string" && item.projectName.trim() ? item.projectName.trim() : null)
+      ?? threadProj?.projectName
+      ?? (isSameChat ? activeProjectName : null);
+    const resolvedProjectIconUrl =
+      resolveEmbedSafeIconUrl(item.projectIconUrl, hostOrigin)
+      ?? resolveEmbedSafeIconUrl(threadProj?.projectIconUrl, hostOrigin)
+      ?? (resolvedProjectKey && projectIcons ? resolveEmbedSafeIconUrl(projectIcons[resolvedProjectKey], hostOrigin) : null)
+      ?? (resolvedProjectName && projectIcons ? resolveEmbedSafeIconUrl(projectIcons[resolvedProjectName], hostOrigin) : null)
+      ?? (isSameChat ? activeProjectIconUrl : null);
+
+    if (
+      resolvedTitle === (item.threadTitle ?? null)
+      && (resolvedProjectKey ?? undefined) === item.projectKey
+      && (resolvedProjectName ?? undefined) === item.projectName
+      && (resolvedProjectIconUrl ?? undefined) === item.projectIconUrl
+    ) {
+      return item;
+    }
+
+    return Object.freeze({
+      ...item,
+      threadTitle: resolvedTitle,
+      ...(resolvedProjectKey ? { projectKey: resolvedProjectKey } : {}),
+      ...(resolvedProjectName ? { projectName: resolvedProjectName } : {}),
+      ...(resolvedProjectIconUrl ? { projectIconUrl: resolvedProjectIconUrl } : {}),
+    });
+  });
 }
 
 export function parseWidgetStateMessage(data, prev = null) {
@@ -1919,25 +2256,26 @@ function EmbedWidgetFrame({
     };
   }, [hostApprovalsStore, widget.isDefault]);
 
-  const postHostApprovals = useCallback((targetChatKey, approvalsList) => {
-    if (suspendContextRef.current || !targetChatKey) return;
-    const target = iframeRef.current?.contentWindow;
-    if (target) iframeWindowRef.current = target;
-    safePostToEmbed(
-      target,
-      widget.origin,
-      buildHostApprovalsMessage({ chatKey: targetChatKey, approvals: approvalsList }),
-    );
-  }, [widget.origin]);
-
   const hostCssVars = readHostThemeCssVars();
   const hostCssVarsKey = JSON.stringify(hostCssVars);
   const explicitUrlScope = resolveExplicitUrlScope(widget);
   const effectiveExpanded = widget.isDefault
     ? (isSwitchingDefaultChat ? false : state.expanded)
     : !widget.collapsed;
+  const effectiveVoiceJoinMode = !widget.isDefault
+    ? "none"
+    : effectiveExpanded
+      ? (context.voiceJoinMode === "bottom" ? "bottom" : "none")
+      : (context.voiceJoinMode === "side" || (context.voiceJoinMode == null && context.voiceJoined) ? "side" : "none");
+  const effectiveVoiceJoined = effectiveVoiceJoinMode !== "none";
   const pinnedWidgetIds = Array.isArray(context.pinnedWidgetIds) ? context.pinnedWidgetIds : null;
   const pinnedWidgetIdsKey = pinnedWidgetIds ? pinnedWidgetIds.join("\0") : "";
+  const threadTitlesSignature = typeof context.threadTitlesSignature === "string"
+    ? context.threadTitlesSignature
+    : serialiseStringRecordSignature(context.threadTitles);
+  const projectIconsSignature = typeof context.projectIconsSignature === "string"
+    ? context.projectIconsSignature
+    : serialiseStringRecordSignature(context.projectIcons);
   const isPinnedWidget = !widget.isDefault
     || Boolean(pinnedWidgetIds && pinnedWidgetIds.includes(widget.widgetId));
   const contextPayload = {
@@ -1947,7 +2285,8 @@ function EmbedWidgetFrame({
       maxHeight,
       voiceSupported: Boolean(widget.isDefault),
       voiceDockActive: Boolean(context.voiceDockActive),
-      voiceJoined: Boolean(widget.isDefault && context.voiceJoined && !effectiveExpanded),
+      voiceJoined: effectiveVoiceJoined,
+      voiceJoinMode: effectiveVoiceJoinMode,
       pinnedWidgetIds,
       pinned: isPinnedWidget,
       cssVars: hostCssVars,
@@ -1956,8 +2295,22 @@ function EmbedWidgetFrame({
   };
   const latestPayloadRef = useRef(contextPayload);
   latestPayloadRef.current = contextPayload;
+  const latestApprovalContextRef = useRef(context);
+  latestApprovalContextRef.current = context;
   const suspendContextRef = useRef(suspendContext);
   suspendContextRef.current = suspendContext;
+
+  const postHostApprovals = useCallback((targetChatKey, approvalsList) => {
+    if (suspendContextRef.current || !targetChatKey) return;
+    const target = iframeRef.current?.contentWindow;
+    if (target) iframeWindowRef.current = target;
+    const enriched = enrichHostApprovalsWithContext(approvalsList, latestApprovalContextRef.current);
+    safePostToEmbed(
+      target,
+      widget.origin,
+      buildHostApprovalsMessage({ chatKey: targetChatKey, approvals: enriched }),
+    );
+  }, [widget.origin]);
 
   const postContext = useCallback(() => {
     if (suspendContextRef.current) return;
@@ -1983,11 +2336,14 @@ function EmbedWidgetFrame({
     context.workspacePath,
     context.projectKey,
     context.projectName,
+    context.projectIconUrl,
     context.threadTitle,
+    threadTitlesSignature,
+    projectIconsSignature,
     context.scope,
     context.theme,
     context.voiceDockActive,
-    context.voiceJoined,
+    effectiveVoiceJoinMode,
     effectiveExpanded,
     pinnedWidgetIdsKey,
     hostCssVarsKey,
@@ -2007,6 +2363,12 @@ function EmbedWidgetFrame({
     hostApprovalsSupported,
     suspendContext,
     context.chatKey,
+    context.projectKey,
+    context.projectName,
+    context.projectIconUrl,
+    context.threadTitle,
+    threadTitlesSignature,
+    projectIconsSignature,
     hostApprovalsStore,
     postHostApprovals,
   ]);
@@ -2507,7 +2869,7 @@ function WarmEmbedOverlayItem({
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ["style", "class", "hidden", "data-state", "data-voice-dock-active"],
+        attributeFilter: ["style", "class", "hidden", "data-state", "data-voice-dock-active", "data-voice-joined", "data-voice-join-mode"],
       });
     }
 
@@ -2530,6 +2892,7 @@ function WarmEmbedOverlayItem({
     placeholderEl,
     layerRef,
     context.chatKey,
+    context.voiceJoinMode,
     itemVisible,
     cachedState?.expanded,
     cachedState?.height,
@@ -2659,11 +3022,15 @@ export function WarmComposerEmbedLayer({
     workspacePath: null,
     projectKey: null,
     projectName: null,
+    projectIconUrl: null,
     threadTitle: null,
+    threadTitles: null,
+    projectIcons: null,
     scope: "thread",
     theme,
     voiceDockActive: false,
     voiceJoined: false,
+    voiceJoinMode: "none",
   };
 
   const layerStyle = {
@@ -2796,7 +3163,17 @@ export function ComposerWidgetSlot({
   workspacePath = null,
   projectKey = null,
   projectName = null,
+  projectIconUrl: explicitProjectIconUrl = null,
   threadTitle = null,
+  threadTitles: explicitThreadTitles = null,
+  projectIcons: explicitProjectIcons = null,
+  activeProject = null,
+  projectsAtom = null,
+  threadShellsAtom = null,
+  useAtomValue = null,
+  faviconCache = null,
+  faviconAtomFamily = null,
+  atomRegistry = null,
   themeStore = getThemeStore(),
   pinnedStore = getPinnedWidgetStore(),
   runtimeConfigStore = getRuntimeConfigStore(),
@@ -2810,7 +3187,113 @@ export function ComposerWidgetSlot({
   untaggedStateGraceMs = DEFAULT_UNTAGGED_STATE_GRACE_MS,
 }) {
   const { useCallback, useEffect, useRef, useState, useSyncExternalStore } = React;
+  const useMemoHook = typeof React.useMemo === "function" ? React.useMemo : (factory) => factory();
   const useLayoutEffectHook = React.useLayoutEffect ?? useEffect;
+
+  const projects = typeof useAtomValue === "function" && projectsAtom
+    ? useAtomValue(projectsAtom)
+    : EMPTY_LIST;
+  const threadShells = typeof useAtomValue === "function" && threadShellsAtom
+    ? useAtomValue(threadShellsAtom)
+    : EMPTY_LIST;
+
+  const [faviconRevision, setFaviconRevision] = useState(0);
+  const resolvedFaviconsRef = useRef(new Map());
+
+  useEffect(() => {
+    if (!faviconCache || typeof faviconCache.hydrate !== "function") return undefined;
+    let cancelled = false;
+    Promise.resolve(faviconCache.hydrate())
+      .then(() => {
+        if (!cancelled) setFaviconRevision((n) => n + 1);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [faviconCache]);
+
+  const faviconTargets = useMemoHook(() => {
+    const list = Array.isArray(projects) ? projects : EMPTY_LIST;
+    const byKey = new Map();
+    const candidates = activeProject ? [activeProject, ...list] : list;
+    for (const proj of candidates) {
+      if (!proj || typeof proj !== "object" || !proj.environmentId || !proj.workspaceRoot) continue;
+      const key = projectFaviconCacheKey(proj);
+      if (key && !byKey.has(key)) byKey.set(key, proj);
+    }
+    return [...byKey.values()];
+  }, [projects, activeProject]);
+
+  const faviconTargetsSignature = useMemoHook(
+    () => faviconTargets.map(projectFaviconCacheKey).join("\n"),
+    [faviconTargets],
+  );
+
+  useEffect(() => {
+    if (
+      faviconTargets.length === 0
+      || typeof faviconAtomFamily !== "function"
+      || !atomRegistry
+      || typeof atomRegistry.subscribe !== "function"
+    ) {
+      return undefined;
+    }
+    let cancelled = false;
+    const unsubs = [];
+    const hostOrigin = typeof globalThis.window?.location?.origin === "string"
+      ? globalThis.window.location.origin
+      : null;
+
+    const recordUrl = (key, rawValue) => {
+      if (cancelled) return;
+      const rawUrl = typeof rawValue === "string"
+        ? rawValue
+        : typeof rawValue?.dataUrl === "string"
+          ? rawValue.dataUrl
+          : null;
+      const nextUrl = resolveEmbedSafeIconUrl(rawUrl, hostOrigin);
+      const prevUrl = resolvedFaviconsRef.current.get(key) ?? null;
+      if (nextUrl === prevUrl) return;
+      if (nextUrl) {
+        resolvedFaviconsRef.current.set(key, nextUrl);
+      } else {
+        resolvedFaviconsRef.current.delete(key);
+      }
+      setFaviconRevision((n) => n + 1);
+    };
+
+    for (const proj of faviconTargets) {
+      const key = projectFaviconCacheKey(proj);
+      try {
+        const atom = faviconAtomFamily({
+          environmentId: proj.environmentId,
+          cwd: proj.workspaceRoot,
+          faviconPath: proj.faviconPath ?? null,
+        });
+        if (!atom) continue;
+        if (typeof atomRegistry.get === "function") {
+          recordUrl(key, atomRegistry.get(atom));
+        }
+        const unsub = atomRegistry.subscribe(atom, (nextValue) => {
+          recordUrl(key, nextValue);
+        });
+        if (typeof unsub === "function") unsubs.push(unsub);
+      } catch {
+        // Ignore individual favicon atom errors.
+      }
+    }
+    return () => {
+      cancelled = true;
+      for (const unsub of unsubs) {
+        try {
+          unsub();
+        } catch {
+          // Ignore unsubscribe errors.
+        }
+      }
+    };
+  }, [faviconTargetsSignature, faviconAtomFamily, atomRegistry]);
 
   const subscribeTheme = useCallback((listener) => themeStore.subscribe(listener), [themeStore]);
   const getThemeSnapshot = useCallback(
@@ -2891,6 +3374,82 @@ export function ComposerWidgetSlot({
   const scope = deriveWidgetScope({ threadTitle });
   const pinnedWidgetIds = pinnedWidgets.map((widget) => widget.widgetId);
   const pinnedWidgetIdsKey = pinnedWidgetIds.join("\0");
+
+  const hostOrigin = typeof globalThis.window?.location?.origin === "string"
+    ? globalThis.window.location.origin
+    : null;
+
+  const {
+    threadTitles,
+    threadTitlesSignature,
+  } = useMemoHook(() => {
+    const computed = explicitThreadTitles && typeof explicitThreadTitles === "object"
+      ? explicitThreadTitles
+      : buildThreadTitlesMap(threadShells);
+    return {
+      threadTitles: computed,
+      threadTitlesSignature: serialiseStringRecordSignature(computed),
+    };
+  }, [explicitThreadTitles, threadShells]);
+
+  const {
+    projectIcons,
+    projectIconUrl,
+    projectIconsSignature,
+    projectMetaById,
+  } = useMemoHook(() => {
+    const meta = buildProjectIconsMetadata(projects, {
+      faviconCache,
+      resolvedFavicons: resolvedFaviconsRef.current,
+      hostOrigin,
+      activeProject,
+      activeProjectKey: resolvedProjectKey,
+      activeProjectName: projectName,
+    });
+    const mergedIcons = explicitProjectIcons && typeof explicitProjectIcons === "object"
+      ? explicitProjectIcons
+      : meta.projectIcons;
+    const resolvedIconUrl = resolveEmbedSafeIconUrl(explicitProjectIconUrl, hostOrigin)
+      ?? meta.projectIconUrl
+      ?? (resolvedProjectKey && mergedIcons ? resolveEmbedSafeIconUrl(mergedIcons[resolvedProjectKey], hostOrigin) : null)
+      ?? (projectName && mergedIcons ? resolveEmbedSafeIconUrl(mergedIcons[projectName], hostOrigin) : null)
+      ?? null;
+    return {
+      projectIcons: mergedIcons,
+      projectIconUrl: resolvedIconUrl,
+      projectIconsSignature: serialiseStringRecordSignature(mergedIcons),
+      projectMetaById: meta.projectMetaById,
+    };
+  }, [
+    projects,
+    faviconCache,
+    faviconRevision,
+    hostOrigin,
+    activeProject,
+    resolvedProjectKey,
+    projectName,
+    explicitProjectIcons,
+    explicitProjectIconUrl,
+  ]);
+
+  const threadProjectMeta = useMemoHook(() => {
+    const map = new Map();
+    if (!Array.isArray(threadShells) || threadShells.length === 0 || projectMetaById.size === 0) {
+      return map;
+    }
+    for (const thread of threadShells) {
+      if (!thread || typeof thread !== "object" || !thread.projectId) continue;
+      const projMeta = projectMetaById.get(String(thread.projectId));
+      if (!projMeta) continue;
+      const tid = typeof (thread.id ?? thread.threadId) === "string" ? (thread.id ?? thread.threadId).trim() : "";
+      if (!tid) continue;
+      const envId = typeof thread.environmentId === "string" ? thread.environmentId.trim() : "";
+      if (envId) map.set(`${envId}:${tid}`, projMeta);
+      if (!map.has(tid)) map.set(tid, projMeta);
+    }
+    return map;
+  }, [threadShells, projectMetaById]);
+
   const baseContext = {
     chatKey,
     threadId,
@@ -2898,7 +3457,13 @@ export function ComposerWidgetSlot({
     workspacePath,
     projectKey: resolvedProjectKey,
     projectName,
+    projectIconUrl,
     threadTitle,
+    threadTitles,
+    threadTitlesSignature,
+    projectIcons,
+    projectIconsSignature,
+    threadProjectMeta,
     scope,
     theme,
     voiceDockActive,
@@ -2928,17 +3493,23 @@ export function ComposerWidgetSlot({
       }
     }
   }
-  const isVoiceJoinCandidate = Boolean(
-    voiceDockActive
-    && isDesktopViewport
-    && !hasExpandedWidget
-    && visibleWidgets.length === 1
+  const isSoleVisibleDefaultWidget = Boolean(
+    visibleWidgets.length === 1
     && visibleWidgets[0].kind === "url"
-    && visibleWidgets[0].isDefault
+    && visibleWidgets[0].isDefault,
   );
+  const voiceJoinMode = !voiceDockActive || !isSoleVisibleDefaultWidget
+    ? "none"
+    : hasExpandedWidget
+      ? "bottom"
+      : isDesktopViewport
+        ? "side"
+        : "none";
+  const isVoiceJoinCandidate = voiceJoinMode !== "none";
   const context = {
     ...baseContext,
     voiceJoined: isVoiceJoinCandidate,
+    voiceJoinMode,
   };
 
   const hostedDefaultWidgets = hostedPaneId
@@ -2973,11 +3544,14 @@ export function ComposerWidgetSlot({
     workspacePath,
     resolvedProjectKey,
     projectName,
+    projectIconUrl,
     threadTitle,
+    threadTitlesSignature,
+    projectIconsSignature,
     scope,
     theme,
     voiceDockActive,
-    isVoiceJoinCandidate,
+    voiceJoinMode,
     pinnedWidgetIdsKey,
     openThread,
     hostedWidgetSignature,
@@ -2988,7 +3562,7 @@ export function ComposerWidgetSlot({
   }
 
   let joinedPillWidth = null;
-  if (isVoiceJoinCandidate) {
+  if (voiceJoinMode === "side") {
     const cached = embedStateCache?.get?.(chatKey, visibleWidgets[0].widgetId) ?? null;
     if (
       cached?.visible
@@ -3000,7 +3574,10 @@ export function ComposerWidgetSlot({
       joinedPillWidth = cached.pillWidth;
     }
   }
-  const voiceJoined = Boolean(joinedPillWidth);
+  const domVoiceJoinMode = voiceJoinMode === "bottom"
+    ? "bottom"
+    : (voiceJoinMode === "side" && joinedPillWidth ? "side" : "none");
+  const voiceJoined = domVoiceJoinMode !== "none";
 
   const widgetChildren = slotWidgets.map((widget) => {
     if (widget.kind === "url" && widget.isDefault && hostedPaneId) {
@@ -3064,11 +3641,12 @@ export function ComposerWidgetSlot({
     "data-has-expanded": hasExpandedWidget ? "true" : "false",
     "data-voice-dock-active": voiceDockActive ? "true" : "false",
     "data-voice-joined": voiceJoined ? "true" : "false",
+    "data-voice-join-mode": domVoiceJoinMode,
     children: [
       jsx("div", {
         className: "t3-composer-pill-widgets",
         "data-has-widgets": hasVisibleWidgets ? "true" : "false",
-        style: voiceJoined
+        style: domVoiceJoinMode === "side"
           ? { "--t3-joined-pill-width": `${joinedPillWidth}px` }
           : undefined,
         children: widgetChildren,

@@ -51,6 +51,9 @@ export function serialiseHostApproval(
     environmentId = null,
     threadId = null,
     threadTitle = null,
+    projectKey = null,
+    projectName = null,
+    projectIconUrl = null,
     source = "thread",
     canOperate = true,
     isResponding = false,
@@ -75,6 +78,9 @@ export function serialiseHostApproval(
   const allowSession = Boolean(
     options ? options.some((opt) => opt.decision === "acceptForSession") : true,
   );
+  const resolvedProjectKey = cleanString(projectKey);
+  const resolvedProjectName = cleanString(projectName);
+  const resolvedProjectIconUrl = cleanString(projectIconUrl);
 
   return Object.freeze({
     requestId,
@@ -82,6 +88,9 @@ export function serialiseHostApproval(
     environmentId: cleanString(environmentId),
     threadId: cleanString(threadId),
     threadTitle: cleanString(threadTitle),
+    ...(resolvedProjectKey ? { projectKey: resolvedProjectKey } : {}),
+    ...(resolvedProjectName ? { projectName: resolvedProjectName } : {}),
+    ...(resolvedProjectIconUrl ? { projectIconUrl: resolvedProjectIconUrl } : {}),
     source: source === "child" ? "child" : "thread",
     requestKind,
     title,
@@ -543,6 +552,10 @@ export function usePublishThreadApprovals(
     chatKey = null,
     environmentId = null,
     threadId = null,
+    threadTitle = null,
+    projectKey = null,
+    projectName = null,
+    projectIconUrl = null,
     approvals = EMPTY_APPROVALS,
     respondingRequestIds = EMPTY_APPROVALS,
     canOperate = true,
@@ -564,6 +577,10 @@ export function usePublishThreadApprovals(
         chatKey,
         environmentId,
         threadId,
+        threadTitle,
+        projectKey,
+        projectName,
+        projectIconUrl,
         source: "thread",
         canOperate,
         isResponding: respondingSet.has(approval?.requestId),
