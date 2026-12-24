@@ -1040,6 +1040,76 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   outline-offset: 1px;
 }
 
+/* Left sidebar search overhaul (mo-vjkx3m): extra matches toggle and separate sections */
+.t3-search-extra-toggle-row {
+  padding: 8px 6px 4px;
+  min-width: 0;
+  overflow-x: clip;
+}
+.t3-search-extra-toggle-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--sidebar-border, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--sidebar-accent, var(--accent)) 35%, transparent);
+  color: var(--sidebar-foreground, var(--foreground));
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.t3-search-extra-toggle-btn:hover {
+  background: color-mix(in srgb, var(--sidebar-accent, var(--accent)) 65%, transparent);
+}
+.t3-search-extra-toggle-btn:focus-visible {
+  outline: 1.5px solid var(--ring);
+  outline-offset: 1px;
+}
+.t3-search-extra-toggle-label {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3-search-extra-toggle-meta {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--sidebar-muted-foreground, var(--muted-foreground));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3-search-extra-section-header {
+  margin-top: 4px;
+}
+
+#sidebar-thread-search-results li[role="option"] {
+  scroll-margin-top: calc(
+    var(--t3-inbox-offset, 0px) +
+    var(--t3-multiselect-offset, 0px) +
+    (var(--t3-pinned-header-count, 0) + 1) * var(--t3-section-header-h, 2rem) +
+    4px
+  );
+}
+
+[data-t3-search-highlighted="true"] {
+  border-radius: 6px;
+  outline: 1.5px solid color-mix(in srgb, var(--ring, var(--primary, #60a5fa)) 70%, transparent);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--sidebar-accent, rgba(255, 255, 255, 0.08)) 65%, transparent);
+}
+
 /* Desktop (every platform): the frame around the panes moves the window. Inside
    the panes, drag regions would take the pointer from the pane handle and the title
    bar buttons. Desktop applies drag regions in page order, so a drag region of a later

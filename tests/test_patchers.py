@@ -66,6 +66,7 @@ class PatcherTests(unittest.TestCase):
                 ("pending-requests.js", "trial-pending-requests.js"),
                 ("group-icons.mjs", "group-icons.mjs"),
                 ("sidebar-sections.js", "trial-sidebar-sections.js"),
+                ("sidebar-search.mjs", "trial-sidebar-search.mjs"),
             ],
         )
         self.assertEqual([b[0] for b in bundles], ["main", "ChatView", "ReadOnlyThreadTimeline"])
