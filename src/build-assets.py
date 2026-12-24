@@ -87,7 +87,8 @@ def main(argv=None):
         trialRouteKey=e.trialRouteThreadKey??l,
         trialActiveKey=resolveActiveHighlightKey(e.trialRouteThreadKey,l,{inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys,renderedThreadKeys:trialRenderedThreadKeys}),
         trialExpandOrch=thread=>{const grp=trialOrchestratorGroupsByKey.get(RX(thread));return grp?[thread,...grp.visibleChildren.map(c=>c.thread)]:[thread];},
-        trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,trialRouteKey)||Boolean(trialOrchestratorGroupsByKey.get(key)?.hasActiveDescendant))).flatMap(({thread})=>trialExpandOrch(thread));}),L;''',
+        trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,trialRouteKey)||Boolean(trialOrchestratorGroupsByKey.get(key)?.hasActiveDescendant))).flatMap(({thread})=>trialExpandOrch(thread));}),
+        _trialPruneSelected=(0,Z.useEffect)(()=>{pruneSelectedThreadKeys(trialRenderedThreadKeys);},[trialRenderedThreadKeys]),L;''',
     )
     replace_once('ne=[...M,...te===null?', 'ne=[...(trialInboxThread?[trialInboxThread]:[]),...trialCustomVisible,...M.flatMap(trialExpandOrch),...te===null?')
     replace_once(

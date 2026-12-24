@@ -98,6 +98,7 @@ import {
   orchestratorGroupsKey,
   orchestratorParentRow,
   orderSidebarSections,
+  pruneSelectedThreadKeys,
   buildProjectLookup,
   createOrchestratorProjectMatcher,
   extractWorkspaceBasename,
@@ -5847,6 +5848,287 @@ test("mo-o57gki: bulk right-click context menu items and executeBulkContextMenuA
     assert.equal(pinThreadsInGroups(["hq0:a", "hq0:b"]), true);
     assert.equal(unpinThreadsInGroups(["hq0:a", "hq0:b"]), true);
     assert.equal(unassignThreadsFromCustomGroup(["hq0:a", "hq0:b"]), true);
+  } finally {
+    globalThis.localStorage = prevStorage;
+    reloadSidebarState();
+  }
+});
+
+function makeMemoryStorage() {
+  const store = new Map();
+  return {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+    clear: () => { store.clear(); },
+  };
+}
+
+test("mo-o57gki R1: failed bulk archives keep failed threads selected and report errors", async () => {
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = makeMemoryStorage();
+  reloadSidebarState();
+  try {
+    const resolveRef = (key) => {
+      const [environmentId, threadId] = key.split(":");
+      return { environmentId, threadId };
+    };
+
+    // 1. Mixed success, upstream Failure tag, and thrown error: only failed threads stay selected.
+    enterMultiSelectMode("hq0:t1");
+    selectThreadKey("hq0:t2");
+    selectThreadKey("hq0:t3");
+    const reportedErrors = [];
+    const res = await executeBulkContextMenuAction("trial:bulk-archive", {
+      threadKey: "hq0:t1",
+      resolveRef,
+      onArchive: async (ref) => {
+        if (ref.threadId === "t1") return { _tag: "Success" };
+        if (ref.threadId === "t2") return { _tag: "Failure", error: "Permission denied" };
+        throw new Error("Network timeout");
+      },
+      onError: (info) => reportedErrors.push(info),
+    });
+    assert.equal(res, true);
+    assert.equal(isMultiSelectMode(), true);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:t2", "hq0:t3"]);
+    assert.equal(reportedErrors.length, 1);
+    assert.deepEqual(reportedErrors[0].failedKeys, ["hq0:t2", "hq0:t3"]);
+    assert.equal(reportedErrors[0].firstError, "Permission denied");
+
+    // 2. Wrapper { ok: false } also keeps failed thread selected; { ok: true } clears it.
+    reportedErrors.length = 0;
+    await executeBulkContextMenuAction("trial:bulk-archive", {
+      threadKey: "hq0:t2",
+      resolveRef,
+      onArchive: async (ref) => (
+        ref.threadId === "t2" ? { ok: true } : { ok: false, error: "Still failing" }
+      ),
+      onError: (info) => reportedErrors.push(info),
+    });
+    assert.equal(isMultiSelectMode(), true);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:t3"]);
+    assert.equal(reportedErrors[0].firstError, "Still failing");
+  } finally {
+    globalThis.localStorage = prevStorage;
+    reloadSidebarState();
+  }
+});
+
+test("mo-o57gki R1: running threads disable and block bulk archive", async () => {
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = makeMemoryStorage();
+  reloadSidebarState();
+  try {
+    const baseItems = [
+      { id: "settle", label: "Settle" },
+      { id: "archive", label: "Archive", disabled: false },
+    ];
+    enterMultiSelectMode("hq0:idle1");
+    selectThreadKey("hq0:running1");
+
+    // Menu disables bulk archive when any selected thread is running.
+    const runningSet = new Set(["hq0:running1"]);
+    const menuWithRunning = appendCustomGroupContextMenu(baseItems, "hq0:idle1", {
+      isThreadRunning: (key) => runningSet.has(key),
+    });
+    assert.equal(menuWithRunning.find((i) => i.id === "trial:bulk-archive")?.disabled, true);
+
+    // Menu enables bulk archive when no selected thread is running.
+    const menuAllIdle = appendCustomGroupContextMenu(baseItems, "hq0:idle1", {
+      isThreadRunning: () => false,
+    });
+    assert.equal(menuAllIdle.find((i) => i.id === "trial:bulk-archive")?.disabled, false);
+
+    // Handler guard refuses to prompt or archive when any selected thread is running.
+    let confirmed = false;
+    let archived = false;
+    const errors = [];
+    const handled = await executeBulkContextMenuAction("trial:bulk-archive", {
+      threadKey: "hq0:idle1",
+      isThreadRunning: (key) => runningSet.has(key),
+      confirmArchive: () => { confirmed = true; return true; },
+      onArchive: async () => { archived = true; },
+      onError: (info) => errors.push(info),
+    });
+    assert.equal(handled, true);
+    assert.equal(confirmed, false);
+    assert.equal(archived, false);
+    assert.equal(isMultiSelectMode(), true);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:idle1", "hq0:running1"]);
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].reason, "running");
+  } finally {
+    globalThis.localStorage = prevStorage;
+    reloadSidebarState();
+  }
+});
+
+test("mo-o57gki R1: bulk lifecycle actions enforce canMutate permission check and pass batch co-keys", async () => {
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = makeMemoryStorage();
+  reloadSidebarState();
+  try {
+    const ops = createCustomGroup("Ops");
+    enterMultiSelectMode("hq0:allowed");
+    selectThreadKey("eu2:readonly");
+
+    const permissionChecks = [];
+    const denyMixed = (keys, meta) => {
+      permissionChecks.push({ keys, ...meta });
+      return false;
+    };
+
+    // 1. All five server/lifecycle bulk actions are blocked by canMutate without mutating or prompting.
+    let mutated = false;
+    let prompted = false;
+    for (const [actionId, expectedTriage] of [
+      ["trial:bulk-snooze:1h", true],
+      ["trial:bulk-unsnooze", true],
+      ["trial:bulk-settle", true],
+      ["trial:bulk-unsettle", true],
+      ["trial:bulk-archive", false],
+    ]) {
+      permissionChecks.length = 0;
+      const handled = await executeBulkContextMenuAction(actionId, {
+        threadKey: "hq0:allowed",
+        canMutate: denyMixed,
+        resolveSnoozeUntil: async () => { prompted = true; return "2026-12-25T00:00:00Z"; },
+        confirmArchive: async () => { prompted = true; return true; },
+        onBulkSnooze: async () => { mutated = true; },
+        onUnsnooze: () => { mutated = true; },
+        onBulkSettle: async () => { mutated = true; },
+        onUnsettle: () => { mutated = true; },
+        onArchive: async () => { mutated = true; },
+      });
+      assert.equal(handled, true);
+      assert.equal(permissionChecks.length, 1);
+      assert.deepEqual(permissionChecks[0].keys, ["hq0:allowed", "eu2:readonly"]);
+      assert.equal(permissionChecks[0].isTriage, expectedTriage);
+      assert.equal(mutated, false);
+      assert.equal(prompted, false);
+      assert.equal(isMultiSelectMode(), true);
+    }
+
+    // 2. Local-only trial: bulk actions bypass canMutate.
+    permissionChecks.length = 0;
+    assert.equal(
+      await executeBulkContextMenuAction(`trial:bulk-move-to-group:${ops.id}`, {
+        threadKey: "hq0:allowed",
+        canMutate: denyMixed,
+      }),
+      true,
+    );
+    assert.equal(permissionChecks.length, 0);
+
+    // 3. Batch settle and snooze invoke onBulkSettle/onBulkSnooze or pass coSettlingKeys/coSnoozingKeys.
+    exitMultiSelectMode();
+    const bulkSettled = [];
+    enterMultiSelectMode("hq0:a");
+    selectThreadKey("hq0:b");
+    await executeBulkContextMenuAction("trial:bulk-settle", {
+      threadKey: "hq0:a",
+      canMutate: () => true,
+      onBulkSettle: (keys) => bulkSettled.push(...keys),
+    });
+    assert.deepEqual(bulkSettled, ["hq0:a", "hq0:b"]);
+    assert.equal(isMultiSelectMode(), false);
+
+    const coSnoozeSets = [];
+    enterMultiSelectMode("hq0:a");
+    selectThreadKey("hq0:b");
+    await executeBulkContextMenuAction("trial:bulk-snooze:1h", {
+      threadKey: "hq0:a",
+      canMutate: () => true,
+      resolveSnoozeUntil: async () => "2026-12-25T00:00:00Z",
+      onSnooze: (_ref, _until, opts) => coSnoozeSets.push([...opts.coSnoozingKeys]),
+    });
+    assert.deepEqual(coSnoozeSets, [["hq0:a", "hq0:b"], ["hq0:a", "hq0:b"]]);
+    assert.equal(isMultiSelectMode(), false);
+  } finally {
+    globalThis.localStorage = prevStorage;
+    reloadSidebarState();
+  }
+});
+
+test("mo-o57gki R1: stale selection pruning and Escape with open dialog/popover", () => {
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = makeMemoryStorage();
+  reloadSidebarState();
+  try {
+    // 1. Prune disappeared/archived threads from selection.
+    enterMultiSelectMode("hq0:t1");
+    selectThreadKey("hq0:t2");
+    selectThreadKey("hq0:t3");
+
+    // No-op when all selected keys are still live.
+    assert.equal(pruneSelectedThreadKeys(new Set(["hq0:t1", "hq0:t2", "hq0:t3", "hq0:t4"])), false);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:t1", "hq0:t2", "hq0:t3"]);
+
+    // Pruning a deleted/archived thread shrinks selection and updates count.
+    assert.equal(
+      pruneSelectedThreadKeys([
+        { environmentId: "hq0", id: "t1" },
+        { environmentId: "hq0", id: "t2", archivedAt: "2026-12-24T00:00:00Z" },
+      ]),
+      true,
+    );
+    assert.equal(isMultiSelectMode(), true);
+    assert.deepEqual(getSelectedThreadKeys(), ["hq0:t1"]);
+    assert.equal(getSelectedThreadCount(), 1);
+
+    // Pruning the last remaining thread auto-exits multi-select mode.
+    assert.equal(pruneSelectedThreadKeys(new Set(["hq0:other"])), true);
+    assert.equal(isMultiSelectMode(), false);
+    assert.deepEqual(getSelectedThreadKeys(), []);
+
+    // 2. Escape does not exit multi-select when defaultPrevented or when a dialog/menu/popup is open.
+    enterMultiSelectMode("hq0:t1");
+    let prevented = false;
+    assert.equal(
+      handleMultiSelectKeyDown({
+        key: "Escape",
+        defaultPrevented: true,
+        target: { tagName: "DIV" },
+        preventDefault: () => { prevented = true; },
+      }),
+      false,
+    );
+    assert.equal(isMultiSelectMode(), true);
+    assert.equal(prevented, false);
+
+    assert.equal(
+      handleMultiSelectKeyDown({
+        key: "Escape",
+        defaultPrevented: false,
+        target: {
+          tagName: "DIV",
+          ownerDocument: {
+            querySelector: (sel) => (sel.includes('[role="dialog"]') ? { role: "dialog" } : null),
+          },
+        },
+        preventDefault: () => { prevented = true; },
+      }),
+      false,
+    );
+    assert.equal(isMultiSelectMode(), true);
+    assert.equal(prevented, false);
+
+    // Escape exits multi-select cleanly when no dialog/menu/popover is open.
+    assert.equal(
+      handleMultiSelectKeyDown({
+        key: "Escape",
+        defaultPrevented: false,
+        target: {
+          tagName: "DIV",
+          ownerDocument: { querySelector: () => null },
+        },
+        preventDefault: () => { prevented = true; },
+      }),
+      true,
+    );
+    assert.equal(isMultiSelectMode(), false);
+    assert.equal(prevented, true);
   } finally {
     globalThis.localStorage = prevStorage;
     reloadSidebarState();

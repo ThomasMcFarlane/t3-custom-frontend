@@ -907,13 +907,78 @@ export function toggleThreadSelected(threadKey) {
   return true;
 }
 
+const OVERLAY_ESCAPE_SELECTOR = [
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[aria-modal="true"]',
+  'dialog[open]',
+  '[data-slot$="-popup"][data-open]',
+  '[data-slot$="-popup"][data-state="open"]',
+  '[data-slot="dialog-content"][data-state="open"]',
+  '[data-slot="alert-dialog-content"][data-state="open"]',
+  '[data-slot="popover-content"][data-state="open"]',
+  '[data-slot="dropdown-menu-content"][data-state="open"]',
+  '[data-slot="context-menu-content"][data-state="open"]',
+  '[data-radix-popper-content-wrapper] [data-state="open"]',
+].join(", ");
+
+function hasOpenOverlayDialogOrMenu(event) {
+  if (typeof event?.target?.closest === "function" && event.target.closest(OVERLAY_ESCAPE_SELECTOR)) {
+    return true;
+  }
+  const doc = event?.target?.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+  if (typeof doc?.querySelector === "function" && doc.querySelector(OVERLAY_ESCAPE_SELECTOR)) {
+    return true;
+  }
+  return false;
+}
+
+export function pruneSelectedThreadKeys(
+  validKeys,
+  { getKey = (thread) => `${thread.environmentId}:${thread.id}` } = {},
+) {
+  const current = getSelectedThreadKeys();
+  if (!state.multiSelectMode && current.length === 0) return false;
+  let liveKeys;
+  if (validKeys instanceof Set) {
+    liveKeys = validKeys;
+  } else if (Array.isArray(validKeys)) {
+    liveKeys = new Set();
+    for (const item of validKeys) {
+      if (typeof item === "string") {
+        if (item) liveKeys.add(item);
+      } else if (item && typeof item === "object") {
+        if (isArchivedThread(item) || isInboxThread(item)) continue;
+        const key = getKey(item);
+        if (typeof key === "string" && key) liveKeys.add(key);
+      }
+    }
+  } else {
+    return false;
+  }
+  const nextKeys = current.filter((key) => key !== lastInboxKey && liveKeys.has(key));
+  const nextMode = nextKeys.length > 0;
+  if (nextKeys.length === current.length && nextMode === Boolean(state.multiSelectMode)) {
+    return false;
+  }
+  update({
+    multiSelectMode: nextMode,
+    selectedThreadKeys: nextKeys,
+  });
+  return true;
+}
+
 export function handleMultiSelectKeyDown(event) {
   if (!state.multiSelectMode) return false;
   if (event?.key !== "Escape") return false;
+  if (event?.defaultPrevented) return false;
   const tag = String(event?.target?.tagName ?? "").toUpperCase();
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event?.target?.isContentEditable) {
     return false;
   }
+  if (hasOpenOverlayDialogOrMenu(event)) return false;
   event.preventDefault?.();
   event.stopPropagation?.();
   exitMultiSelectMode();
@@ -1203,11 +1268,16 @@ export function appendCustomGroupContextMenu(items, threadKey, options = {}) {
     }
 
     const archiveItem = findMenuItemById(filtered, "archive");
+    const isThreadRunning = typeof options?.isThreadRunning === "function" ? options.isThreadRunning : null;
+    const hasRunningSelected = Boolean(archiveItem?.disabled) || (
+      isThreadRunning ? selectedKeys.some((key) => Boolean(isThreadRunning(key))) : false
+    );
     if (archiveItem) {
       bulkResult.push({
         id: "trial:bulk-archive",
         label: `Archive (${count})`,
         destructive: true,
+        disabled: hasRunningSelected,
         separatorBefore: true,
       });
     }
@@ -1277,16 +1347,24 @@ export async function executeBulkContextMenuAction(actionId, {
   selectedKeys = null,
   resolveRef = null,
   resolveSnoozeUntil = null,
+  canMutate = null,
+  isThreadRunning = null,
+  onBulkSnooze = null,
   onSnooze = null,
   onUnsnooze = null,
+  onBulkSettle = null,
   onSettle = null,
   onUnsettle = null,
   onArchive = null,
+  onError = null,
   confirmArchive = null,
 } = {}) {
   if (typeof actionId !== "string" || !actionId.startsWith("trial:")) return false;
   const keys = normaliseThreadKeyList(
     Array.isArray(selectedKeys) ? selectedKeys : getSelectedThreadKeys(),
+  );
+  const checkMutate = (isTriage) => (
+    typeof canMutate !== "function" || Boolean(canMutate(keys, { isTriage, actionId }))
   );
 
   if (actionId === "trial:select") {
@@ -1335,21 +1413,27 @@ export async function executeBulkContextMenuAction(actionId, {
   }
   if (actionId.startsWith("trial:bulk-snooze:")) {
     if (keys.length === 0) return true;
+    if (!checkMutate(true)) return true;
     const preset = actionId.slice("trial:bulk-snooze:".length);
     const snoozeUntil = typeof resolveSnoozeUntil === "function" ? await resolveSnoozeUntil(preset) : null;
     if (!snoozeUntil) return true;
     notifySidebarUserAction();
-    if (typeof onSnooze === "function") {
+    if (typeof onBulkSnooze === "function") {
+      await onBulkSnooze(keys, snoozeUntil);
+    } else if (typeof onSnooze === "function") {
+      const coSnoozingKeys = new Set(keys);
       for (const key of keys) {
         const ref = typeof resolveRef === "function" ? resolveRef(key) : key;
-        if (ref) onSnooze(ref, snoozeUntil);
+        if (ref) onSnooze(ref, snoozeUntil, { coSnoozingKeys });
       }
     }
     exitMultiSelectMode();
     return true;
   }
   if (actionId === "trial:bulk-unsnooze") {
-    if (keys.length > 0 && typeof onUnsnooze === "function") {
+    if (keys.length === 0) return true;
+    if (!checkMutate(true)) return true;
+    if (typeof onUnsnooze === "function") {
       notifySidebarUserAction();
       for (const key of keys) {
         const ref = typeof resolveRef === "function" ? resolveRef(key) : key;
@@ -1360,18 +1444,25 @@ export async function executeBulkContextMenuAction(actionId, {
     return true;
   }
   if (actionId === "trial:bulk-settle") {
-    if (keys.length > 0 && typeof onSettle === "function") {
-      notifySidebarUserAction();
+    if (keys.length === 0) return true;
+    if (!checkMutate(true)) return true;
+    notifySidebarUserAction();
+    if (typeof onBulkSettle === "function") {
+      await onBulkSettle(keys);
+    } else if (typeof onSettle === "function") {
+      const coSettlingKeys = new Set(keys);
       for (const key of keys) {
         const ref = typeof resolveRef === "function" ? resolveRef(key) : key;
-        if (ref) onSettle(ref);
+        if (ref) onSettle(ref, { coSettlingKeys });
       }
     }
     exitMultiSelectMode();
     return true;
   }
   if (actionId === "trial:bulk-unsettle") {
-    if (keys.length > 0 && typeof onUnsettle === "function") {
+    if (keys.length === 0) return true;
+    if (!checkMutate(true)) return true;
+    if (typeof onUnsettle === "function") {
       notifySidebarUserAction();
       for (const key of keys) {
         const ref = typeof resolveRef === "function" ? resolveRef(key) : key;
@@ -1383,18 +1474,66 @@ export async function executeBulkContextMenuAction(actionId, {
   }
   if (actionId === "trial:bulk-archive") {
     if (keys.length === 0) return true;
+    if (!checkMutate(false)) return true;
+    const runningKeys = typeof isThreadRunning === "function"
+      ? keys.filter((key) => Boolean(isThreadRunning(key)))
+      : [];
+    if (runningKeys.length > 0) {
+      if (typeof onError === "function") {
+        onError({
+          failedKeys: runningKeys,
+          count: runningKeys.length,
+          firstError: "Cannot archive running threads.",
+          reason: "running",
+        });
+      }
+      return true;
+    }
     if (typeof confirmArchive === "function") {
       const confirmed = await confirmArchive(keys.length);
       if (!confirmed) return true;
     }
     notifySidebarUserAction();
+    const failedKeys = [];
+    const errors = [];
     if (typeof onArchive === "function") {
       for (const key of keys) {
         const ref = typeof resolveRef === "function" ? resolveRef(key) : key;
-        if (ref) await onArchive(ref);
+        if (!ref) continue;
+        try {
+          const res = await onArchive(ref, key);
+          if (res && (res._tag === "Failure" || res.ok === false)) {
+            if (!res.cancelled && !res.archived) {
+              failedKeys.push(key);
+            }
+            if (!res.cancelled) {
+              const errMsg = typeof res.error === "string"
+                ? res.error
+                : (res.error instanceof Error
+                  ? res.error.message
+                  : (typeof res.message === "string" ? res.message : null));
+              errors.push(errMsg);
+            }
+          }
+        } catch (err) {
+          failedKeys.push(key);
+          errors.push(err instanceof Error ? err.message : String(err || ""));
+        }
       }
     }
-    exitMultiSelectMode();
+    if (errors.length > 0 && typeof onError === "function") {
+      onError({
+        failedKeys,
+        count: errors.length,
+        firstError: errors.find((msg) => typeof msg === "string" && msg.length > 0) ?? null,
+        reason: "archive-failed",
+      });
+    }
+    if (failedKeys.length > 0) {
+      update({ multiSelectMode: true, selectedThreadKeys: failedKeys });
+    } else {
+      exitMultiSelectMode();
+    }
     return true;
   }
   return false;
@@ -4876,7 +5015,7 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
   };
 
   React.useEffect(() => {
-    if ((!creating && !renamingGroup && !iconPickerGroup && !sidebarState.multiSelectMode) || typeof document === "undefined") return;
+    if ((!creating && !renamingGroup && !iconPickerGroup) || typeof document === "undefined") return;
     const onKeyDown = (event) => {
       if (event.key !== "Escape") return;
       if (iconPickerGroup) {
@@ -4891,13 +5030,22 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
         event.preventDefault?.();
         event.stopPropagation?.();
         close();
-      } else if (!openMenu && sidebarState.multiSelectMode) {
-        handleMultiSelectKeyDown(event);
       }
     };
     document.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [creating, renamingGroup?.id ?? null, iconPickerGroup?.id ?? null]);
+
+  React.useEffect(() => {
+    if (creating || renamingGroup || iconPickerGroup || openMenu || !sidebarState.multiSelectMode || typeof document === "undefined") return;
+    const onMultiSelectEscape = (event) => {
+      handleMultiSelectKeyDown(event);
+    };
+    document.addEventListener("keydown", onMultiSelectEscape, false);
+    return () => {
+      document.removeEventListener("keydown", onMultiSelectEscape, false);
     };
   }, [creating, renamingGroup?.id ?? null, iconPickerGroup?.id ?? null, openMenu?.id ?? null, Boolean(sidebarState.multiSelectMode)]);
 
@@ -5386,8 +5534,8 @@ function wrapNativeThreadRow(React, element, { compact = false, sectionId = null
       : undefined;
     const secId = normaliseCompactSectionId(sectionId);
     const pinnedInGroup = secId ? isThreadPinnedInGroup(secId, nativeKey, pinnedThreads) : false;
-    const isInbox = sectionId === "inbox" || (typeof threadKey === "string" && threadKey === lastInboxKey);
-  const multiSelect = !isInbox && isMultiSelectMode();
+    const isInbox = sectionId === "inbox" || (typeof nativeKey === "string" && nativeKey === lastInboxKey);
+    const multiSelect = !isInbox && isMultiSelectMode();
     const selected = multiSelect && isThreadSelected(nativeKey);
     const jsx = (type, props, key) => React.createElement(type, key !== undefined ? { ...props, key } : props);
     let content;

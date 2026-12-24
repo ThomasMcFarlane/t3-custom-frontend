@@ -1018,12 +1018,20 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("isMultiSelectMode", patch_pending_src)
         self.assertIn("toggleThreadSelected", patch_pending_src)
         self.assertIn("executeBulkContextMenuAction", patch_pending_src)
+        self.assertIn("pruneSelectedThreadKeys", patch_pending_src)
         self.assertIn('!e.startsWith(`trial:`)&&', patch_pending_src)
+        self.assertIn("VX(ths,isTriage,i)", patch_pending_src)
+        self.assertIn("await ts(ths,until)", patch_pending_src)
+        self.assertIn("coSettlingKeys:coKeys", patch_pending_src)
+        self.assertIn("!be(th.runtime)", patch_pending_src)
+        self.assertIn("res._tag===`Failure`", patch_pending_src)
+        self.assertIn("q.add(C_(", patch_pending_src)
 
         build_assets_src = (SRC / "build-assets.py").read_text()
         self.assertIn("trialSections.multiSelectMode", build_assets_src)
         self.assertIn("trialSections.selectedThreadKeys", build_assets_src)
         self.assertIn('inTrialShelf!=="inbox"&&isMultiSelectMode()', build_assets_src)
+        self.assertIn("pruneSelectedThreadKeys(trialRenderedThreadKeys)", build_assets_src)
 
         css_src = (SRC / "chat-splits.css").read_text()
         for selector in [
