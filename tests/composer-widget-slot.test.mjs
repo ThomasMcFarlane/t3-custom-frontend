@@ -168,8 +168,13 @@ test("buildWidgetContextMessage emits full t3.widget.v1 payload including scope 
       scope: "thread",
       theme: "dark",
       expanded: true,
+      voiceDockActive: false,
       capabilities: { voice: true },
     },
+  );
+  assert.equal(
+    buildWidgetContextMessage({ voiceDockActive: true }).voiceDockActive,
+    true,
   );
   assert.equal(
     buildWidgetContextMessage({ threadTitle: "Inbox Orchestrator" }).scope,
@@ -210,11 +215,40 @@ test("parseWidgetStateMessage handles visible, height clamping, expanded/collaps
     visible: true,
     height: MIN_WIDGET_HEIGHT,
     collapsedHeight: DEFAULT_EMBED_HEIGHT,
+    pillWidth: null,
     expanded: true,
     title: "Status Bar",
     badge: "3",
     iconUrl: "https://widgets.example.com/icon.png",
   });
+
+  const withPillWidth = parseWidgetStateMessage(
+    {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_state",
+      visible: true,
+      expanded: false,
+      height: 36,
+      pillWidth: 248.4,
+    },
+    shown,
+  );
+  assert.equal(withPillWidth.pillWidth, 248);
+  const clampedLow = parseWidgetStateMessage(
+    { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", pillWidth: 12 },
+    withPillWidth,
+  );
+  assert.equal(clampedLow.pillWidth, 80);
+  const clampedHigh = parseWidgetStateMessage(
+    { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", pillWidth: 4000 },
+    withPillWidth,
+  );
+  assert.equal(clampedHigh.pillWidth, 960);
+  const clearedWidth = parseWidgetStateMessage(
+    { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", pillWidth: null },
+    withPillWidth,
+  );
+  assert.equal(clearedWidth.pillWidth, null);
 
   const same = parseWidgetStateMessage(
     {
@@ -1471,6 +1505,7 @@ test("mo-pbelg5: createEmbedWidgetStateCache enforces bounded LRU eviction and p
     visible: true,
     height: MIN_WIDGET_HEIGHT,
     collapsedHeight: DEFAULT_EMBED_HEIGHT,
+    pillWidth: null,
     expanded: true,
     title: "Momento",
     badge: "3",

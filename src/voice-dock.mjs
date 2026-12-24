@@ -158,6 +158,8 @@ export function isMainComposerEditableElement(element) {
 
 export function createVoiceDockStore({
   documentImpl = globalThis.document ?? null,
+  blurGraceMs = 450,
+  now = () => Date.now(),
 } = {}) {
   const dockHostByChat = new Map();
   const activeDockByChat = new Map();
@@ -165,14 +167,52 @@ export function createVoiceDockStore({
   const chatKeyByOwner = new Map();
   const sessionTargetByChat = new Map();
   const sessionPhaseByChat = new Map();
+  const pendingRequestTargetByChat = new Map();
   let activeTarget = null;
+  let recentlyBlurredTarget = null;
   const listeners = new Set();
   let version = 0;
   let focusGuardAttached = false;
 
+  const effectiveBlurGraceMs = Number.isFinite(blurGraceMs) && blurGraceMs >= 0 ? blurGraceMs : 450;
+
   function resolveChatKey(key) {
     if (typeof key !== "string" || !key) return null;
     return chatKeyByOwner.get(key) ?? key;
+  }
+
+  function clearRecentlyBlurred(predicate = null) {
+    if (!recentlyBlurredTarget) return false;
+    if (predicate && !predicate(recentlyBlurredTarget.target)) return false;
+    recentlyBlurredTarget = null;
+    syncFocusGuard();
+    return true;
+  }
+
+  function getGraceBlurredTarget(resolvedChatKey) {
+    if (!recentlyBlurredTarget) return null;
+    const { target, blurredAt } = recentlyBlurredTarget;
+    if (!target || target.iframeWindow?.closed || now() - blurredAt > effectiveBlurGraceMs) {
+      recentlyBlurredTarget = null;
+      syncFocusGuard();
+      return null;
+    }
+    if (resolvedChatKey && target.chatKey !== resolvedChatKey) {
+      return null;
+    }
+    return target;
+  }
+
+  function getPendingRequestTarget(resolvedChatKey) {
+    if (!resolvedChatKey) return null;
+    const entry = pendingRequestTargetByChat.get(resolvedChatKey);
+    if (!entry) return null;
+    if (!entry.target || entry.target.iframeWindow?.closed || now() - entry.requestedAt > Math.max(effectiveBlurGraceMs, 1500)) {
+      pendingRequestTargetByChat.delete(resolvedChatKey);
+      syncFocusGuard();
+      return null;
+    }
+    return entry.target;
   }
 
   function notify() {
@@ -181,9 +221,14 @@ export function createVoiceDockStore({
   }
 
   function onDocumentFocusIn(event) {
-    if (!activeTarget) return;
+    if (!activeTarget && !recentlyBlurredTarget && pendingRequestTargetByChat.size === 0) return;
     if (isMainComposerEditableElement(event?.target)) {
+      clearRecentlyBlurred();
+      if (pendingRequestTargetByChat.size > 0) {
+        pendingRequestTargetByChat.clear();
+      }
       clearActiveVoiceTarget("composer-focus");
+      syncFocusGuard();
     }
   }
 
@@ -192,10 +237,11 @@ export function createVoiceDockStore({
     if (!doc || typeof doc.addEventListener !== "function" || typeof doc.removeEventListener !== "function") {
       return;
     }
-    if (activeTarget && !focusGuardAttached) {
+    const shouldAttach = Boolean(activeTarget || recentlyBlurredTarget || pendingRequestTargetByChat.size > 0);
+    if (shouldAttach && !focusGuardAttached) {
       doc.addEventListener("focusin", onDocumentFocusIn, true);
       focusGuardAttached = true;
-    } else if (!activeTarget && focusGuardAttached) {
+    } else if (!shouldAttach && focusGuardAttached) {
       doc.removeEventListener("focusin", onDocumentFocusIn, true);
       focusGuardAttached = false;
     }
@@ -306,6 +352,7 @@ export function createVoiceDockStore({
       widgetId: typeof widgetId === "string" && widgetId ? widgetId : null,
       surface: surface === "right-panel" ? "right-panel" : "composer-embed",
     });
+    recentlyBlurredTarget = null;
     syncFocusGuard();
     notify();
     return true;
@@ -344,15 +391,33 @@ export function createVoiceDockStore({
 
   function clearTargetForIframe(iframeWindow, { targetId = null, reason = "blur" } = {}) {
     if (!iframeWindow) return false;
+    const isBlur = reason === "iframe-blur" || reason === "blur";
     let cleared = false;
-    for (const [sessionChatKey, bound] of sessionTargetByChat.entries()) {
-      if (
-        bound
-        && bound.iframeWindow === iframeWindow
-        && (!targetId || bound.targetId === targetId)
-      ) {
-        sessionTargetByChat.set(sessionChatKey, null);
-        sessionPhaseByChat.delete(sessionChatKey);
+    if (!isBlur) {
+      for (const [sessionChatKey, bound] of sessionTargetByChat.entries()) {
+        if (
+          bound
+          && bound.iframeWindow === iframeWindow
+          && (!targetId || bound.targetId === targetId)
+        ) {
+          sessionTargetByChat.set(sessionChatKey, null);
+          sessionPhaseByChat.delete(sessionChatKey);
+          cleared = true;
+        }
+      }
+      for (const [pendingChatKey, pending] of pendingRequestTargetByChat.entries()) {
+        if (
+          pending?.target
+          && pending.target.iframeWindow === iframeWindow
+          && (!targetId || pending.target.targetId === targetId)
+        ) {
+          pendingRequestTargetByChat.delete(pendingChatKey);
+          cleared = true;
+        }
+      }
+      if (clearRecentlyBlurred((target) => (
+        target.iframeWindow === iframeWindow && (!targetId || target.targetId === targetId)
+      ))) {
         cleared = true;
       }
     }
@@ -361,6 +426,9 @@ export function createVoiceDockStore({
       && activeTarget.iframeWindow === iframeWindow
       && (!targetId || activeTarget.targetId === targetId)
     ) {
+      if (isBlur && effectiveBlurGraceMs > 0 && !activeTarget.iframeWindow?.closed) {
+        recentlyBlurredTarget = { target: activeTarget, blurredAt: now() };
+      }
       return clearActiveVoiceTarget(reason) || cleared;
     }
     return cleared;
@@ -378,6 +446,21 @@ export function createVoiceDockStore({
       });
       sessionTargetByChat.set(sessionChatKey, null);
       sessionPhaseByChat.delete(sessionChatKey);
+      cleared = true;
+    }
+    for (const [pendingChatKey, pending] of pendingRequestTargetByChat.entries()) {
+      const bound = pending?.target;
+      if (!bound || bound.surface !== "composer-embed") continue;
+      if (iframeWindow && bound.iframeWindow !== iframeWindow) continue;
+      if (bound.chatKey && nextChatKey && bound.chatKey === nextChatKey) continue;
+      pendingRequestTargetByChat.delete(pendingChatKey);
+      cleared = true;
+    }
+    if (clearRecentlyBlurred((target) => (
+      target.surface === "composer-embed"
+      && (!iframeWindow || target.iframeWindow === iframeWindow)
+      && !(target.chatKey && nextChatKey && target.chatKey === nextChatKey)
+    ))) {
       cleared = true;
     }
     if (
@@ -428,7 +511,20 @@ export function createVoiceDockStore({
   function beginVoiceSession(chatOrOwnerKey) {
     const resolvedChatKey = resolveChatKey(chatOrOwnerKey);
     if (!resolvedChatKey) return false;
-    const target = getActiveVoiceTarget();
+    let target = getActiveVoiceTarget();
+    if (!target || !target.chatKey || target.chatKey !== resolvedChatKey) {
+      const blurred = getGraceBlurredTarget(resolvedChatKey);
+      if (blurred) {
+        recentlyBlurredTarget = null;
+        syncFocusGuard();
+        target = blurred;
+      } else {
+        target = getPendingRequestTarget(resolvedChatKey);
+      }
+    }
+    if (pendingRequestTargetByChat.delete(resolvedChatKey)) {
+      syncFocusGuard();
+    }
     if (target && target.chatKey && target.chatKey === resolvedChatKey) {
       const prev = sessionTargetByChat.get(resolvedChatKey);
       const sameBound = prev
@@ -491,7 +587,9 @@ export function createVoiceDockStore({
       return true;
     }
     const target = getActiveVoiceTarget();
-    return Boolean(target && target.chatKey && target.chatKey === resolvedChatKey);
+    if (target && target.chatKey && target.chatKey === resolvedChatKey) return true;
+    if (getGraceBlurredTarget(resolvedChatKey)) return true;
+    return Boolean(getPendingRequestTarget(resolvedChatKey));
   }
 
   function endVoiceSession(chatOrOwnerKey, {
@@ -502,6 +600,7 @@ export function createVoiceDockStore({
   } = {}) {
     const resolvedChatKey = resolveChatKey(chatOrOwnerKey);
     if (!resolvedChatKey) return false;
+    pendingRequestTargetByChat.delete(resolvedChatKey);
     if (!sessionTargetByChat.has(resolvedChatKey)) return false;
     const bound = sessionTargetByChat.get(resolvedChatKey);
     sessionTargetByChat.delete(resolvedChatKey);
@@ -547,7 +646,12 @@ export function createVoiceDockStore({
     try {
       if (parsed.action === "start") {
         if (phase === "idle" || phase === "error") {
+          const requestedTarget = getActiveVoiceTarget();
           beginVoiceSession(resolvedChatKey);
+          if (requestedTarget) {
+            pendingRequestTargetByChat.set(resolvedChatKey, { target: requestedTarget, requestedAt: now() });
+            syncFocusGuard();
+          }
           void controller.start?.();
         }
       } else if (parsed.action === "stop") {
@@ -562,7 +666,12 @@ export function createVoiceDockStore({
         } else if (phase === "preparing") {
           controller.cancel?.();
         } else if (phase === "idle" || phase === "error") {
+          const requestedTarget = getActiveVoiceTarget();
           beginVoiceSession(resolvedChatKey);
+          if (requestedTarget) {
+            pendingRequestTargetByChat.set(resolvedChatKey, { target: requestedTarget, requestedAt: now() });
+            syncFocusGuard();
+          }
           void controller.start?.();
         }
       }
@@ -629,7 +738,10 @@ export function createVoiceDockStore({
     chatKeyByOwner.clear();
     sessionTargetByChat.clear();
     sessionPhaseByChat.clear();
+    pendingRequestTargetByChat.clear();
+    recentlyBlurredTarget = null;
     clearActiveVoiceTarget("reset");
+    syncFocusGuard();
     notify();
   }
 
