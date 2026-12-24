@@ -1167,20 +1167,45 @@ function scheduleDraftRestore(
   windowImpl,
   timeoutMs = 600,
   shouldSkip = () => false,
+  onDone = null,
 ) {
-  if (!savedDraft) return;
+  if (!savedDraft) {
+    onDone?.();
+    return () => {};
+  }
+  let finished = false;
+  let timer = null;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    onDone?.();
+  };
   const start = Date.now();
   const check = () => {
-    if (shouldSkip()) return;
+    timer = null;
+    if (finished) return;
+    if (shouldSkip()) {
+      finish();
+      return;
+    }
     const current = readComposerText(composer).trim();
     if (!current) {
       applyComposerTextInternal(composer, savedDraft, "replace", windowImpl);
+      finish();
       return;
     }
-    if (Date.now() - start >= timeoutMs) return;
-    setTimeout(check, 20);
+    if (Date.now() - start >= timeoutMs) {
+      finish();
+      return;
+    }
+    timer = setTimeout(check, 20);
   };
-  setTimeout(check, 20);
+  timer = setTimeout(check, 20);
+  return finish;
 }
 
 function waitForEnabledSubmitAndClick(
@@ -1192,6 +1217,8 @@ function waitForEnabledSubmitAndClick(
     originalText = "",
     restoreDraftOnSuccess = false,
     timeoutMs = 1500,
+    onSuccess = null,
+    onScheduleRestore = null,
     onFailure = null,
     isAttached = () => true,
     canRestoreOnFailure = () => true,
@@ -1202,15 +1229,25 @@ function waitForEnabledSubmitAndClick(
   return new Promise((resolve) => {
     const start = Date.now();
     const finishSuccess = () => {
-      if (restoreDraftOnSuccess && originalText.trim() && !hasPendingQueue()) {
-        scheduleDraftRestore(composer, originalText, windowImpl, 600, () => !isAttached() || hasPendingQueue());
+      onSuccess?.();
+      const shouldRestore = typeof restoreDraftOnSuccess === "function"
+        ? Boolean(restoreDraftOnSuccess())
+        : Boolean(restoreDraftOnSuccess);
+      const draftToRestore = typeof originalText === "function" ? originalText() : originalText;
+      if (shouldRestore && draftToRestore.trim() && !hasPendingQueue()) {
+        if (typeof onScheduleRestore === "function") {
+          onScheduleRestore(draftToRestore);
+        } else {
+          scheduleDraftRestore(composer, draftToRestore, windowImpl, 600, () => !isAttached() || hasPendingQueue());
+        }
       }
       resolve({ ok: true, action: "send" });
     };
     const finishFailure = (error, { restore = true } = {}) => {
       onFailure?.();
+      const draftToRestore = typeof originalText === "function" ? originalText() : originalText;
       if (restore && isAttached() && canRestoreOnFailure()) {
-        applyComposerTextInternal(composer, originalText, "replace", windowImpl);
+        applyComposerTextInternal(composer, draftToRestore, "replace", windowImpl);
       }
       resolve({ ok: false, error });
     };
@@ -1304,6 +1341,43 @@ export function createComposerBridge({
     return findComposer(source, documentImpl);
   }
 
+  function maybeReleaseQueue(composer, qs) {
+    if (qs.pendingCount <= 0 && !qs.restorePending) {
+      if (composerQueues.get(composer) === qs) {
+        composerQueues.delete(composer);
+      }
+    }
+  }
+
+  function scheduleQueueDraftRestore(composer, pane, pinnedChatKey, qs, savedDraft, { allowHiddenPane = false } = {}) {
+    if (!savedDraft || !savedDraft.trim()) return;
+    qs.cancelPendingRestore?.();
+    qs.restorePending = true;
+    const isStillValid = () => {
+      if (allowHiddenPane) {
+        if (!composer || composer.isConnected === false) return false;
+        if (pinnedChatKey && getPaneChatKey(pane) !== pinnedChatKey) return false;
+        return true;
+      }
+      return isComposerAttached(composer, pane, documentImpl, pinnedChatKey);
+    };
+    const cancel = scheduleDraftRestore(
+      composer,
+      savedDraft,
+      windowImpl,
+      600,
+      () => !isStillValid() || qs.pendingCount > 0 || qs.draftOverwritten,
+      () => {
+        if (qs.cancelPendingRestore === cancel) {
+          qs.cancelPendingRestore = null;
+        }
+        qs.restorePending = false;
+        maybeReleaseQueue(composer, qs);
+      },
+    );
+    qs.cancelPendingRestore = cancel;
+  }
+
   function draft({ source, targetChatKey = null, text, mode, requestId } = {}) {
     const valid = validateComposerPayload({ text, mode, requestId });
     if (!valid.ok) return { ok: false, error: valid.error };
@@ -1311,12 +1385,35 @@ export function createComposerBridge({
     const located = locateComposer(source, targetChatKey);
     if (!located) return { ok: false, error: "composer_not_found" };
 
+    const pinnedChatKey = targetChatKey || getPaneChatKey(located.pane) || null;
     const existingQueue = composerQueues.get(located.composer);
-    if (existingQueue) {
-      existingQueue.draftOverwritten = true;
+    const matchingQueue =
+      existingQueue && (existingQueue.pinnedChatKey ?? null) === (pinnedChatKey ?? null)
+        ? existingQueue
+        : null;
+    if (existingQueue && !matchingQueue) {
+      existingQueue.cancelPendingRestore?.();
     }
     bumpComposerGeneration(located.composer);
-    applyComposerText(located.composer, valid.value.text, valid.value.mode, windowImpl);
+    let nextDraft;
+    if (
+      matchingQueue &&
+      valid.value.mode === "append" &&
+      String(matchingQueue.lastSentText ?? "").trim() &&
+      normaliseComparableText(readComposerText(located.composer)) ===
+        normaliseComparableText(matchingQueue.lastSentText)
+    ) {
+      const combined = combineText(matchingQueue.originalDraft || "", valid.value.text, "append");
+      nextDraft = applyComposerText(located.composer, combined, "replace", windowImpl);
+    } else {
+      nextDraft = applyComposerText(located.composer, valid.value.text, valid.value.mode, windowImpl);
+    }
+    if (matchingQueue) {
+      matchingQueue.draftOverwritten = true;
+      matchingQueue.originalDraft = nextDraft;
+      matchingQueue.shouldRestoreDraft = Boolean(matchingQueue.originalDraft.trim());
+      matchingQueue.cancelPendingRestore?.();
+    }
     return { ok: true, action: "draft" };
   }
 
@@ -1325,8 +1422,17 @@ export function createComposerBridge({
       forgetSendId(valid.value.requestId);
       return { ok: false, error: "composer_not_found" };
     }
+    if (queueState) {
+      queueState.draftOverwritten = false;
+      queueState.cancelPendingRestore?.();
+    }
     const gen = bumpComposerGeneration(located.composer);
     const originalText = queueState ? queueState.originalDraft : readComposerText(located.composer);
+    const preSendText = readComposerText(located.composer);
+    const appendConsumedOriginalDraft =
+      valid.value.mode === "append" &&
+      Boolean(originalText.trim()) &&
+      normaliseComparableText(preSendText) === normaliseComparableText(originalText);
     if (queueState && valid.value.mode === "replace" && originalText.trim()) {
       queueState.shouldRestoreDraft = true;
     }
@@ -1336,6 +1442,9 @@ export function createComposerBridge({
       valid.value.mode,
       windowImpl,
     );
+    if (queueState) {
+      queueState.lastSentText = nextValue;
+    }
 
     const isAttached = () =>
       isComposerAttached(located.composer, located.pane, documentImpl, pinnedChatKey);
@@ -1345,6 +1454,21 @@ export function createComposerBridge({
       Boolean(queueState && queueState.pendingCount > 1) ||
       Boolean(queueState?.draftOverwritten) ||
       composerGenerations.get(located.composer) !== gen;
+    const onSendSuccess = () => {
+      if (queueState && appendConsumedOriginalDraft) {
+        queueState.originalDraft = "";
+        queueState.shouldRestoreDraft = false;
+      }
+    };
+    const shouldRestoreDraft = () =>
+      Boolean(queueState ? queueState.shouldRestoreDraft : valid.value.mode === "replace");
+    const getDraftToRestore = () =>
+      (queueState ? queueState.originalDraft : originalText);
+    const onScheduleRestore = queueState
+      ? (draftToRestore) => {
+          scheduleQueueDraftRestore(located.composer, located.pane, pinnedChatKey, queueState, draftToRestore);
+        }
+      : null;
     const shouldYieldAsync =
       usedExecCommand ||
       (!isTextControl && typeof (located.composer.ownerDocument ?? windowImpl?.document ?? globalThis.document)?.execCommand === "function");
@@ -1355,8 +1479,10 @@ export function createComposerBridge({
     if (shouldYieldAsync) {
       return waitForEnabledSubmitAndClick(located.composer, located.pane, windowImpl, {
         expectedText: nextValue,
-        originalText,
-        restoreDraftOnSuccess: Boolean(queueState ? queueState.shouldRestoreDraft : valid.value.mode === "replace"),
+        originalText: getDraftToRestore,
+        restoreDraftOnSuccess: shouldRestoreDraft,
+        onSuccess: onSendSuccess,
+        onScheduleRestore,
         onFailure: () => forgetSendId(valid.value.requestId),
         isAttached,
         canRestoreOnFailure,
@@ -1367,13 +1493,16 @@ export function createComposerBridge({
     const immediateButton = findSubmitButton(located.composer, located.pane);
     if (immediateButton && typeof immediateButton.click === "function") {
       immediateButton.click();
+      onSendSuccess();
       return { ok: true, action: "send" };
     }
     if (findDisabledSubmitButton(located.composer, located.pane)) {
       return waitForEnabledSubmitAndClick(located.composer, located.pane, windowImpl, {
         expectedText: nextValue,
-        originalText,
-        restoreDraftOnSuccess: Boolean(queueState ? queueState.shouldRestoreDraft : valid.value.mode === "replace"),
+        originalText: getDraftToRestore,
+        restoreDraftOnSuccess: shouldRestoreDraft,
+        onSuccess: onSendSuccess,
+        onScheduleRestore,
         onFailure: () => forgetSendId(valid.value.requestId),
         isAttached,
         canRestoreOnFailure,
@@ -1381,7 +1510,34 @@ export function createComposerBridge({
       });
     }
     dispatchEnterSubmit(located.composer, windowImpl);
+    onSendSuccess();
     return { ok: true, action: "send" };
+  }
+
+  function restoreHiddenPaneDraftIfNeeded(located, pinnedChatKey, existingQueue) {
+    if (
+      !existingQueue ||
+      existingQueue.pendingCount !== 1 ||
+      existingQueue.draftOverwritten ||
+      !existingQueue.shouldRestoreDraft ||
+      !existingQueue.originalDraft.trim()
+    ) {
+      return;
+    }
+    if (!located?.composer || located.composer.isConnected === false) return;
+    if (pinnedChatKey && getPaneChatKey(located.pane) !== pinnedChatKey) return;
+    if (!readComposerText(located.composer).trim()) {
+      applyComposerTextInternal(located.composer, existingQueue.originalDraft, "replace", windowImpl);
+    } else {
+      scheduleQueueDraftRestore(
+        located.composer,
+        located.pane,
+        pinnedChatKey,
+        existingQueue,
+        existingQueue.originalDraft,
+        { allowHiddenPane: true },
+      );
+    }
   }
 
   function send({ source, targetChatKey = null, text, mode, requestId } = {}) {
@@ -1405,9 +1561,32 @@ export function createComposerBridge({
     }
 
     const existingQueue = composerQueues.get(located.composer);
-    if (existingQueue && existingQueue.pendingCount > 0) {
-      existingQueue.pendingCount += 1;
-      const chained = existingQueue.tail
+    const sameChatQueue =
+      existingQueue && (existingQueue.pinnedChatKey ?? null) === (pinnedChatKey ?? null)
+        ? existingQueue
+        : null;
+    if (existingQueue && !sameChatQueue) {
+      existingQueue.cancelPendingRestore?.();
+    }
+    const canInheritRestoreQueue = Boolean(
+      sameChatQueue &&
+      sameChatQueue.pendingCount === 0 &&
+      sameChatQueue.restorePending &&
+      (() => {
+        const currentText = readComposerText(located.composer).trim();
+        if (!currentText) return true;
+        const lastSent = String(sameChatQueue.lastSentText ?? "").trim();
+        return Boolean(lastSent) && normaliseComparableText(currentText) === normaliseComparableText(lastSent);
+      })(),
+    );
+    if (sameChatQueue && sameChatQueue.pendingCount === 0 && sameChatQueue.restorePending && !canInheritRestoreQueue) {
+      sameChatQueue.cancelPendingRestore?.();
+    }
+    if (sameChatQueue && (sameChatQueue.pendingCount > 0 || canInheritRestoreQueue)) {
+      sameChatQueue.pendingCount += 1;
+      sameChatQueue.cancelPendingRestore?.();
+      const prevTail = sameChatQueue.tail ?? Promise.resolve();
+      const chained = prevTail
         .catch(() => {})
         .then(async () => {
           const freshLocated = pinnedChatKey
@@ -1415,46 +1594,48 @@ export function createComposerBridge({
             : located;
           if (!freshLocated || !isComposerAttached(freshLocated.composer, freshLocated.pane, documentImpl, pinnedChatKey)) {
             forgetSendId(valid.value.requestId);
+            restoreHiddenPaneDraftIfNeeded(located, pinnedChatKey, sameChatQueue);
             return { ok: false, error: "composer_not_found" };
           }
-          if (!existingQueue.draftOverwritten) {
+          if (!sameChatQueue.draftOverwritten) {
             await waitForComposerClear(
               freshLocated.composer,
               250,
-              () => !isComposerAttached(freshLocated.composer, freshLocated.pane, documentImpl, pinnedChatKey) || existingQueue.draftOverwritten,
+              () => !isComposerAttached(freshLocated.composer, freshLocated.pane, documentImpl, pinnedChatKey) || sameChatQueue.draftOverwritten,
             );
           }
           if (!isComposerAttached(freshLocated.composer, freshLocated.pane, documentImpl, pinnedChatKey)) {
             forgetSendId(valid.value.requestId);
+            restoreHiddenPaneDraftIfNeeded(located, pinnedChatKey, sameChatQueue);
             return { ok: false, error: "composer_not_found" };
           }
-          return executeSendNow(freshLocated, valid, existingQueue, pinnedChatKey);
+          return executeSendNow(freshLocated, valid, sameChatQueue, pinnedChatKey);
         })
         .finally(() => {
-          existingQueue.pendingCount -= 1;
-          if (existingQueue.pendingCount <= 0) {
-            composerQueues.delete(located.composer);
-          }
+          sameChatQueue.pendingCount -= 1;
+          maybeReleaseQueue(located.composer, sameChatQueue);
         });
-      existingQueue.tail = chained;
+      sameChatQueue.tail = chained;
       return chained;
     }
 
     const queueState = {
       pendingCount: 1,
       tail: null,
+      pinnedChatKey,
       originalDraft: readComposerText(located.composer),
       shouldRestoreDraft: false,
       draftOverwritten: false,
+      restorePending: false,
+      cancelPendingRestore: null,
+      lastSentText: "",
     };
     const outcome = executeSendNow(located, valid, queueState, pinnedChatKey);
     if (outcome && typeof outcome.then === "function") {
       composerQueues.set(located.composer, queueState);
       const tracked = outcome.finally(() => {
         queueState.pendingCount -= 1;
-        if (queueState.pendingCount <= 0) {
-          composerQueues.delete(located.composer);
-        }
+        maybeReleaseQueue(located.composer, queueState);
       });
       queueState.tail = tracked;
       return tracked;
