@@ -1630,6 +1630,135 @@ test("mo-1bru8n R1 security & stability: store listener skips embed-origin frame
   );
   assert.equal(htmlUnpin, false, "right-panel must not unpin inline HTML widgets");
 
+  // 2b. Right-panel pin must not overwrite a foreign URL widget, an inline HTML widget,
+  // a default widget belonging to another origin, or accept string attentionFeed.
+  const fakeRuntimeConfigStore = {
+    getSnapshot: () => [
+      { widgetId: "momento-questions", url: "https://momento.dynacom.dev/embed/pinned-feed" },
+      { widgetId: "foreign-default-pill", url: "https://other.example/embed/pill" },
+    ],
+  };
+
+  const overwriteForeignPin = await handleRightPanelMessage(
+    {
+      source: panelWin,
+      origin: "https://momento.dynacom.dev",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:pin_widget",
+        id: "other-origin-widget",
+        url: "https://momento.dynacom.dev/embed/project-tree",
+      },
+    },
+    {
+      iframe: panelIframe,
+      expectedOrigin: "https://momento.dynacom.dev",
+      widgetId: "momento",
+      chatKey: "hq0:inbox",
+      pinnedStore: store,
+      runtimeConfigStore: fakeRuntimeConfigStore,
+    },
+  );
+  assert.equal(overwriteForeignPin, false, "right-panel must not pin over a foreign-origin URL widget");
+  assert.equal(
+    store.getForChat("hq0:inbox").find((w) => w.widgetId === "other-origin-widget")?.origin,
+    "https://other.example",
+  );
+
+  const overwriteHtmlPin = await handleRightPanelMessage(
+    {
+      source: panelWin,
+      origin: "https://momento.dynacom.dev",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:pin_widget",
+        id: "inline-html-widget",
+        url: "https://momento.dynacom.dev/embed/project-tree",
+      },
+    },
+    {
+      iframe: panelIframe,
+      expectedOrigin: "https://momento.dynacom.dev",
+      widgetId: "momento",
+      chatKey: "hq0:inbox",
+      pinnedStore: store,
+      runtimeConfigStore: fakeRuntimeConfigStore,
+    },
+  );
+  assert.equal(overwriteHtmlPin, false, "right-panel must not pin over an inline HTML widget");
+  assert.equal(
+    store.getForChat("hq0:inbox").find((w) => w.widgetId === "inline-html-widget")?.kind,
+    "html",
+  );
+
+  const overwriteForeignDefault = await handleRightPanelMessage(
+    {
+      source: panelWin,
+      origin: "https://momento.dynacom.dev",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:pin_widget",
+        id: "foreign-default-pill",
+        url: "https://momento.dynacom.dev/embed/project-tree",
+      },
+    },
+    {
+      iframe: panelIframe,
+      expectedOrigin: "https://momento.dynacom.dev",
+      widgetId: "momento",
+      chatKey: "hq0:inbox",
+      pinnedStore: store,
+      runtimeConfigStore: fakeRuntimeConfigStore,
+    },
+  );
+  assert.equal(overwriteForeignDefault, false, "right-panel must not pin over a default widget from another origin");
+
+  // Also test implicit default ID ("pinned-widget") when an HTML widget already holds it.
+  store.pin("hq0:inbox", { id: "pinned-widget", html: "<div>default-id-html</div>" });
+  const overwriteImplicitDefaultId = await handleRightPanelMessage(
+    {
+      source: panelWin,
+      origin: "https://momento.dynacom.dev",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:pin_widget",
+        url: "https://momento.dynacom.dev/embed/project-tree",
+      },
+    },
+    {
+      iframe: panelIframe,
+      expectedOrigin: "https://momento.dynacom.dev",
+      widgetId: "momento",
+      chatKey: "hq0:inbox",
+      pinnedStore: store,
+      runtimeConfigStore: fakeRuntimeConfigStore,
+    },
+  );
+  assert.equal(overwriteImplicitDefaultId, false, "right-panel must check implicit pinned-widget ID ownership");
+
+  const stringFeedPin = await handleRightPanelMessage(
+    {
+      source: panelWin,
+      origin: "https://momento.dynacom.dev",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:pin_widget",
+        id: "rp-string-feed",
+        url: "https://momento.dynacom.dev/embed/project-tree",
+        attentionFeed: "https://momento.dynacom.dev/embed/attention-feed",
+      },
+    },
+    {
+      iframe: panelIframe,
+      expectedOrigin: "https://momento.dynacom.dev",
+      widgetId: "momento",
+      chatKey: "hq0:inbox",
+      pinnedStore: store,
+      runtimeConfigStore: fakeRuntimeConfigStore,
+    },
+  );
+  assert.equal(stringFeedPin, false, "right-panel must reject non-object string attentionFeed");
+
   // 3. RightPanelSurfaceFrame returns a referentially stable snapshot when chatKey is null.
   let pinnedSnap1 = null;
   let pinnedSnap2 = null;

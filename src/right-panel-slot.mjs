@@ -21,6 +21,7 @@ import { getHostThreadIdResolver } from "./widget-attention.mjs";
 import {
   deriveProjectKey,
   getPinnedWidgetStore,
+  getRuntimeConfigStore,
   getThemeStore,
   parseAllowedWidgetUrl,
   readHostThemeCssVars,
@@ -455,6 +456,7 @@ export async function handleRightPanelMessage(event, {
   resolveThreadId = null,
   voiceDockStore = null,
   pinnedStore = null,
+  runtimeConfigStore = null,
   composerBridge = null,
   composerDeliver = deliverComposerMessage,
   documentImpl = globalThis.document ?? null,
@@ -555,20 +557,36 @@ export async function handleRightPanelMessage(event, {
 
   if (type === "t3:pin_widget") {
     if (typeof chatKey !== "string" || !chatKey.trim()) return false;
+    const trimmedChatKey = chatKey.trim();
     const rawUrl = event.data.url;
     if (typeof rawUrl !== "string" || !rawUrl.trim()) return false;
     const parsed = parseAllowedWidgetUrl(rawUrl);
     if (!parsed || parsed.origin !== expectedOrigin) return false;
+    const targetId = resolveWidgetId(event.data) ?? "pinned-widget";
+    const store = pinnedStore ?? getPinnedWidgetStore();
+    const existing = store?.getForChat?.(trimmedChatKey)?.find?.((item) => item?.widgetId === targetId) ?? null;
+    if (existing && (existing.kind !== "url" || existing.origin !== expectedOrigin)) {
+      return false;
+    }
+    const configStore = runtimeConfigStore ?? getRuntimeConfigStore();
+    const defaultWidgets = configStore?.getSnapshot?.() ?? [];
+    if (Array.isArray(defaultWidgets)) {
+      const matchingDefault = defaultWidgets.find((def) => def?.widgetId === targetId) ?? null;
+      if (matchingDefault) {
+        const parsedDefault = parseAllowedWidgetUrl(matchingDefault.url);
+        if (!parsedDefault || parsedDefault.origin !== expectedOrigin) {
+          return false;
+        }
+      }
+    }
     let validatedAttentionFeed;
     if (event.data.attentionFeed !== undefined && event.data.attentionFeed !== null) {
       const feedRaw = event.data.attentionFeed;
-      const feedUrl = typeof feedRaw === "string"
-        ? feedRaw
-        : (feedRaw && typeof feedRaw === "object" ? feedRaw.url : null);
-      if (typeof feedUrl !== "string" || !feedUrl.trim()) return false;
-      const parsedFeed = parseAllowedWidgetUrl(feedUrl);
+      if (!feedRaw || typeof feedRaw !== "object" || Array.isArray(feedRaw)) return false;
+      if (typeof feedRaw.url !== "string" || !feedRaw.url.trim()) return false;
+      const parsedFeed = parseAllowedWidgetUrl(feedRaw.url);
       if (!parsedFeed || parsedFeed.origin !== expectedOrigin) return false;
-      validatedAttentionFeed = feedRaw;
+      validatedAttentionFeed = { ...feedRaw, url: parsedFeed.url };
     }
     const sanitizedPayload = {
       ...event.data,
@@ -576,8 +594,7 @@ export async function handleRightPanelMessage(event, {
       html: undefined,
       attentionFeed: validatedAttentionFeed,
     };
-    const store = pinnedStore ?? getPinnedWidgetStore();
-    return Boolean(store?.pin?.(chatKey.trim(), sanitizedPayload));
+    return Boolean(store?.pin?.(trimmedChatKey, sanitizedPayload));
   }
 
   if (type === "t3:unpin_widget") {
