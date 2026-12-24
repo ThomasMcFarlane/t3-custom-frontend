@@ -116,11 +116,151 @@
   }
 }
 
-/* When the visible default bottom pill renders active voice inline in its own
- * header row (between counters and chevron), hide the external host voice dock
- * while keeping its mount node alive for seamless fallback if the pill hides. */
-.t3-composer-widget-slot[data-voice-join-mode="inline"] .t3-composer-voice-dock {
-  display: none;
+/* When the default bottom pill is expanded while voice transcription is active,
+ * fuse the native voice dock flush underneath the expanded pill as its
+ * integrated bottom bar (desktop and mobile) without altering the native voice
+ * UI style. */
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-join-mode="bottom"] {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  justify-content: flex-end;
+  gap: 0;
+}
+
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-join-mode="bottom"] .t3-composer-pill-widgets {
+  flex: 0 0 auto;
+  width: 100%;
+  gap: 0;
+}
+
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-join-mode="bottom"] .t3-composer-voice-dock {
+  width: 100%;
+  flex: 0 0 auto;
+  align-self: stretch;
+  justify-content: center;
+  min-height: 36px;
+  margin: -1px 0 0;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 0 0 14px 14px;
+  background: var(--card, var(--background));
+}
+
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-join-mode="bottom"] .t3-composer-voice-dock [data-chat-composer-dictation-pill="true"] {
+  width: 100%;
+}
+
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-join-mode="bottom"] .t3-composer-voice-dock [data-chat-composer-dictation-pill="true"] > div,
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-join-mode="bottom"] .t3-composer-voice-dock [data-t3-voice-status-docked="true"] > div,
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-join-mode="bottom"] .t3-composer-voice-dock [data-slot="voice-input-pill"] {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  --tw-ring-shadow: 0 0 #0000 !important;
+}
+
+.t3-composer-voice-dock[data-voice-dock-active="true"] {
+  cursor: pointer;
+}
+
+.t3-composer-voice-dock[data-voice-dock-active="true"]:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 2px;
+}
+
+/* Live transcript popover rendered above the bottom pill when Thomas clicks
+ * the native voice dock. */
+.t3-voice-transcript-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: max-content;
+  min-width: 200px;
+  max-width: min(440px, calc(100% - 8px));
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--popover, var(--card, var(--background)));
+  color: var(--popover-foreground, var(--foreground));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+
+.t3-voice-transcript-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--muted-foreground);
+}
+
+.t3-voice-transcript-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t3-voice-transcript-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--destructive, #ef4444);
+  flex: none;
+}
+
+.t3-voice-transcript-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.t3-voice-transcript-close:hover,
+.t3-voice-transcript-close:focus-visible {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.t3-voice-transcript-body {
+  min-width: 0;
+  max-height: 160px;
+  overflow-y: auto;
+  overflow-x: clip;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  color: var(--foreground);
+}
+
+.t3-voice-transcript-body[data-placeholder="true"] {
+  color: var(--muted-foreground);
+  font-style: italic;
 }
 
 .t3-composer-voice-dock[data-voice-dock-active="false"] {
@@ -435,7 +575,7 @@
     margin-bottom: 4px;
   }
 
-  .t3-composer-widget-slot[data-voice-dock-active="true"] {
+  .t3-composer-widget-slot[data-voice-dock-active="true"]:not([data-voice-join-mode="bottom"]) {
     flex-direction: column;
     align-items: stretch;
     gap: 4px;
@@ -446,15 +586,11 @@
     width: 100%;
   }
 
-  .t3-composer-widget-slot[data-voice-dock-active="true"] .t3-composer-voice-dock {
+  .t3-composer-widget-slot[data-voice-dock-active="true"]:not([data-voice-join-mode="bottom"]) .t3-composer-voice-dock {
     align-self: center;
     max-width: 100%;
     margin-left: 0;
     border-radius: 9999px;
-  }
-
-  .t3-composer-widget-slot[data-voice-join-mode="inline"] .t3-composer-voice-dock {
-    display: none;
   }
 
   .t3-composer-widget-slot[data-voice-dock-active="true"][data-has-widgets="false"] {

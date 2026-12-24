@@ -28,9 +28,7 @@ import {
   getWidgetAttentionStore,
 } from "./widget-attention.mjs";
 import {
-  buildHostVoiceStatusMessage,
   getVoiceDockStore,
-  isInlineVoiceReadyMessage,
 } from "./voice-dock.mjs";
 import {
   buildApprovalResultMessage,
@@ -551,7 +549,7 @@ export function buildWidgetContextMessage({
   cssVars = null,
 } = {}) {
   const resolvedScope = deriveWidgetScope({ scope, threadTitle });
-  const resolvedVoiceJoinMode = voiceJoinMode === "side" || voiceJoinMode === "inline" || voiceJoinMode === "none"
+  const resolvedVoiceJoinMode = voiceJoinMode === "side" || voiceJoinMode === "bottom" || voiceJoinMode === "none"
     ? voiceJoinMode
     : (voiceJoined ? "side" : "none");
   const resolvedVoiceJoined = resolvedVoiceJoinMode !== "none";
@@ -2338,13 +2336,9 @@ export function EmbedWidgetFrame({
   const [frameCapabilities, setFrameCapabilities] = useState(() => ({
     src: frameSrc.src,
     hostApprovals: false,
-    inlineVoice: false,
   }));
   const hostApprovalsSupported = Boolean(
     widget.isDefault && frameCapabilities.src === frameSrc.src && frameCapabilities.hostApprovals,
-  );
-  const inlineVoiceSupported = Boolean(
-    widget.isDefault && frameCapabilities.src === frameSrc.src && frameCapabilities.inlineVoice,
   );
   const frameSrcRef = useRef(frameSrc.src);
   frameSrcRef.current = frameSrc.src;
@@ -2371,18 +2365,11 @@ export function EmbedWidgetFrame({
       ready: hostApprovalsSupported,
       active: isActiveFrame,
     });
-    voiceDockStore?.setInlineVoiceFrameStatus?.(approvalFrameIdRef.current, {
-      chatKey: context.chatKey,
-      ready: inlineVoiceSupported,
-      active: isActiveFrame,
-    });
   }, [
     hostApprovalsStore,
-    voiceDockStore,
     widget.isDefault,
     context.chatKey,
     hostApprovalsSupported,
-    inlineVoiceSupported,
     forceHidden,
     suspendContext,
     state.visible,
@@ -2393,9 +2380,8 @@ export function EmbedWidgetFrame({
     const frameId = approvalFrameIdRef.current;
     return () => {
       hostApprovalsStore?.removeFrame?.(frameId);
-      voiceDockStore?.removeInlineVoiceFrame?.(frameId);
     };
-  }, [hostApprovalsStore, voiceDockStore, widget.isDefault]);
+  }, [hostApprovalsStore, widget.isDefault]);
 
   const [rightPanelAvailabilityRevision, setRightPanelAvailabilityRevision] = useState(0);
   const activeRightPanelBridge = rightPanelBridge === undefined
@@ -2428,11 +2414,9 @@ export function EmbedWidgetFrame({
     : !widget.collapsed;
   const effectiveVoiceJoinMode = !widget.isDefault
     ? "none"
-    : context.voiceJoinMode === "inline"
-      ? "inline"
-      : effectiveExpanded
-        ? "none"
-        : (context.voiceJoinMode === "side" || (context.voiceJoinMode == null && context.voiceJoined) ? "side" : "none");
+    : effectiveExpanded
+      ? (context.voiceJoinMode === "bottom" ? "bottom" : "none")
+      : (context.voiceJoinMode === "side" || (context.voiceJoinMode == null && context.voiceJoined) ? "side" : "none");
   const effectiveVoiceJoined = effectiveVoiceJoinMode !== "none";
   const pinnedWidgetIds = Array.isArray(context.pinnedWidgetIds) ? context.pinnedWidgetIds : null;
   const pinnedWidgetIdsKey = pinnedWidgetIds ? pinnedWidgetIds.join("\0") : "";
@@ -2515,16 +2499,6 @@ export function EmbedWidgetFrame({
     );
   }, [widget.origin]);
 
-  const postHostVoiceStatus = useCallback((targetChatKey, statusSnapshot) => {
-    if (suspendContextRef.current || !targetChatKey) return;
-    const target = iframeRef.current?.contentWindow;
-    if (target) iframeWindowRef.current = target;
-    const payload = statusSnapshot && typeof statusSnapshot === "object"
-      ? buildHostVoiceStatusMessage({ ...statusSnapshot, chatKey: targetChatKey })
-      : buildHostVoiceStatusMessage({ chatKey: targetChatKey });
-    safePostToEmbed(target, widget.origin, payload);
-  }, [widget.origin]);
-
   const postContext = useCallback(() => {
     if (suspendContextRef.current) return;
     const target = iframeRef.current?.contentWindow;
@@ -2589,23 +2563,6 @@ export function EmbedWidgetFrame({
   ]);
 
   useEffect(() => {
-    if (!widget.isDefault || !inlineVoiceSupported || suspendContext || !context.chatKey) return undefined;
-    const pushLatest = () => {
-      const latest = voiceDockStore?.getVoiceStatus?.(context.chatKey) ?? null;
-      postHostVoiceStatus(context.chatKey, latest);
-    };
-    pushLatest();
-    return voiceDockStore?.subscribeVoiceStatus?.(pushLatest);
-  }, [
-    widget.isDefault,
-    inlineVoiceSupported,
-    suspendContext,
-    context.chatKey,
-    voiceDockStore,
-    postHostVoiceStatus,
-  ]);
-
-  useEffect(() => {
     onVisibilityChange?.(widget.widgetId, state.visible, context.chatKey);
     return () => {
       if (!widget.isDefault) {
@@ -2624,7 +2581,6 @@ export function EmbedWidgetFrame({
     widget,
     embedStateCache,
     untaggedStateGraceMs,
-    inlineVoiceSupported,
   });
   activeContextRef.current = {
     chatKey: context.chatKey,
@@ -2632,7 +2588,6 @@ export function EmbedWidgetFrame({
     widget,
     embedStateCache,
     untaggedStateGraceMs,
-    inlineVoiceSupported,
   };
 
   useEffect(() => {
@@ -2674,7 +2629,6 @@ export function EmbedWidgetFrame({
           postContext();
           if (activeWidget.isDefault) {
             const supportsApprovals = isHostApprovalsReadyMessage(readyData);
-            const supportsInlineVoice = isInlineVoiceReadyMessage(readyData);
             const currentSrc = frameSrcRef.current;
             const loadState = approvalLoadStateRef.current;
             if (loadState.src === currentSrc) {
@@ -2687,17 +2641,12 @@ export function EmbedWidgetFrame({
             setFrameCapabilities((prev) => (
               prev.src === currentSrc
               && prev.hostApprovals === supportsApprovals
-              && prev.inlineVoice === supportsInlineVoice
                 ? prev
-                : { src: currentSrc, hostApprovals: supportsApprovals, inlineVoice: supportsInlineVoice }
+                : { src: currentSrc, hostApprovals: supportsApprovals }
             ));
             if (supportsApprovals && !suspendContextRef.current && activeChatKey) {
               const latestApprovals = hostApprovalsStore?.getApprovalsForChat?.(activeChatKey) ?? EMPTY_LIST;
               postHostApprovals(activeChatKey, latestApprovals);
-            }
-            if (supportsInlineVoice && !suspendContextRef.current && activeChatKey) {
-              const latestVoice = voiceDockStore?.getVoiceStatus?.(activeChatKey) ?? null;
-              postHostVoiceStatus(activeChatKey, latestVoice);
             }
           }
         },
@@ -2760,7 +2709,7 @@ export function EmbedWidgetFrame({
         openThread: openThreadRef.current,
         allowSilentCrossThread: Boolean(activeWidget.isDefault),
         allowVoice: Boolean(activeWidget.isDefault),
-        allowVoiceAction: Boolean(activeWidget.isDefault && activeContextRef.current.inlineVoiceSupported),
+        allowVoiceAction: false,
         allowHostApprovals: Boolean(activeWidget.isDefault),
         allowRightPanel: Boolean(activeWidget.isDefault),
         openRightPanel: activeRightPanelBridge?.open,
@@ -2772,7 +2721,7 @@ export function EmbedWidgetFrame({
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [widget.origin, widget.widgetId, postContext, postHostApprovals, postHostVoiceStatus, voiceDockStore, hostApprovalsStore, activeRightPanelBridge]);
+  }, [widget.origin, widget.widgetId, postContext, postHostApprovals, voiceDockStore, hostApprovalsStore, activeRightPanelBridge]);
 
   const handleIframeLoad = useCallback(() => {
     if (widget.isDefault) {
@@ -2786,9 +2735,9 @@ export function EmbedWidgetFrame({
           readyConsumedForCurrentLoad: false,
         };
         setFrameCapabilities((prev) => (
-          prev.src === currentSrc && !prev.hostApprovals && !prev.inlineVoice
+          prev.src === currentSrc && !prev.hostApprovals
             ? prev
-            : { src: currentSrc, hostApprovals: false, inlineVoice: false }
+            : { src: currentSrc, hostApprovals: false }
         ));
       } else if (loadState.readyForNextLoad) {
         loadState.hasLoadedOnce = true;
@@ -2798,9 +2747,9 @@ export function EmbedWidgetFrame({
         loadState.hasLoadedOnce = true;
         loadState.readyConsumedForCurrentLoad = false;
         setFrameCapabilities((prev) => (
-          prev.src === currentSrc && !prev.hostApprovals && !prev.inlineVoice
+          prev.src === currentSrc && !prev.hostApprovals
             ? prev
-            : { src: currentSrc, hostApprovals: false, inlineVoice: false }
+            : { src: currentSrc, hostApprovals: false }
         ));
       }
     }
@@ -3431,6 +3380,117 @@ function PinnedWidgetCard({ jsx, widget, theme = "dark", onToggle, onUnpin }) {
   });
 }
 
+const INTERACTIVE_VOICE_TAGS = new Set(["BUTTON", "A", "INPUT", "TEXTAREA", "SELECT"]);
+
+export function shouldToggleVoiceTranscriptClick(target, dockEl = null) {
+  let node = target;
+  while (node && node !== dockEl) {
+    const tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : "";
+    if (INTERACTIVE_VOICE_TAGS.has(tag)) return false;
+    const role = typeof node.getAttribute === "function" ? node.getAttribute("role") : null;
+    if (role === "button") return false;
+    const ce = typeof node.getAttribute === "function" ? node.getAttribute("contenteditable") : null;
+    if (ce === "" || ce === "true") return false;
+    node = node.parentNode ?? node.parentElement ?? null;
+  }
+  return true;
+}
+
+export function formatVoiceTranscriptDisplay(status) {
+  const transcript = typeof status?.transcript === "string" ? status.transcript.trim() : "";
+  if (transcript) {
+    return { text: transcript, isPlaceholder: false };
+  }
+  const phase = typeof status?.phase === "string" ? status.phase : "idle";
+  if (phase === "transcribing") {
+    return { text: "Transcribing…", isPlaceholder: true };
+  }
+  if (phase === "post-processing") {
+    return { text: "Refining transcript…", isPlaceholder: true };
+  }
+  if (phase === "preparing") {
+    return { text: "Starting microphone…", isPlaceholder: true };
+  }
+  if (phase === "error") {
+    const err = typeof status?.error === "string" && status.error.trim()
+      ? status.error.trim()
+      : "Voice input error";
+    return { text: err, isPlaceholder: true };
+  }
+  if (status?.download) {
+    const label = typeof status.download.label === "string" && status.download.label.trim()
+      ? status.download.label.trim()
+      : "Downloading speech model…";
+    return { text: label, isPlaceholder: true };
+  }
+  return { text: "Listening…", isPlaceholder: true };
+}
+
+export function VoiceTranscriptPopover({
+  React,
+  jsx,
+  chatKey,
+  voiceDockStore,
+  onClose,
+}) {
+  const { useCallback, useSyncExternalStore } = React;
+  const subscribeStatus = useCallback(
+    (listener) => (voiceDockStore?.subscribeVoiceStatus ? voiceDockStore.subscribeVoiceStatus(listener) : () => {}),
+    [voiceDockStore],
+  );
+  const getStatusSnapshot = useCallback(
+    () => (voiceDockStore?.getVoiceStatus ? voiceDockStore.getVoiceStatus(chatKey) : null),
+    [voiceDockStore, chatKey],
+  );
+  const status = useSyncExternalStore(subscribeStatus, getStatusSnapshot, getStatusSnapshot);
+  const display = formatVoiceTranscriptDisplay(status);
+  const isRecording = status?.phase === "recording";
+
+  return jsx("div", {
+    className: "t3-voice-transcript-popover",
+    "data-t3-voice-transcript-popover": "true",
+    "data-voice-phase": status?.phase ?? "idle",
+    role: "status",
+    "aria-live": "polite",
+    onClick: (event) => {
+      event?.stopPropagation?.();
+    },
+    children: [
+      jsx("div", {
+        className: "t3-voice-transcript-header",
+        children: [
+          jsx("span", {
+            className: "t3-voice-transcript-title",
+            children: [
+              isRecording && jsx("span", {
+                className: "t3-voice-transcript-dot",
+                "aria-hidden": true,
+              }, "dot"),
+              "Live transcript",
+            ],
+          }, "title"),
+          jsx("button", {
+            type: "button",
+            className: "t3-voice-transcript-close",
+            title: "Hide live transcript",
+            "aria-label": "Hide live transcript",
+            onClick: (event) => {
+              event?.stopPropagation?.();
+              onClose?.();
+            },
+            children: "×",
+          }, "close"),
+        ],
+      }, "header"),
+      jsx("div", {
+        className: "t3-voice-transcript-body",
+        "data-placeholder": display.isPlaceholder ? "true" : "false",
+        children: display.text,
+      }, "body"),
+    ],
+  });
+}
+
 export function ComposerWidgetSlot({
   React,
   jsx,
@@ -3621,10 +3681,41 @@ export function ComposerWidgetSlot({
     getViewportJoinSnapshot,
     getViewportJoinSnapshot,
   );
+  const voiceDockElementRef = useRef(null);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  useEffect(() => {
+    setTranscriptOpen(false);
+  }, [chatKey]);
+  useEffect(() => {
+    if (!voiceDockActive) {
+      setTranscriptOpen(false);
+    }
+  }, [voiceDockActive]);
+
   const voiceDockRef = useCallback((el) => {
+    voiceDockElementRef.current = el;
     if (!chatKey || !voiceDockStore?.registerDockHost) return;
     voiceDockStore.registerDockHost(chatKey, el);
   }, [chatKey, voiceDockStore]);
+
+  const handleVoiceDockClick = useCallback((event) => {
+    if (!voiceDockActive) return;
+    if (!shouldToggleVoiceTranscriptClick(event?.target, voiceDockElementRef.current)) return;
+    setTranscriptOpen((prev) => !prev);
+  }, [voiceDockActive]);
+
+  const handleVoiceDockKeyDown = useCallback((event) => {
+    if (!voiceDockActive) return;
+    const key = event?.key;
+    if (key === "Escape") {
+      setTranscriptOpen(false);
+      return;
+    }
+    if ((key === "Enter" || key === " ") && shouldToggleVoiceTranscriptClick(event?.target, voiceDockElementRef.current)) {
+      event?.preventDefault?.();
+      setTranscriptOpen((prev) => !prev);
+    }
+  }, [voiceDockActive]);
 
   const [embedVisibility, setEmbedVisibility] = useState(() => ({}));
   const handleVisibilityChange = useCallback((widgetId, visible, targetChatKey = chatKey) => {
@@ -3791,16 +3882,11 @@ export function ComposerWidgetSlot({
     && visibleWidgets[0].kind === "url"
     && visibleWidgets[0].isDefault,
   );
-  const inlineVoiceActive = Boolean(
-    voiceDockActive
-    && visibleWidgets.some((widget) => widget.kind === "url" && widget.isDefault)
-    && voiceDockStore?.isInlineVoiceActive?.(chatKey),
-  );
-  const voiceJoinMode = !voiceDockActive
+  const voiceJoinMode = !voiceDockActive || !isSoleVisibleDefaultWidget
     ? "none"
-    : inlineVoiceActive
-      ? "inline"
-      : (isSoleVisibleDefaultWidget && !hasExpandedWidget && isDesktopViewport)
+    : hasExpandedWidget
+      ? "bottom"
+      : isDesktopViewport
         ? "side"
         : "none";
   const isVoiceJoinCandidate = voiceJoinMode !== "none";
@@ -3873,8 +3959,8 @@ export function ComposerWidgetSlot({
       joinedPillWidth = cached.pillWidth;
     }
   }
-  const domVoiceJoinMode = voiceJoinMode === "inline"
-    ? "inline"
+  const domVoiceJoinMode = voiceJoinMode === "bottom"
+    ? "bottom"
     : (voiceJoinMode === "side" && joinedPillWidth ? "side" : "none");
   const voiceJoined = domVoiceJoinMode !== "none";
 
@@ -3955,7 +4041,24 @@ export function ComposerWidgetSlot({
         className: "t3-composer-voice-dock",
         "data-t3-voice-dock-slot": chatKey ?? "",
         "data-voice-dock-active": voiceDockActive ? "true" : "false",
+        "data-transcript-open": voiceDockActive && transcriptOpen ? "true" : "false",
+        role: voiceDockActive ? "button" : undefined,
+        tabIndex: voiceDockActive ? 0 : undefined,
+        "aria-expanded": voiceDockActive ? transcriptOpen : undefined,
+        "aria-label": voiceDockActive ? "Toggle live voice transcript" : undefined,
+        title: voiceDockActive ? (transcriptOpen ? "Hide live transcript" : "Click to show live transcript") : undefined,
+        onClick: handleVoiceDockClick,
+        onKeyDown: handleVoiceDockKeyDown,
       }, "voice-dock"),
+      ...(voiceDockActive && transcriptOpen
+        ? [jsx(VoiceTranscriptPopover, {
+          React,
+          jsx,
+          chatKey,
+          voiceDockStore,
+          onClose: () => setTranscriptOpen(false),
+        }, "voice-transcript-popover")]
+        : []),
     ],
   });
 }

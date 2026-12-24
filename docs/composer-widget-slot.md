@@ -129,31 +129,23 @@ whenever chat metadata, theme, or `expanded` state changes, the host sends:
   expanded,       // boolean
   voiceDockActive,// boolean
   voiceJoined,    // boolean (true when voiceJoinMode !== "none")
-  voiceJoinMode,  // "none" | "side" (collapsed desktop fallback) | "inline" (rendered inside pill header)
+  voiceJoinMode,  // "none" | "side" (collapsed desktop) | "bottom" (expanded pill)
 }
 ```
 
-### Inline Voice Status & Controls (`t3:host_voice_status` / `t3:voice_action`)
+### Native Voice Dock & Live Transcript Popover
 
-Default bottom-pill embeds can advertise `capabilities: { inlineVoice: true }`
-(or `supportsInlineVoice: true`) in `t3:widget_ready` to render active voice
-transcription and controls inline on the pill header row (between counters and
-the chevron) in both collapsed and expanded states on desktop and mobile:
+The host always renders T3's native voice UI (`.t3-composer-voice-dock`) joined
+to the bottom pill without altering its style:
 
-- While an active, visible default embed advertises `inlineVoice: true`, the
-  host hides its external `.t3-composer-voice-dock` (`data-voice-join-mode="inline"`),
-  sets `voiceJoinMode: "inline"` in `t3:widget_context`, and pushes live
-  `t3:host_voice_status` snapshots (`active`, `phase`, `transcript`, `level`,
-  `elapsedMs`, `recordingStartedAt`, `error`, `errorCode`, `errorAction`,
-  `download`, `actions`).
-- The embed sends `t3:voice_action` (`action: "stop" | "cancel" | "start" | "retry" | "skip_post_processing" | "cancel_download"`,
-  with optional `chatKey`) back to the host. Non-default widgets, embeds that
-  have not advertised `inlineVoice`, unverified origins, and mismatched
-  `chatKey` values are rejected.
-- If the embed hides (`visible: false`), reloads without advertising
-  `inlineVoice`, unmounts, or the voice error requires opening voice settings
-  (`errorAction: "settings"`), the host falls back to the external voice dock
-  automatically.
+- **Collapsed desktop (`voiceJoinMode: "side"`):** `.t3-composer-voice-dock`
+  joins flush on the right side of the collapsed pill.
+- **Expanded pill (`voiceJoinMode: "bottom"`):** `.t3-composer-voice-dock` fuses
+  flush underneath the expanded pill on both desktop and mobile.
+- **Click to show live transcript:** Clicking the native voice dock toggles a
+  `.t3-voice-transcript-popover` directly above the bottom pill displaying the
+  live streaming transcript (`committed` + `tentative`). Clicking inner action
+  buttons (retry, settings, dismiss, cancel download) passes through untouched.
 
 ### Reporting Visibility & Height
 
