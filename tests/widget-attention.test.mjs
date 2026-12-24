@@ -1217,3 +1217,166 @@ test("mo-mml6n9: buildAttentionFeedIframeUrl appends parentOrigin while preservi
     "https://momento.dynacom.dev/embed/attention-feed?parentOrigin=https%3A%2F%2Fcustom.example",
   );
 });
+
+test("mo-apx9sr: scoped EmbedWidgetFrame replace snapshots never wipe global AttentionFeedFrame entries", () => {
+  const store = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  const feedRegistry = createAttentionFeedRegistry({
+    windowImpl: { location: { origin: "https://t3.example.com" }, addEventListener() {}, removeEventListener() {} },
+    storage: makeMemoryStorage(),
+    isTrustedFrame: () => true,
+  });
+  feedRegistry.register({
+    id: "momento-dock",
+    url: "https://momento.dynacom.dev/embed/attention-feed",
+  });
+
+  const feedWin = { closed: false, postMessage() {} };
+  const embedWin = { closed: false, postMessage() {} };
+
+  // 1) Global AttentionFeedFrame publishes cross-project open questions.
+  handleAttentionFeedMessage({
+    source: feedWin,
+    origin: "https://momento.dynacom.dev",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "replace",
+      items: [
+        { chatKey: "env-1:t-momento", state: "needs_input", count: 1, label: "Momento Q" },
+        { chatKey: "env-1:t-incredibles", state: "needs_input", count: 1, label: "Incredibles Q" },
+        { chatKey: "env-1:t-aftermath", state: "needs_input", count: 2, label: "Aftermath Q" },
+      ],
+    },
+  }, {
+    iframeWindow: feedWin,
+    feedId: "momento-dock",
+    feedOrigin: "https://momento.dynacom.dev",
+    attentionStore: store,
+  });
+  assert.equal(store.getSnapshot().length, 3);
+
+  // 2) Thread-scoped EmbedWidgetFrame mounts on an empty thread and emits mode:"replace", items:[].
+  // Must NOT wipe the global feed entries (both via hasAttentionFeed flag and via registry lookup).
+  handleEmbedWidgetMessage({
+    source: embedWin,
+    origin: "https://momento.dynacom.dev",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "replace",
+      items: [],
+    },
+  }, {
+    iframeWindow: embedWin,
+    widgetOrigin: "https://momento.dynacom.dev",
+    widgetId: "momento-dock",
+    chatKey: "env-1:t-other",
+    hasAttentionFeed: true,
+    attentionStore: store,
+    attentionFeedRegistry: feedRegistry,
+  });
+  assert.deepEqual(
+    store.getSnapshot().map((e) => e.chatKey).sort(),
+    ["env-1:t-aftermath", "env-1:t-incredibles", "env-1:t-momento"],
+  );
+
+  // 3) Switching to Blacksky emits mode:"replace" with only Blacksky.
+  // Must keep all other projects intact while adding Blacksky (additive patch, no duplicates).
+  handleEmbedWidgetMessage({
+    source: embedWin,
+    origin: "https://momento.dynacom.dev",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "replace",
+      items: [
+        { chatKey: "env-1:t-blacksky", state: "needs_input", count: 1, label: "Blacksky Q" },
+      ],
+    },
+  }, {
+    iframeWindow: embedWin,
+    widgetOrigin: "https://momento.dynacom.dev",
+    widgetId: "momento-dock",
+    chatKey: "env-1:t-blacksky",
+    hasAttentionFeed: false, // Even if flag is false, registry detects global feed id match.
+    attentionStore: store,
+    attentionFeedRegistry: feedRegistry,
+  });
+  assert.deepEqual(
+    store.getSnapshot().map((e) => e.chatKey).sort(),
+    ["env-1:t-aftermath", "env-1:t-blacksky", "env-1:t-incredibles", "env-1:t-momento"],
+  );
+
+  // 4) Answering Momento in the bottom pill emits mode:"patch" with state:"none".
+  // Must clear Momento immediately without affecting the other threads.
+  handleEmbedWidgetMessage({
+    source: embedWin,
+    origin: "https://momento.dynacom.dev",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "patch",
+      items: [
+        { chatKey: "env-1:t-momento", state: "none", count: 0 },
+      ],
+    },
+  }, {
+    iframeWindow: embedWin,
+    widgetOrigin: "https://momento.dynacom.dev",
+    widgetId: "momento-dock",
+    chatKey: "env-1:t-momento",
+    hasAttentionFeed: true,
+    attentionStore: store,
+    attentionFeedRegistry: feedRegistry,
+  });
+  assert.deepEqual(
+    store.getSnapshot().map((e) => e.chatKey).sort(),
+    ["env-1:t-aftermath", "env-1:t-blacksky", "env-1:t-incredibles"],
+  );
+
+  // 5) Standalone widget with NO global attention feed still honours mode:"replace" normally.
+  handleEmbedWidgetMessage({
+    source: embedWin,
+    origin: "https://standalone.example.com",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "replace",
+      items: [{ chatKey: "env-1:t-solo", state: "needs_input", count: 1, label: "Solo Q" }],
+    },
+  }, {
+    iframeWindow: embedWin,
+    widgetOrigin: "https://standalone.example.com",
+    widgetId: "solo-widget",
+    chatKey: "env-1:t-solo",
+    hasAttentionFeed: false,
+    attentionStore: store,
+    attentionFeedRegistry: feedRegistry,
+  });
+  assert.ok(store.getSnapshot().some((e) => e.sourceId === "solo-widget" && e.chatKey === "env-1:t-solo"));
+
+  handleEmbedWidgetMessage({
+    source: embedWin,
+    origin: "https://standalone.example.com",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "replace",
+      items: [],
+    },
+  }, {
+    iframeWindow: embedWin,
+    widgetOrigin: "https://standalone.example.com",
+    widgetId: "solo-widget",
+    chatKey: "env-1:t-solo",
+    hasAttentionFeed: false,
+    attentionStore: store,
+    attentionFeedRegistry: feedRegistry,
+  });
+  assert.equal(store.getSnapshot().some((e) => e.sourceId === "solo-widget"), false);
+  // Global feed entries remain completely untouched.
+  assert.deepEqual(
+    store.getSnapshot().map((e) => e.chatKey).sort(),
+    ["env-1:t-aftermath", "env-1:t-blacksky", "env-1:t-incredibles"],
+  );
+});
