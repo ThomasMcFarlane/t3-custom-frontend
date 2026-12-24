@@ -1382,3 +1382,121 @@ test("mo-9lgv8c: isChunkLoadError and RightPanelErrorBoundary isolate lazy panel
   inst.componentDidUpdate({ resetKey: "diff:1" });
   assert.equal(inst.state.error, null);
 });
+
+test("mo-1bru8n: right panel handles same-origin t3:pin_widget/t3:unpin_widget and echoes pinnedWidgetIds in t3:widget_context", async () => {
+  const { createPinnedWidgetStore } = await import("../src/composer-widget-slot.mjs");
+  const storageMap = new Map();
+  const fakeStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => { storageMap.set(k, String(v)); },
+    removeItem: (k) => { storageMap.delete(k); },
+  };
+  const pinnedStore = createPinnedWidgetStore({
+    windowImpl: null,
+    documentImpl: null,
+    storage: fakeStorage,
+  });
+  const fakeWin = { postMessage() {} };
+  const fakeIframe = { contentWindow: fakeWin };
+
+  // 1. Same-origin t3:pin_widget from right panel pins momento-project-tree for chatKey.
+  const pinOk = await handleRightPanelMessage(
+    {
+      source: fakeWin,
+      origin: "https://momento.dynacom.dev",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:pin_widget",
+        id: "momento-project-tree",
+        url: "https://momento.dynacom.dev/embed/project-tree",
+        title: "Core Projects Tree",
+        height: 320,
+      },
+    },
+    {
+      iframe: fakeIframe,
+      expectedOrigin: "https://momento.dynacom.dev",
+      widgetId: "momento",
+      chatKey: "hq0:inbox",
+      pinnedStore,
+    },
+  );
+  assert.equal(pinOk, true);
+  assert.deepEqual(
+    pinnedStore.getForChat("hq0:inbox").map((w) => ({ id: w.widgetId, url: w.url, height: w.height })),
+    [{ id: "momento-project-tree", url: "https://momento.dynacom.dev/embed/project-tree", height: 320 }],
+  );
+  // Isolated to hq0:inbox, not other chats.
+  assert.equal(pinnedStore.getForChat("hq0:other").length, 0);
+
+  // 2. Cross-origin URL pin from right panel is rejected.
+  const crossOriginRejected = await handleRightPanelMessage(
+    {
+      source: fakeWin,
+      origin: "https://momento.dynacom.dev",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:pin_widget",
+        id: "evil-widget",
+        url: "https://evil.example/embed/phish",
+        title: "Evil",
+      },
+    },
+    {
+      iframe: fakeIframe,
+      expectedOrigin: "https://momento.dynacom.dev",
+      widgetId: "momento",
+      chatKey: "hq0:inbox",
+      pinnedStore,
+    },
+  );
+  assert.equal(crossOriginRejected, false);
+  assert.equal(pinnedStore.getForChat("hq0:inbox").length, 1);
+
+  // 3. Unpin without explicit id is rejected so a panel cannot wipe unrelated pinned widgets.
+  const blankUnpin = await handleRightPanelMessage(
+    {
+      source: fakeWin,
+      origin: "https://momento.dynacom.dev",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:unpin_widget" },
+    },
+    {
+      iframe: fakeIframe,
+      expectedOrigin: "https://momento.dynacom.dev",
+      widgetId: "momento",
+      chatKey: "hq0:inbox",
+      pinnedStore,
+    },
+  );
+  assert.equal(blankUnpin, false);
+  assert.equal(pinnedStore.getForChat("hq0:inbox").length, 1);
+
+  // 4. buildRightPanelContextMessage includes pinnedWidgetIds.
+  const ctx = buildRightPanelContextMessage({
+    widgetId: "momento",
+    scope: "inbox",
+    projectKey: "Org/Repo",
+    threadId: "inbox",
+    theme: "dark",
+    pinnedWidgetIds: ["momento-project-tree"],
+  });
+  assert.deepEqual(ctx.pinnedWidgetIds, ["momento-project-tree"]);
+
+  // 5. Explicit id unpins cleanly.
+  const unpinOk = await handleRightPanelMessage(
+    {
+      source: fakeWin,
+      origin: "https://momento.dynacom.dev",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:unpin_widget", id: "momento-project-tree" },
+    },
+    {
+      iframe: fakeIframe,
+      expectedOrigin: "https://momento.dynacom.dev",
+      widgetId: "momento",
+      chatKey: "hq0:inbox",
+      pinnedStore,
+    },
+  );
+  assert.equal(unpinOk, true);
+  assert.equal(pinnedStore.getForChat("hq0:inbox").length, 0);
+});

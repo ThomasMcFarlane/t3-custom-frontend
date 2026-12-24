@@ -286,6 +286,8 @@ export function buildWidgetContextMessage({
   voiceSupported = true,
   voiceDockActive = false,
   voiceJoined = false,
+  pinnedWidgetIds = null,
+  pinned = null,
   cssVars = null,
 } = {}) {
   const resolvedScope = deriveWidgetScope({ scope, threadTitle });
@@ -306,6 +308,12 @@ export function buildWidgetContextMessage({
     voiceJoined: Boolean(voiceJoined),
     capabilities: { voice: Boolean(voiceSupported) },
   };
+  if (Array.isArray(pinnedWidgetIds)) {
+    payload.pinnedWidgetIds = pinnedWidgetIds.filter((id) => typeof id === "string" && id.trim().length > 0);
+  }
+  if (typeof pinned === "boolean") {
+    payload.pinned = pinned;
+  }
   if (typeof maxHeight === "number" && Number.isFinite(maxHeight) && maxHeight > 0) {
     payload.maxHeight = Math.round(maxHeight);
   }
@@ -1463,6 +1471,8 @@ export function handleEmbedWidgetMessage(event, {
   chatKey = null,
   onReady = null,
   onState = null,
+  onUnpin = null,
+  isDefault = false,
   attentionStore = null,
   attentionFeedRegistry = null,
   voiceDockStore = null,
@@ -1487,6 +1497,17 @@ export function handleEmbedWidgetMessage(event, {
   if (data.type === "t3:widget_state") {
     onState?.(data);
     return true;
+  }
+
+  if (data.type === "t3:unpin_widget") {
+    if (!isDefault && typeof onUnpin === "function") {
+      const targetId = resolveWidgetId(data);
+      if (!targetId || targetId === widgetId) {
+        onUnpin();
+        return true;
+      }
+    }
+    return false;
   }
 
   if (data.type === "t3:widget_attention") {
@@ -1656,6 +1677,7 @@ function EmbedWidgetFrame({
   context,
   onVisibilityChange,
   onUnpin,
+  onToggle = null,
   openThread,
   embedStateCache = getEmbedWidgetStateCache(),
   voiceDockStore = getVoiceDockStore(),
@@ -1808,6 +1830,10 @@ function EmbedWidgetFrame({
   const hostCssVarsKey = JSON.stringify(hostCssVars);
   const explicitUrlScope = resolveExplicitUrlScope(widget);
   const effectiveExpanded = isSwitchingDefaultChat ? false : state.expanded;
+  const pinnedWidgetIds = Array.isArray(context.pinnedWidgetIds) ? context.pinnedWidgetIds : null;
+  const pinnedWidgetIdsKey = pinnedWidgetIds ? pinnedWidgetIds.join("\0") : "";
+  const isPinnedWidget = !widget.isDefault
+    || Boolean(pinnedWidgetIds && pinnedWidgetIds.includes(widget.widgetId));
   const contextPayload = {
     ...buildWidgetContextMessage({
       ...context,
@@ -1816,6 +1842,8 @@ function EmbedWidgetFrame({
       voiceSupported: Boolean(widget.isDefault),
       voiceDockActive: Boolean(context.voiceDockActive),
       voiceJoined: Boolean(widget.isDefault && context.voiceJoined && !effectiveExpanded),
+      pinnedWidgetIds,
+      pinned: isPinnedWidget,
       cssVars: hostCssVars,
     }),
     ...(explicitUrlScope ? { scope: explicitUrlScope } : {}),
@@ -1854,6 +1882,7 @@ function EmbedWidgetFrame({
     context.theme,
     context.voiceDockActive,
     context.voiceJoined,
+    pinnedWidgetIdsKey,
     hostCssVarsKey,
     maxHeight,
   ]);
@@ -1869,6 +1898,8 @@ function EmbedWidgetFrame({
 
   const openThreadRef = useRef(openThread);
   openThreadRef.current = openThread;
+  const onUnpinRef = useRef(onUnpin);
+  onUnpinRef.current = onUnpin;
   const activeContextRef = useRef({
     chatKey: context.chatKey,
     stateKey,
@@ -1974,6 +2005,8 @@ function EmbedWidgetFrame({
           }
           applyWidgetState(data, { activeChatKey, activeStateKey, activeWidget, cache });
         },
+        onUnpin: onUnpinRef.current,
+        isDefault: Boolean(activeWidget.isDefault),
         openThread: openThreadRef.current,
         allowSilentCrossThread: Boolean(activeWidget.isDefault),
         allowVoice: Boolean(activeWidget.isDefault),
@@ -1989,11 +2022,52 @@ function EmbedWidgetFrame({
   const effectiveVisible = !forceHidden && state.visible;
   const accessibleTitle = state.title ?? widget.title ?? widget.widgetId;
   const canUnpin = !widget.isDefault && typeof onUnpin === "function";
+  const canToggle = !widget.isDefault && typeof onToggle === "function";
   const colorScheme = context.theme === "light" ? "light" : "dark";
+
+  if (!widget.isDefault && widget.collapsed && canToggle) {
+    return jsx("div", {
+      className: "t3-composer-pinned-card",
+      "data-t3-composer-embed-id": widget.widgetId,
+      "data-collapsed": "true",
+      "data-pinned": "true",
+      children: jsx("div", {
+        className: "t3-composer-pinned-header",
+        children: [
+          jsx("button", {
+            type: "button",
+            className: "t3-composer-pinned-toggle",
+            "aria-expanded": false,
+            onClick: onToggle,
+            children: [
+              jsx("span", {
+                className: "t3-composer-pinned-chevron",
+                "aria-hidden": true,
+                children: "▸",
+              }, "chevron"),
+              jsx("span", {
+                className: "t3-composer-pinned-title",
+                children: accessibleTitle,
+              }, "title"),
+            ],
+          }, "toggle"),
+          canUnpin && jsx("button", {
+            type: "button",
+            className: "t3-composer-pinned-unpin",
+            title: "Unpin widget",
+            "aria-label": `Unpin ${accessibleTitle}`,
+            onClick: onUnpin,
+            children: "×",
+          }, "unpin"),
+        ],
+      }, "header"),
+    });
+  }
 
   return jsx("div", {
     className: "t3-composer-embed-item",
     "data-t3-composer-embed-id": widget.widgetId,
+    "data-pinned": !widget.isDefault ? "true" : undefined,
     "data-visible": effectiveVisible ? "true" : "false",
     "aria-hidden": !effectiveVisible || undefined,
     inert: !effectiveVisible || undefined,
@@ -2021,6 +2095,14 @@ function EmbedWidgetFrame({
         onClick: onUnpin,
         children: "×",
       }, "unpin"),
+      canToggle && jsx("button", {
+        type: "button",
+        className: "t3-composer-embed-collapse",
+        title: "Collapse widget",
+        "aria-label": `Collapse ${accessibleTitle}`,
+        onClick: onToggle,
+        children: "▾",
+      }, "collapse"),
     ],
   });
 }
@@ -2628,6 +2710,8 @@ export function ComposerWidgetSlot({
 
   const resolvedProjectKey = deriveProjectKey(projectKey, workspacePath);
   const scope = deriveWidgetScope({ threadTitle });
+  const pinnedWidgetIds = pinnedWidgets.map((widget) => widget.widgetId);
+  const pinnedWidgetIdsKey = pinnedWidgetIds.join("\0");
   const baseContext = {
     chatKey,
     threadId,
@@ -2639,9 +2723,11 @@ export function ComposerWidgetSlot({
     scope,
     theme,
     voiceDockActive,
+    pinnedWidgetIds,
   };
 
   const slotWidgets = mergeDefaultAndPinnedWidgets(defaultWidgets, pinnedWidgets, baseContext);
+  const hasPinnedWidgets = slotWidgets.some((widget) => !widget.isDefault);
   const visibleWidgets = slotWidgets.filter((widget) => {
     if (widget.kind === "html") return true;
     const visKey = `${chatKey ?? ""}\0${widget.widgetId}`;
@@ -2713,6 +2799,7 @@ export function ComposerWidgetSlot({
     theme,
     voiceDockActive,
     isVoiceJoinCandidate,
+    pinnedWidgetIdsKey,
     openThread,
     hostedWidgetSignature,
   ]);
@@ -2771,6 +2858,7 @@ export function ComposerWidgetSlot({
         context,
         onVisibilityChange: handleVisibilityChange,
         onUnpin: widget.isDefault ? null : () => pinnedStore.unpin(chatKey, widget.widgetId),
+        onToggle: widget.isDefault ? null : () => pinnedStore.toggleCollapsed(chatKey, widget.widgetId),
         openThread,
         embedStateCache,
         voiceDockStore,
@@ -2792,6 +2880,7 @@ export function ComposerWidgetSlot({
     "data-t3-composer-widget-slot": "true",
     "data-has-visible": hasVisible ? "true" : "false",
     "data-has-widgets": hasVisibleWidgets ? "true" : "false",
+    "data-has-pinned": hasPinnedWidgets ? "true" : "false",
     "data-has-expanded": hasExpandedWidget ? "true" : "false",
     "data-voice-dock-active": voiceDockActive ? "true" : "false",
     "data-voice-joined": voiceJoined ? "true" : "false",
