@@ -171,7 +171,8 @@ test("buildWidgetContextMessage emits full t3.widget.v1 payload including scope 
       voiceDockActive: false,
       voiceJoined: false,
       voiceJoinMode: "none",
-      capabilities: { voice: true },
+      rightPanelAvailable: false,
+      capabilities: { voice: true, rightPanel: false },
     },
   );
   assert.equal(
@@ -5217,7 +5218,7 @@ test("mo-tinmpa R1: warm overlay uses .t3-split-root coordinates, clips to paneH
     return itemTree;
   }
 
-  // 1. Tall lower-pane widget spills 62px above lowerPaneHost.top (448) -> clipped via clipPath, coords relative to .t3-split-root (260, 48).
+  // 1. Tall lower-pane widget that would spill 62px above lowerPaneHost.top (448) is clamped to available space (703 - 448 - 12 = 243px) with zero top clipping; horizontal overflow still clips via clipPath.
   const spilled = renderWithPlaceholder({
     left: 300,
     top: 386,
@@ -5231,8 +5232,26 @@ test("mo-tinmpa R1: warm overlay uses .t3-split-root coordinates, clips to paneH
     left: "40px",
     bottom: "145px",
     width: "920px",
-    height: "317px",
-    clipPath: "inset(62px 0px 0px 0px)",
+    height: "243px",
+    pointerEvents: "auto",
+  });
+
+  // 1b. Horizontal overflow outside lowerPaneHost (left 240 < host.left 260) still clips via clipPath.
+  const horizSpilled = renderWithPlaceholder({
+    left: 240,
+    top: 660,
+    right: 1220,
+    bottom: 703,
+    width: 980,
+    height: 43,
+  });
+  assert.equal(horizSpilled.props["data-visible"], "true");
+  assert.deepEqual(horizSpilled.props.style, {
+    left: "-20px",
+    bottom: "145px",
+    width: "980px",
+    height: "43px",
+    clipPath: "inset(0px 0px 0px 20px)",
     pointerEvents: "auto",
   });
 

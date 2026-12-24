@@ -592,6 +592,40 @@ export function getHostOpenThreadHandler() {
   return registeredOpenThreadHandler;
 }
 
+let registeredRightPanelBridge = null;
+
+export function setHostRightPanelBridge(bridge) {
+  const next = bridge && typeof bridge === "object" ? bridge : null;
+  registeredRightPanelBridge = next;
+  return () => {
+    if (registeredRightPanelBridge === next) {
+      registeredRightPanelBridge = null;
+    }
+  };
+}
+
+export function getHostRightPanelBridge() {
+  return registeredRightPanelBridge;
+}
+
+export function buildOpenRightPanelResultMessage({
+  protocol = WIDGET_PROTOCOL,
+  requestId = null,
+  ok = false,
+  error = null,
+} = {}) {
+  const payload = {
+    protocol: typeof protocol === "string" && protocol ? protocol : WIDGET_PROTOCOL,
+    type: "t3:open_right_panel_result",
+    requestId: normaliseRequestId(requestId),
+    ok: Boolean(ok),
+  };
+  if (!payload.ok) {
+    payload.error = typeof error === "string" && error.trim() ? error.trim() : "open_right_panel failed";
+  }
+  return payload;
+}
+
 const registeredDirectSendHandlers = new Set();
 
 export function setHostDirectSendHandler(handler) {
