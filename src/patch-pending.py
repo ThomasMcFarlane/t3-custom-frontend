@@ -60,7 +60,7 @@ def patch_pending(patch, add_module):
     'freezeSidebarPendingGroups,buildPendingDisplayGroups,resolveActiveHighlightKey,'
     'getVisibleCustomGroupEntries}'
     ' from "./trial-sidebar-sections.js";\n'
-    'import {classifySidebarSearchMatches,collectNestedChildKeys,buildVisibleSearchNavThreads,renderSidebarSearchFooter}'
+    'import {classifySidebarSearchMatches,collectNestedChildKeys,filterSearchCandidatePool,buildVisibleSearchNavThreads,renderSidebarSearchFooter}'
     ' from "./trial-sidebar-search.mjs";\n')
 
     patch("ChatView", [

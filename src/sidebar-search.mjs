@@ -128,6 +128,39 @@ export function isSearchSettledThread(thread, key, settledKeys = null) {
   return false;
 }
 
+/**
+ * Filter the sidebar's loaded thread list (`$t`, which already applies
+ * environment and hidden-tag filters) for search candidates:
+ * - Honours active project scope (`scopedProjectKeys`, i.e. upstream `En`).
+ * - Excludes side chats, workflow steps, and departed handoffs.
+ * - Preserves delegated orchestrators, subagents, forks, settled, and archived
+ *   threads so `classifySidebarSearchMatches` can partition them cleanly.
+ */
+export function filterSearchCandidatePool(threads, { scopedProjectKeys = null } = {}) {
+  if (!Array.isArray(threads)) return [];
+  const hasProjectScope = scopedProjectKeys != null && typeof scopedProjectKeys.has === "function";
+  const out = [];
+  for (const thread of threads) {
+    if (!thread || typeof thread !== "object") continue;
+    if (hasProjectScope && !scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)) {
+      continue;
+    }
+    const lineage = thread.lineage ?? thread.source?.lineage;
+    if (lineage?.sideChat === true) continue;
+    if (
+      lineage?.kind === "workflow" ||
+      lineage?.kind === "workflow_step" ||
+      lineage?.relationshipToParent === "workflow"
+    ) {
+      continue;
+    }
+    const handoff = thread.handoff ?? thread.source?.handoff;
+    if (handoff?.state === "departed") continue;
+    out.push(thread);
+  }
+  return out;
+}
+
 function tokenizeQuery(query) {
   if (typeof query !== "string") return [];
   return query

@@ -5,6 +5,7 @@ import {
   buildVisibleSearchNavThreads,
   classifySidebarSearchMatches,
   collectNestedChildKeys,
+  filterSearchCandidatePool,
   formatSearchExtraToggleLabel,
   isSearchArchivedThread,
   isSearchSettledThread,
@@ -352,10 +353,16 @@ test("mo-vjkx3m R1: patched onThreadClick/onThreadActivate use Gi and TJ.getStat
   assert.match(src, /onThreadClick:\(\.\.\.x\)=>\{[\s\S]*?Gi\(t\);return;[\s\S]*?TJ\.getState\(\)\.remember\(Ke\)[\s\S]*?onThreadActivate:/);
   assert.match(src, /onThreadActivate:\(\.\.\.x\)=>\{[\s\S]*?if\(Yt\)\{Gi\(t\);return;\}/);
 
-  // Execute the real click handler shape against a mock TJ store with only { queries, remember, clear }.
+  // Extract and execute the REAL patched onThreadClick/onThreadActivate expressions from build-assets.py.
+  const clickExprMatch = src.match(/'onThreadClick:(\(\.\.\.x\)=>\{[\s\S]*?\}),'/);
+  assert.ok(clickExprMatch, "expected patched onThreadClick expression in build-assets.py");
+  const activateExprMatch = src.match(/'onThreadActivate:(\(\.\.\.x\)=>\{[\s\S]*?\}),'/);
+  assert.ok(activateExprMatch, "expected patched onThreadActivate expression in build-assets.py");
+
   const remembered = [];
   const giCalls = [];
   const eaCalls = [];
+  const iiCalls = [];
   const TJ = {
     getState: () => ({
       queries: [],
@@ -364,20 +371,86 @@ test("mo-vjkx3m R1: patched onThreadClick/onThreadActivate use Gi and TJ.getStat
     }),
   };
   const thread = { environmentId: "hq0", id: "t-1", title: "Zebra" };
-  const onThreadClick = (...x) => {
-    const ev = x[0];
-    if (!ev || (!ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey)) {
-      giCalls.push(thread);
-      TJ.getState().remember("zebra");
-      return;
-    }
-    TJ.getState().remember("zebra");
-    return eaCalls.push(ev);
-  };
+  const buildHandler = (expr) =>
+    new Function(
+      "inTrialShelf",
+      "isMultiSelectMode",
+      "toggleThreadSelected",
+      "i",
+      "trialAllPendingKeys",
+      "selectPendingThread",
+      "Yt",
+      "Gi",
+      "t",
+      "TJ",
+      "Ke",
+      "ea",
+      "Ii",
+      `return (${expr});`,
+    )(
+      false,
+      () => false,
+      () => {},
+      "hq0:t-1",
+      new Set(),
+      () => {},
+      true,
+      (th) => {
+        TJ.getState().remember("zebra");
+        giCalls.push(th);
+      },
+      thread,
+      TJ,
+      "zebra",
+      (...args) => eaCalls.push(args),
+      (...args) => iiCalls.push(args),
+    );
+
+  const onThreadClick = buildHandler(clickExprMatch[1]);
+  const onThreadActivate = buildHandler(activateExprMatch[1]);
+
   onThreadClick({ metaKey: false, ctrlKey: false, shiftKey: false, altKey: false });
   assert.equal(giCalls.length, 1);
   assert.deepEqual(remembered, ["zebra"]);
   onThreadClick({ metaKey: true, ctrlKey: false, shiftKey: false, altKey: false });
   assert.equal(eaCalls.length, 1);
   assert.deepEqual(remembered, ["zebra", "zebra"]);
+  onThreadActivate();
+  assert.equal(giCalls.length, 2);
+  assert.equal(iiCalls.length, 0);
+
+  // Verify BOTH slim and card <li> returns in xY receive search ARIA/highlight props,
+  // and nested child rows are excluded to prevent duplicate DOM IDs.
+  assert.equal(
+    (src.match(/id:e\.trialSearchOptionId,role:e\.trialSearchOptionId\?`option`:void 0/g) ?? []).length,
+    2,
+    "both slim and card <li> returns in xY must wire trialSearchOptionId",
+  );
+  assert.match(src, /!isNestedChildShelf\(inTrialShelf\)&&trialSearchNav\.keyToIndex\.has\(i\)/);
+});
+
+test("mo-vjkx3m R2: filterSearchCandidatePool keeps delegated, subagent, and archived threads while respecting project scope and exclusions", () => {
+  const delegatedOrch = { environmentId: "hq0", projectId: "p1", id: "t1", title: "Zebra Orchestrator", delegatedFrom: { threadId: "inbox" } };
+  const subagent = { environmentId: "hq0", projectId: "p1", id: "thread:delegated-task:1", title: "Zebra subagent" };
+  const archivedP1 = { environmentId: "hq0", projectId: "p1", id: "t-arch-1", title: "Zebra archived 1", archivedAt: 1700000000 };
+  const archivedP2 = { environmentId: "hq0", projectId: "p2", id: "t-arch-2", title: "Zebra archived 2", archivedAt: 1700000001 };
+  const sideChat = { environmentId: "hq0", projectId: "p1", id: "t-side", title: "Zebra side", lineage: { sideChat: true } };
+  const workflow = { environmentId: "hq0", projectId: "p1", id: "t-wf", title: "Zebra workflow", lineage: { kind: "workflow_step" } };
+  const departed = { environmentId: "hq0", projectId: "p1", id: "t-dep", title: "Zebra departed", handoff: { state: "departed" } };
+
+  const all = [delegatedOrch, subagent, archivedP1, archivedP2, sideChat, workflow, departed];
+
+  // Unscoped (En === null): keeps delegated orchestrator, subagent, and BOTH archived threads; drops side/workflow/departed.
+  const unscoped = filterSearchCandidatePool(all, { scopedProjectKeys: null });
+  assert.deepEqual(
+    unscoped.map((t) => t.id),
+    ["t1", "thread:delegated-task:1", "t-arch-1", "t-arch-2"],
+  );
+
+  // Scoped to hq0:p1: excludes archivedP2.
+  const scoped = filterSearchCandidatePool(all, { scopedProjectKeys: new Set(["hq0:p1"]) });
+  assert.deepEqual(
+    scoped.map((t) => t.id),
+    ["t1", "thread:delegated-task:1", "t-arch-1"],
+  );
 });

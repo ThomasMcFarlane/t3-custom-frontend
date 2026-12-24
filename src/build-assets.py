@@ -139,6 +139,10 @@ def main(argv=None):
         '(0,Q.jsxs)(`li`,{"data-thread-item":O,"data-sidebar-section":e.section,',
         '(0,Q.jsxs)(`li`,{"data-thread-item":O,"data-sidebar-section":e.section,id:e.trialSearchOptionId,role:e.trialSearchOptionId?`option`:void 0,"aria-selected":e.trialSearchOptionId?Boolean(e.trialSearchHighlighted):void 0,"data-t3-search-highlighted":e.trialSearchHighlighted?`true`:void 0,',
     )
+    replace_once(
+        'return t[339]!==e.section||t[340]!==Vt||t[341]!==gr||t[342]!==yr||t[343]!==xr||t[344]!==Vr||t[345]!==O?(Ur=(0,Q.jsx)(`li`,{"data-thread-item":O,"data-sidebar-section":hr,...Vt,...gr,className:yr,style:xr,children:Vr}),t[339]=e.section,t[340]=Vt,t[341]=gr,t[342]=yr,t[343]=xr,t[344]=Vr,t[345]=O,t[346]=Ur):Ur=t[346],Ur',
+        'return (0,Q.jsx)(`li`,{"data-thread-item":O,"data-sidebar-section":hr,id:e.trialSearchOptionId,role:e.trialSearchOptionId?`option`:void 0,"aria-selected":e.trialSearchOptionId?Boolean(e.trialSearchHighlighted):void 0,"data-t3-search-highlighted":e.trialSearchHighlighted?`true`:void 0,...Vt,...gr,className:yr,style:xr,children:Vr})',
+    )
     replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 'trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0,trialHideSuffix=false,trialSuppressSubagentPending=false)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
     replace_once('isActive:nn===i,revealRef:nn===i?pn:void 0,isRouteThread:Vt===i,', 'isActive:trialActiveKey===i,revealRef:trialActiveKey===i?pn:void 0,isRouteThread:Vt===i,')
     replace_once('routeThreadKey:nn,', 'routeThreadKey:trialActiveKey,')
@@ -158,8 +162,8 @@ def main(argv=None):
                  'trialRowIcon:inTrialShelf==="inbox"?inboxTrayIcon(Q.jsx):isNestedChildShelf(inTrialShelf)?null:void 0,trialHideOrchestratorSuffix:trialHideSuffix,'
                  'trialSuppressSubagentPending:Boolean(trialSuppressSubagentPending),'
                  'trialNeedsInput:trialAllPendingKeys.has(i),'
-                 'trialSearchOptionId:trialSearchActive&&trialSearchNav.keyToIndex.has(i)?GX(trialSearchNav.keyToIndex.get(i)):void 0,'
-                 'trialSearchHighlighted:trialSearchActive&&trialSearchNav.keyToIndex.get(i)===yi,')
+                 'trialSearchOptionId:trialSearchActive&&!isNestedChildShelf(inTrialShelf)&&trialSearchNav.keyToIndex.has(i)?GX(trialSearchNav.keyToIndex.get(i)):void 0,'
+                 'trialSearchHighlighted:trialSearchActive&&!isNestedChildShelf(inTrialShelf)&&trialSearchNav.keyToIndex.get(i)===yi,')
     replace_once('onThreadClick:ea,onThreadActivate:Ii,onStartRename:Ji,',
                  'onThreadClick:(...x)=>{if(inTrialShelf!=="inbox"&&isMultiSelectMode()){x[0]?.preventDefault?.();toggleThreadSelected(i);return;}if(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))selectPendingThread(t);if(Yt){const ev=x[0];if(!ev||(!ev.metaKey&&!ev.ctrlKey&&!ev.shiftKey&&!ev.altKey)){Gi(t);return;}TJ.getState().remember(Ke);}return ea(...x);},'
                  'onThreadActivate:(...x)=>{if(inTrialShelf!=="inbox"&&isMultiSelectMode()){toggleThreadSelected(i);return;}if(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))selectPendingThread(t);if(Yt){Gi(t);return;}return Ii(...x);},'
@@ -245,18 +249,11 @@ def main(argv=None):
           g=>lc(Nd(g.ref.environmentId,g.ref.threadId)),
         ),
         trialNestedChildKeys=Yt?collectNestedChildKeys(trialOrchestratorGroupsByKey):null,
-        trialSearchArchivedPool=Yt?(()=>{
-          const hasFilter=Zr.length<$t.length;
-          if(!hasFilter)return trialAllThreads.filter(e=>e&&e.archivedAt!=null);
-          if(Zr.length===0)return [];
-          const allowedProjects=new Set(Zr.map(e=>`${e.environmentId}:${e.projectId}`));
-          return trialAllThreads.filter(e=>e&&e.archivedAt!=null&&allowedProjects.has(`${e.environmentId}:${e.projectId}`));
-        })():[],
+        trialSearchPool=Yt?filterSearchCandidatePool($t,{scopedProjectKeys:En}):[],
         trialSearchState=Yt?classifySidebarSearchMatches({
           query:Ke,
           matchedThreads:pi,
-          allThreads:Zr,
-          archivedThreads:trialSearchArchivedPool,
+          allThreads:trialSearchPool,
           settledKeys:Tr,
           contentMatchKeys:new Set(ui.keys),
           nestedChildKeys:trialNestedChildKeys,
@@ -321,7 +318,7 @@ def main(argv=None):
     )
     replace_once(
         'let Ns=Yt?',
-        'let Ns=!1&&Yt?',
+        '(0,Z.useEffect)(()=>{if(trialSearchActive&&$e&&yi>=0){document.getElementById(GX(yi))?.scrollIntoView({block:`nearest`});}},[trialSearchActive,$e,yi]);let Ns=!1&&Yt?',
     )
     replace_once(
         'cr&&or>0?(0,Q.jsx)',
