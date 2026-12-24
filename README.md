@@ -24,13 +24,15 @@ asset manifest (`assets.json`). A missing anchor stops the build.
 - **Permanent top `Inbox` row**: stays pinned at the top of the sidebar with a
   tray icon and live connection status, separate from section groups.
 - **Unified group model with sticky stacking**: built-in sections (**Pending**,
-  **Working**, **Orchestrators**, **Everything else**, **Snoozed**, and
-  **Settled**) and custom groups share one reorderable list with no locked top
-  section. Pin any section to stack its header cleanly at the top while
-  scrolling; unpinned headers stick directly underneath.
+  **Working**, **Everything else**, **Snoozed**, and **Settled**) and custom
+  groups (including the default **Orchestrators** group, which can be renamed,
+  re-iconed, or deleted) share one reorderable list with no locked top section.
+  Pin any section to stack its header cleanly at the top while scrolling;
+  unpinned headers stick directly underneath.
 - **Curated grey line-art icons**: every built-in section displays a subtle
-  line-art icon, and custom groups support a 16-icon picker via **Change icon…**
-  or the **New group** modal.
+  line-art icon, and custom groups support a searchable icon picker (1,700+
+  Lucide line-art icons and custom game icons across categories) via
+  **Change icon…** or the **New group** modal.
 - **Hover `…` section menu**: hover or focus any section header to open the
   `…` popover with **Pin section**, **Compact mode** (single-line rows with
   project icon, truncated title, and status dot), **Hide 'Orchestrator' suffix**
@@ -59,10 +61,11 @@ asset manifest (`assets.json`). A missing anchor stops the build.
 
 ### Expandable orchestrator tree and recursive `Show more` / `Show less`
 
-- **Orchestrator grouping across all sections**: `<name> Orchestrator` threads
-  remain in **Orchestrators** (or their assigned custom group) even while
-  actively working, and group same-project threads underneath in
-  date-descending order.
+- **Orchestrator grouping across all sections**: new `<name> Orchestrator`
+  threads are seeded once into the default **Orchestrators** custom group and
+  can be moved freely to any other group or **Everything else** via
+  drag-and-drop or the **Move to group** context menu, while continuing to nest
+  same-project threads underneath in date-descending order.
 - **Hover-only chevron and clean indentation**: hover an orchestrator row to
   reveal its `>` / `v` chevron. Expanded child threads render cleanly indented
   without redundant project icons or `sub` badges.

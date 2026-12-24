@@ -547,11 +547,60 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
+.t3-custom-group-modal-wide {
+  width: min(380px, calc(100vw - 32px));
+}
 .t3-icon-picker-section {
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+}
+.t3-icon-picker-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.t3-icon-picker-search {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12px;
+  outline: none;
+}
+.t3-icon-picker-search:focus {
+  border-color: var(--ring);
+}
+.t3-icon-picker-categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.t3-icon-picker-cat-btn {
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.t3-icon-picker-cat-btn:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.t3-icon-picker-cat-btn-active {
+  border-color: var(--ring);
+  background: color-mix(in srgb, var(--ring) 16%, transparent);
+  color: var(--foreground);
 }
 .t3-icon-picker-label {
   font-size: 11px;
@@ -564,6 +613,30 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   gap: 4px;
   width: 100%;
   min-width: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
+}
+.t3-icon-picker-empty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.t3-icon-picker-more {
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  cursor: pointer;
+}
+.t3-icon-picker-more:hover {
+  background: var(--accent);
+  color: var(--foreground);
 }
 .t3-icon-picker-btn {
   display: grid;
