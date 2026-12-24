@@ -41,6 +41,7 @@ export const DEFAULT_EMBED_HEIGHT = 40;
 export const DEFAULT_PINNED_HEIGHT = 160;
 export const MAX_PERSISTED_ENTRY_BYTES = 128 * 1024;
 export const MAX_PROCESSED_DIRECTIVES = 500;
+export const MAX_EMBED_STATE_CACHE_ENTRIES = 200;
 export const HOST_THEME_CSS_VARS = Object.freeze([
   "--card",
   "--surface-2",
@@ -949,6 +950,82 @@ export function getRuntimeConfigStore() {
   return sharedRuntimeConfigStore;
 }
 
+export function createEmbedWidgetStateCache({ maxEntries = MAX_EMBED_STATE_CACHE_ENTRIES } = {}) {
+  const limit = Number.isFinite(Number(maxEntries)) && Number(maxEntries) > 0
+    ? Math.floor(Number(maxEntries))
+    : MAX_EMBED_STATE_CACHE_ENTRIES;
+  const entries = new Map();
+
+  function cacheKeyFor(chatKey, widgetId) {
+    if (typeof chatKey !== "string" || !chatKey || typeof widgetId !== "string" || !widgetId) return null;
+    return `${chatKey}\0${widgetId}`;
+  }
+
+  function get(chatKey, widgetId) {
+    const key = cacheKeyFor(chatKey, widgetId);
+    if (!key || !entries.has(key)) return null;
+    const value = entries.get(key);
+    entries.delete(key);
+    entries.set(key, value);
+    return value;
+  }
+
+  function set(chatKey, widgetId, state) {
+    const key = cacheKeyFor(chatKey, widgetId);
+    if (!key || !state || typeof state !== "object") return null;
+    const numericHeight = Number(state.height);
+    const height = Number.isFinite(numericHeight) && numericHeight > 0
+      ? Math.max(MIN_WIDGET_HEIGHT, Math.round(numericHeight))
+      : DEFAULT_EMBED_HEIGHT;
+    const snapshot = Object.freeze({
+      visible: Boolean(state.visible),
+      height,
+      expanded: Boolean(state.expanded),
+      title: typeof state.title === "string" && state.title.trim() ? state.title.trim() : null,
+      badge: typeof state.badge === "string" && state.badge.trim() ? state.badge.trim() : null,
+      iconUrl: typeof state.iconUrl === "string" && state.iconUrl.trim() ? state.iconUrl.trim() : null,
+    });
+    if (entries.has(key)) entries.delete(key);
+    entries.set(key, snapshot);
+    while (entries.size > limit) {
+      const oldestKey = entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      entries.delete(oldestKey);
+    }
+    return snapshot;
+  }
+
+  function remove(chatKey, widgetId) {
+    const key = cacheKeyFor(chatKey, widgetId);
+    if (!key) return false;
+    return entries.delete(key);
+  }
+
+  function clear() {
+    entries.clear();
+  }
+
+  function size() {
+    return entries.size;
+  }
+
+  return {
+    get,
+    set,
+    delete: remove,
+    clear,
+    size,
+  };
+}
+
+let sharedEmbedStateCache = null;
+export function getEmbedWidgetStateCache() {
+  if (!sharedEmbedStateCache) {
+    sharedEmbedStateCache = createEmbedWidgetStateCache();
+  }
+  return sharedEmbedStateCache;
+}
+
 export function mergeDefaultAndPinnedWidgets(defaultWidgets, pinnedWidgets, context = {}) {
   const defaults = Array.isArray(defaultWidgets) ? defaultWidgets : EMPTY_LIST;
   const pinned = Array.isArray(pinnedWidgets) ? pinnedWidgets : EMPTY_LIST;
@@ -997,6 +1074,7 @@ export function mergeDefaultAndPinnedWidgets(defaultWidgets, pinnedWidgets, cont
     merged.push(Object.freeze({
       ...normalised,
       isDefault: true,
+      urlTemplate: def.url,
       defaultCollapsed: Boolean(def.defaultCollapsed),
       attentionFeed: def.attentionFeed ?? null,
       scopes: def.scopes ?? null,
@@ -1027,7 +1105,6 @@ export function handleEmbedWidgetMessage(event, {
   widgetOrigin,
   widgetId = null,
   chatKey = null,
-  hasAttentionFeed = false,
   onReady = null,
   onState = null,
   attentionStore = null,
@@ -1057,7 +1134,7 @@ export function handleEmbedWidgetMessage(event, {
     const store = attentionStore ?? getWidgetAttentionStore();
     const sourceId = widgetId ?? "embed-widget";
     const registry = attentionFeedRegistry ?? getAttentionFeedRegistry();
-    const backedByGlobalFeed = Boolean(hasAttentionFeed) || Boolean(
+    const backedByGlobalFeed = Boolean(
       widgetId && registry?.getFeeds?.().some((feed) => feed?.id === widgetId),
     );
     let effectiveData = data;
@@ -1134,6 +1211,43 @@ export function handleEmbedWidgetMessage(event, {
   return false;
 }
 
+function getStableEmbedBaseUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return rawUrl;
+  }
+}
+
+function resolveExplicitUrlScope(widget) {
+  const candidateUrl = widget?.isDefault ? widget.urlTemplate : widget?.url;
+  if (typeof candidateUrl !== "string" || !candidateUrl.trim()) return null;
+  try {
+    const parsed = new URL(candidateUrl);
+    const rawScope = parsed.searchParams.get("scope");
+    if (!rawScope) return null;
+    const trimmed = rawScope.trim();
+    if (!trimmed || trimmed.includes("{") || trimmed.includes("}")) return null;
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
+function buildDefaultEmbedState(widget) {
+  return {
+    // Default/global dock widgets stay hidden until the embed reports visible: true via t3:widget_state.
+    visible: !widget.isDefault,
+    height: widget.height ?? DEFAULT_EMBED_HEIGHT,
+    expanded: !widget.collapsed,
+    title: widget.title ?? null,
+    badge: null,
+    iconUrl: null,
+  };
+}
+
 function EmbedWidgetFrame({
   React,
   jsx,
@@ -1142,47 +1256,58 @@ function EmbedWidgetFrame({
   onVisibilityChange,
   onUnpin,
   openThread,
+  embedStateCache = getEmbedWidgetStateCache(),
 }) {
   const { useCallback, useEffect, useRef, useState } = React;
   const iframeRef = useRef(null);
-  const [state, setState] = useState(() => ({
-    // Default/global dock widgets stay hidden until the embed reports visible: true via t3:widget_state.
-    visible: !widget.isDefault,
-    height: widget.height ?? DEFAULT_EMBED_HEIGHT,
-    expanded: !widget.collapsed,
-    title: widget.title ?? null,
-    badge: null,
-    iconUrl: null,
+  const stateKey = `${context.chatKey ?? ""}\0${widget.widgetId}`;
+
+  const resolveThreadState = (targetChatKey) => {
+    if (widget.isDefault && targetChatKey) {
+      const cached = embedStateCache?.get?.(targetChatKey, widget.widgetId);
+      if (cached) return cached;
+    }
+    return buildDefaultEmbedState(widget);
+  };
+
+  const [stateRecord, setStateRecord] = useState(() => ({
+    key: stateKey,
+    state: resolveThreadState(context.chatKey),
   }));
+  const state = stateRecord.key === stateKey
+    ? stateRecord.state
+    : resolveThreadState(context.chatKey);
+
+  useEffect(() => {
+    setStateRecord((prev) => {
+      if (prev.key === stateKey) return prev;
+      return { key: stateKey, state: resolveThreadState(context.chatKey) };
+    });
+  }, [stateKey]);
+
+  const frameBaseKey = widget.isDefault ? getStableEmbedBaseUrl(widget.url) : widget.url;
+  const frameIdentityKey = widget.isDefault
+    ? "default"
+    : `${context.chatKey ?? ""}|${context.threadId ?? ""}|${context.scope ?? ""}|${context.projectKey ?? ""}`;
   const [frameSrc, setFrameSrc] = useState(() => ({
-    baseUrl: widget.url,
-    identityKey: `${context.chatKey ?? ""}|${context.threadId ?? ""}|${context.scope ?? ""}|${context.projectKey ?? ""}`,
+    baseKey: frameBaseKey,
+    identityKey: frameIdentityKey,
     src: buildEmbedUrl(widget.url, context),
   }));
 
   useEffect(() => {
-    const identityKey = `${context.chatKey ?? ""}|${context.threadId ?? ""}|${context.scope ?? ""}|${context.projectKey ?? ""}`;
     setFrameSrc((prev) => {
-      if (prev.baseUrl === widget.url && prev.identityKey === identityKey) return prev;
-      return { baseUrl: widget.url, identityKey, src: buildEmbedUrl(widget.url, context) };
+      if (prev.baseKey === frameBaseKey && prev.identityKey === frameIdentityKey) return prev;
+      return { baseKey: frameBaseKey, identityKey: frameIdentityKey, src: buildEmbedUrl(widget.url, context) };
     });
   }, [
+    frameBaseKey,
+    frameIdentityKey,
     widget.url,
-    context.chatKey,
-    context.threadId,
-    context.scope,
-    context.projectKey,
   ]);
 
   const hostCssVars = readHostThemeCssVars();
-  let explicitUrlScope = null;
-  try {
-    const parsedWidgetUrl = new URL(widget.url);
-    const rawScope = parsedWidgetUrl.searchParams.get("scope");
-    if (rawScope && rawScope.trim()) explicitUrlScope = rawScope.trim();
-  } catch {
-    // Ignore malformed widget.url; validated upstream.
-  }
+  const explicitUrlScope = resolveExplicitUrlScope(widget);
   const contextPayload = {
     ...buildWidgetContextMessage({
       ...context,
@@ -1221,29 +1346,65 @@ function EmbedWidgetFrame({
   ]);
 
   useEffect(() => {
-    onVisibilityChange(widget.widgetId, state.visible);
-    return () => onVisibilityChange(widget.widgetId, false);
-  }, [widget.widgetId, state.visible, onVisibilityChange]);
+    onVisibilityChange(widget.widgetId, state.visible, context.chatKey);
+    return () => {
+      if (!widget.isDefault) {
+        onVisibilityChange(widget.widgetId, false, context.chatKey);
+      }
+    };
+  }, [widget.widgetId, widget.isDefault, state.visible, context.chatKey, onVisibilityChange]);
 
   const openThreadRef = useRef(openThread);
   openThreadRef.current = openThread;
+  const activeContextRef = useRef({ chatKey: context.chatKey, stateKey, widget, embedStateCache });
+  activeContextRef.current = { chatKey: context.chatKey, stateKey, widget, embedStateCache };
 
   useEffect(() => {
     const onMessage = (event) => {
+      const { chatKey: activeChatKey, stateKey: activeStateKey, widget: activeWidget, embedStateCache: cache } = activeContextRef.current;
       handleEmbedWidgetMessage(event, {
         iframeWindow: iframeRef.current?.contentWindow ?? null,
-        widgetOrigin: widget.origin,
-        widgetId: widget.widgetId,
-        chatKey: context.chatKey,
-        hasAttentionFeed: Boolean(widget.attentionFeed),
+        widgetOrigin: activeWidget.origin,
+        widgetId: activeWidget.widgetId,
+        chatKey: activeChatKey,
         onReady: postContext,
-        onState: (data) => setState((prev) => parseWidgetStateMessage(data, prev) ?? prev),
+        onState: (data) => {
+          const messageChatKey = typeof data?.chatKey === "string" && data.chatKey.trim()
+            ? data.chatKey.trim()
+            : null;
+          if (activeWidget.isDefault && messageChatKey && activeChatKey && messageChatKey !== activeChatKey) {
+            const cachedPrev = cache?.get?.(messageChatKey, activeWidget.widgetId) ?? buildDefaultEmbedState(activeWidget);
+            const nextOther = parseWidgetStateMessage(data, cachedPrev);
+            if (nextOther) {
+              cache?.set?.(messageChatKey, activeWidget.widgetId, nextOther);
+            }
+            return;
+          }
+          setStateRecord((prev) => {
+            const base = prev.key === activeStateKey
+              ? prev.state
+              : (activeWidget.isDefault && activeChatKey
+                ? (cache?.get?.(activeChatKey, activeWidget.widgetId) ?? buildDefaultEmbedState(activeWidget))
+                : buildDefaultEmbedState(activeWidget));
+            const next = parseWidgetStateMessage(data, base);
+            if (!next || next === base) {
+              if (activeWidget.isDefault && activeChatKey && next) {
+                cache?.set?.(activeChatKey, activeWidget.widgetId, next);
+              }
+              return prev.key === activeStateKey ? prev : { key: activeStateKey, state: base };
+            }
+            if (activeWidget.isDefault && activeChatKey) {
+              cache?.set?.(activeChatKey, activeWidget.widgetId, next);
+            }
+            return { key: activeStateKey, state: next };
+          });
+        },
         openThread: openThreadRef.current,
       });
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [widget.origin, widget.widgetId, widget.attentionFeed, context.chatKey, postContext]);
+  }, [widget.origin, widget.widgetId, postContext]);
 
   const accessibleTitle = state.title ?? widget.title ?? widget.widgetId;
   const canUnpin = !widget.isDefault && typeof onUnpin === "function";
@@ -1372,6 +1533,7 @@ export function ComposerWidgetSlot({
   themeStore = getThemeStore(),
   pinnedStore = getPinnedWidgetStore(),
   runtimeConfigStore = getRuntimeConfigStore(),
+  embedStateCache = getEmbedWidgetStateCache(),
   openThread = undefined,
 }) {
   const { useCallback, useState, useSyncExternalStore } = React;
@@ -1389,13 +1551,14 @@ export function ComposerWidgetSlot({
   const defaultWidgets = useSyncExternalStore(subscribeConfig, getConfigSnapshot, getConfigSnapshot);
 
   const [embedVisibility, setEmbedVisibility] = useState(() => ({}));
-  const handleVisibilityChange = useCallback((widgetId, visible) => {
+  const handleVisibilityChange = useCallback((widgetId, visible, targetChatKey = chatKey) => {
+    const visKey = `${targetChatKey ?? ""}\0${widgetId}`;
     setEmbedVisibility((prev) => {
       const next = Boolean(visible);
-      if (prev[widgetId] === next) return prev;
-      return { ...prev, [widgetId]: next };
+      if (prev[visKey] === next) return prev;
+      return { ...prev, [visKey]: next };
     });
-  }, []);
+  }, [chatKey]);
 
   const resolvedProjectKey = deriveProjectKey(projectKey, workspacePath);
   const scope = deriveWidgetScope({ threadTitle });
@@ -1418,8 +1581,13 @@ export function ComposerWidgetSlot({
 
   const hasVisible = slotWidgets.some((widget) => {
     if (widget.kind === "html") return true;
-    if (widget.isDefault) return embedVisibility[widget.widgetId] === true;
-    return embedVisibility[widget.widgetId] !== false;
+    const visKey = `${chatKey ?? ""}\0${widget.widgetId}`;
+    if (widget.isDefault) {
+      const cached = embedStateCache?.get?.(chatKey, widget.widgetId);
+      if (cached) return cached.visible === true;
+      return embedVisibility[visKey] === true;
+    }
+    return embedVisibility[visKey] !== false;
   });
 
   return jsx("div", {
@@ -1436,7 +1604,8 @@ export function ComposerWidgetSlot({
             onVisibilityChange: handleVisibilityChange,
             onUnpin: widget.isDefault ? null : () => pinnedStore.unpin(chatKey, widget.widgetId),
             openThread,
-          }, `embed:${chatKey}:${widget.widgetId}`)
+            embedStateCache,
+          }, widget.isDefault ? `embed:default:${widget.widgetId}` : `embed:${chatKey}:${widget.widgetId}`)
         : jsx(PinnedWidgetCard, {
             jsx,
             widget,

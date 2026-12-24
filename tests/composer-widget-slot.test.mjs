@@ -6,12 +6,14 @@ import {
   DEFAULT_EMBED_HEIGHT,
   DEFAULT_WIDGETS_STORAGE_KEY,
   HOST_THEME_CSS_VARS,
+  MAX_EMBED_STATE_CACHE_ENTRIES,
   MIN_WIDGET_HEIGHT,
   PINNED_WIDGET_STORAGE_PREFIX,
   RUNTIME_CONFIG_PATH,
   WIDGET_PROTOCOL,
   buildEmbedUrl,
   buildWidgetContextMessage,
+  createEmbedWidgetStateCache,
   createPinnedWidgetStore,
   createRuntimeConfigStore,
   createThemeStore,
@@ -1148,6 +1150,8 @@ test("ComposerWidgetSlot hides default widgets until t3:widget_state reports vis
   // Manually pinned embed is visible immediately, while default dock starts hidden.
   assert.equal(slotEl.props.children.length, 2);
   const [defaultChild, manualChild] = slotEl.props.children;
+  assert.equal(defaultChild.key, "embed:default:global-dock");
+  assert.equal(manualChild.key, "embed:hq0:t-1:manual-embed");
   assert.equal(defaultChild.props.onUnpin, null);
   assert.equal(typeof manualChild.props.onUnpin, "function");
 
@@ -1236,10 +1240,10 @@ test("ComposerWidgetSlot hides default widgets until t3:widget_state reports vis
     runtimeConfigStore,
   });
   assert.equal(defaultOnlySlot.props["data-has-visible"], "false");
-  assert.equal(defaultOnlySlot.props.children[0].key, "embed:hq0:t-1:global-dock");
+  assert.equal(defaultOnlySlot.props.children[0].key, "embed:default:global-dock");
 });
 
-test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px hidden height, and thread-switch remount key", () => {
+test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px hidden height, and warm default key", () => {
   // 1. Strict Inbox scope matching (no false positives on "Inbox search bug" or "Inbox Redesign Orchestrator")
   assert.equal(deriveWidgetScope({ threadTitle: "Inbox" }), "inbox");
   assert.equal(deriveWidgetScope({ threadTitle: "Inbox Orchestrator" }), "inbox");
@@ -1373,8 +1377,8 @@ test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px
     pinnedStore: emptyPinnedStore,
     runtimeConfigStore,
   });
-  assert.equal(slotA.props.children[0].key, "embed:hq0:thread-A:momento-pill");
-  assert.equal(slotB.props.children[0].key, "embed:hq0:thread-B:momento-pill");
+  assert.equal(slotA.props.children[0].key, "embed:default:momento-pill");
+  assert.equal(slotB.props.children[0].key, "embed:default:momento-pill");
 
   // 5. EmbedWidgetFrame: hidden default renders 0px height; title-only change keeps src & visibility
   const frameStates = [];
@@ -1414,14 +1418,382 @@ test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px
   const initialSrc = hiddenTree.props.children[0].props.src;
 
   // Become visible with 44px height, then rename threadTitle only -> src & visibility preserved
-  frameStates[1] = { ...frameStates[1], visible: true, height: 44 };
+  frameStates[1] = {
+    key: frameStates[1].key,
+    state: { ...frameStates[1].state, visible: true, height: 44 },
+  };
   renderFrame({ threadTitle: "Renamed Thread A" });
-  // Run frameSrc identity effect unconditionally so adding threadTitle to deps would fail this test.
+  // Run state sync and frameSrc identity effects so adding threadTitle to deps would fail this test.
   frameEffects[0].fn();
+  frameEffects[1].fn();
   const afterRename = renderFrame({ threadTitle: "Renamed Thread A" });
   assert.equal(afterRename.props["data-visible"], "true");
   assert.equal(afterRename.props.children[0].props.style.height, "44px");
   assert.equal(afterRename.props.children[0].props.src, initialSrc);
+});
+
+test("mo-pbelg5: createEmbedWidgetStateCache enforces bounded LRU eviction and per-thread isolation", () => {
+  assert.ok(MAX_EMBED_STATE_CACHE_ENTRIES >= 50);
+  const cache = createEmbedWidgetStateCache({ maxEntries: 2 });
+
+  assert.equal(cache.get("hq0:t-1", "momento-dock"), null);
+  cache.set("hq0:t-1", "momento-dock", {
+    visible: true,
+    height: 12, // clamped to MIN_WIDGET_HEIGHT
+    expanded: true,
+    title: "Momento",
+    badge: "3",
+    iconUrl: "https://momento.example.com/icon.png",
+  });
+  cache.set("hq0:t-2", "momento-dock", {
+    visible: false,
+    height: 60,
+    expanded: false,
+    title: "Momento",
+  });
+  assert.equal(cache.size(), 2);
+
+  // Touch t-1 so t-2 becomes least-recently used.
+  const hit1 = cache.get("hq0:t-1", "momento-dock");
+  assert.deepEqual(hit1, {
+    visible: true,
+    height: MIN_WIDGET_HEIGHT,
+    expanded: true,
+    title: "Momento",
+    badge: "3",
+    iconUrl: "https://momento.example.com/icon.png",
+  });
+
+  // Adding t-3 evicts t-2 while keeping t-1.
+  cache.set("hq0:t-3", "momento-dock", { visible: true, height: 48 });
+  assert.equal(cache.size(), 2);
+  assert.equal(cache.get("hq0:t-2", "momento-dock"), null);
+  assert.equal(cache.get("hq0:t-1", "momento-dock")?.visible, true);
+  assert.equal(cache.get("hq0:t-3", "momento-dock")?.height, 48);
+
+  assert.equal(cache.delete("hq0:t-1", "momento-dock"), true);
+  assert.equal(cache.size(), 1);
+  cache.clear();
+  assert.equal(cache.size(), 0);
+});
+
+test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts live scope/context, and caches per-thread visibility/height", () => {
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
+  const prevWindow = globalThis.window;
+  const messageListeners = new Set();
+  globalThis.window = {
+    location: { origin: "https://t3.example.com" },
+    addEventListener(type, fn) {
+      if (type === "message") messageListeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === "message") messageListeners.delete(fn);
+    },
+  };
+
+  try {
+    const embedStateCache = createEmbedWidgetStateCache();
+    const themeStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+    const pinnedByChat = new Map([
+      [
+        "hq0:thread-A",
+        [
+          normalisePinnedWidget({
+            widgetId: "custom-pinned",
+            url: "https://pinned.example.com/bar?scope=all",
+            title: "Pinned Bar",
+          }),
+        ],
+      ],
+      [
+        "hq0:thread-B",
+        [
+          normalisePinnedWidget({
+            widgetId: "custom-pinned",
+            url: "https://pinned.example.com/bar?scope=all",
+            title: "Pinned Bar",
+          }),
+        ],
+      ],
+    ]);
+    const pinnedStore = {
+      subscribe: () => () => {},
+      getForChat: (key) => pinnedByChat.get(key) ?? [],
+      unpin() {},
+      toggleCollapsed() {},
+    };
+    let defaultUrl = "https://momento.example.com/embed/pinned-feed?scope={scope}&project={project}&thread={thread}";
+    const runtimeConfigStore = {
+      subscribe: () => () => {},
+      getSnapshot: () => [{
+        widgetId: "momento-dock",
+        kind: "url",
+        title: "Momento",
+        url: defaultUrl,
+      }],
+    };
+
+    const makeHookHost = () => {
+      const slots = [];
+      const effectEntries = [];
+      let idx = 0;
+      let effectIdx = 0;
+      const React = {
+        useState(init) {
+          const i = idx++;
+          if (i >= slots.length) slots.push(typeof init === "function" ? init() : init);
+          return [slots[i], (next) => {
+            slots[i] = typeof next === "function" ? next(slots[i]) : next;
+          }];
+        },
+        useRef(init) {
+          const i = idx++;
+          if (i >= slots.length) slots.push({ current: init });
+          return slots[i];
+        },
+        useCallback(fn) { return fn; },
+        useEffect(fn, deps) {
+          const ei = effectIdx++;
+          const prev = effectEntries[ei];
+          const changed = !prev || !deps || !prev.deps
+            || deps.length !== prev.deps.length
+            || deps.some((d, j) => !Object.is(d, prev.deps[j]));
+          effectEntries[ei] = { fn, deps, cleanup: prev?.cleanup ?? null, dirty: changed };
+        },
+        useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+      };
+      return {
+        React,
+        reset() {
+          idx = 0;
+          effectIdx = 0;
+        },
+        flushEffects() {
+          for (const entry of effectEntries) {
+            if (!entry.dirty) continue;
+            entry.dirty = false;
+            if (typeof entry.cleanup === "function") entry.cleanup();
+            entry.cleanup = entry.fn() ?? null;
+          }
+        },
+        cleanupAll() {
+          for (const entry of effectEntries) {
+            if (typeof entry.cleanup === "function") entry.cleanup();
+            entry.cleanup = null;
+          }
+        },
+        slots,
+      };
+    };
+
+    const slotHost = makeHookHost();
+    const renderSlot = (props) => {
+      slotHost.reset();
+      return ComposerWidgetSlot({
+        React: slotHost.React,
+        jsx,
+        themeStore,
+        pinnedStore,
+        runtimeConfigStore,
+        embedStateCache,
+        ...props,
+      });
+    };
+
+    const posted = [];
+    const iframeWindow = {
+      closed: false,
+      postMessage(message, targetOrigin) {
+        posted.push({ message, targetOrigin });
+      },
+    };
+    const frameHost = makeHookHost();
+    const renderDefaultFrame = (slotEl) => {
+      const child = slotEl.props.children.find((c) => c.props.widget.widgetId === "momento-dock");
+      frameHost.reset();
+      const tree = child.type({ ...child.props, React: frameHost.React, jsx });
+      // Attach the fake contentWindow to iframeRef (hook slot 0).
+      frameHost.slots[0].current = { contentWindow: iframeWindow };
+      frameHost.flushEffects();
+      return { child, tree };
+    };
+
+    // 1. Mount on Inbox thread: default key is warm, starts hidden, posts scope="inbox".
+    const slotInbox = renderSlot({
+      chatKey: "hq0:inbox-1",
+      threadId: "inbox-1",
+      environmentId: "hq0",
+      projectKey: "Org/Inbox",
+      threadTitle: "Inbox",
+    });
+    const inboxDefaultChild = slotInbox.props.children.find((c) => c.props.widget.widgetId === "momento-dock");
+    assert.equal(inboxDefaultChild.key, "embed:default:momento-dock");
+    assert.equal(slotInbox.props["data-has-visible"], "false");
+
+    const { tree: inboxTree } = renderDefaultFrame(slotInbox);
+    const initialIframeSrc = inboxTree.props.children[0].props.src;
+    assert.equal(inboxTree.props["data-visible"], "false");
+    assert.equal(inboxTree.props.children[0].props.style.height, "0px");
+    assert.equal(posted.at(-1).targetOrigin, "https://momento.example.com");
+    assert.equal(posted.at(-1).message.type, "t3:widget_context");
+    assert.equal(posted.at(-1).message.chatKey, "hq0:inbox-1");
+    assert.equal(posted.at(-1).message.scope, "inbox");
+
+    // Warm iframe reports visible: true, height: 52 for Inbox.
+    assert.equal(messageListeners.size, 1);
+    const [onWindowMessage] = [...messageListeners];
+    onWindowMessage({
+      source: iframeWindow,
+      origin: "https://momento.example.com",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:widget_state",
+        visible: true,
+        height: 52,
+        badge: "4",
+      },
+    });
+    const { tree: inboxVisibleTree } = renderDefaultFrame(slotInbox);
+    assert.equal(inboxVisibleTree.props["data-visible"], "true");
+    assert.equal(inboxVisibleTree.props.children[0].props.style.height, "52px");
+    const slotInboxAfter = renderSlot({
+      chatKey: "hq0:inbox-1",
+      threadId: "inbox-1",
+      environmentId: "hq0",
+      projectKey: "Org/Inbox",
+      threadTitle: "Inbox",
+    });
+    assert.equal(slotInboxAfter.props["data-has-visible"], "true");
+
+    // 2. Switch to an unvisited Project Orchestrator thread:
+    //    - Same warm React key (no unmount!)
+    //    - iframe.src is UNCHANGED (no reload!)
+    //    - Immediately defaults hidden (no flash of Inbox pill!)
+    //    - Immediately posts t3:widget_context with live scope="project" (explicitUrlScope does NOT override!)
+    const slotProject = renderSlot({
+      chatKey: "hq0:orch-1",
+      threadId: "orch-1",
+      environmentId: "hq0",
+      projectKey: "DynacomSolutions/momento",
+      threadTitle: "Momento Orchestrator",
+    });
+    assert.equal(slotProject.props.children[0].key, "embed:default:momento-dock");
+    assert.equal(slotProject.props["data-has-visible"], "false");
+
+    const { tree: projectTree } = renderDefaultFrame(slotProject);
+    assert.equal(projectTree.props.children[0].props.src, initialIframeSrc);
+    assert.equal(projectTree.props["data-visible"], "false");
+    assert.equal(projectTree.props.children[0].props.style.height, "0px");
+    assert.equal(posted.at(-1).message.chatKey, "hq0:orch-1");
+    assert.equal(posted.at(-1).message.threadId, "orch-1");
+    assert.equal(posted.at(-1).message.projectKey, "DynacomSolutions/momento");
+    assert.equal(posted.at(-1).message.scope, "project");
+
+    // Warm iframe reports visible: true, height: 76 on the project thread.
+    onWindowMessage({
+      source: iframeWindow,
+      origin: "https://momento.example.com",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:widget_state",
+        visible: true,
+        height: 76,
+      },
+    });
+    const { tree: projectVisibleTree } = renderDefaultFrame(slotProject);
+    assert.equal(projectVisibleTree.props["data-visible"], "true");
+    assert.equal(projectVisibleTree.props.children[0].props.style.height, "76px");
+
+    // 3. Switch to an unvisited normal thread (thread-A) with a manually pinned widget alongside:
+    //    - Default widget has warm key, unchanged src, starts hidden, posts scope="thread".
+    //    - Pinned widget keeps per-chat key "embed:hq0:thread-A:custom-pinned".
+    const slotThreadA = renderSlot({
+      chatKey: "hq0:thread-A",
+      threadId: "thread-A",
+      environmentId: "hq0",
+      projectKey: "ThomasMcFarlane/t3-infinity",
+      threadTitle: "Warm pill task",
+    });
+    const defaultA = slotThreadA.props.children.find((c) => c.props.widget.widgetId === "momento-dock");
+    const pinnedA = slotThreadA.props.children.find((c) => c.props.widget.widgetId === "custom-pinned");
+    assert.equal(defaultA.key, "embed:default:momento-dock");
+    assert.equal(pinnedA.key, "embed:hq0:thread-A:custom-pinned");
+
+    const { tree: threadATree } = renderDefaultFrame(slotThreadA);
+    assert.equal(threadATree.props.children[0].props.src, initialIframeSrc);
+    assert.equal(threadATree.props["data-visible"], "false");
+    assert.equal(posted.at(-1).message.chatKey, "hq0:thread-A");
+    assert.equal(posted.at(-1).message.scope, "thread");
+
+    // Non-default pinned widget with static ?scope=all still keeps explicit scope="all" and per-chat key on thread-B.
+    const slotThreadB = renderSlot({
+      chatKey: "hq0:thread-B",
+      threadId: "thread-B",
+      environmentId: "hq0",
+      projectKey: "ThomasMcFarlane/t3-infinity",
+      threadTitle: "Another thread",
+    });
+    const pinnedB = slotThreadB.props.children.find((c) => c.props.widget.widgetId === "custom-pinned");
+    assert.equal(pinnedB.key, "embed:hq0:thread-B:custom-pinned");
+    const pinnedPosted = [];
+    const pinnedIframeWin = { closed: false, postMessage: (m, o) => pinnedPosted.push({ m, o }) };
+    const pinnedHost = makeHookHost();
+    pinnedHost.reset();
+    pinnedB.type({ ...pinnedB.props, React: pinnedHost.React, jsx });
+    pinnedHost.slots[0].current = { contentWindow: pinnedIframeWin };
+    pinnedHost.flushEffects();
+    assert.equal(pinnedPosted.at(-1).m.scope, "all");
+    pinnedHost.cleanupAll();
+
+    // 4. Switch BACK to Inbox: INSTANTLY restores cached visible=true & height=52px on first render!
+    const slotBackToInbox = renderSlot({
+      chatKey: "hq0:inbox-1",
+      threadId: "inbox-1",
+      environmentId: "hq0",
+      projectKey: "Org/Inbox",
+      threadTitle: "Inbox",
+    });
+    assert.equal(slotBackToInbox.props["data-has-visible"], "true");
+    const { tree: restoredInboxTree } = renderDefaultFrame(slotBackToInbox);
+    assert.equal(restoredInboxTree.props["data-visible"], "true");
+    assert.equal(restoredInboxTree.props.children[0].props.style.height, "52px");
+    assert.equal(restoredInboxTree.props.children[0].props.src, initialIframeSrc);
+    assert.equal(posted.at(-1).message.chatKey, "hq0:inbox-1");
+    assert.equal(posted.at(-1).message.scope, "inbox");
+
+    // Out-of-order t3:widget_state tagged for orch-1 while viewing inbox-1 updates orch-1 cache only.
+    onWindowMessage({
+      source: iframeWindow,
+      origin: "https://momento.example.com",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:widget_state",
+        chatKey: "hq0:orch-1",
+        visible: true,
+        height: 92,
+      },
+    });
+    assert.equal(embedStateCache.get("hq0:orch-1", "momento-dock")?.height, 92);
+    assert.equal(embedStateCache.get("hq0:inbox-1", "momento-dock")?.height, 52);
+
+    // 5. Changing the underlying template path DOES reload iframe.src.
+    defaultUrl = "https://momento.example.com/embed/v2/pinned-feed?scope={scope}&project={project}&thread={thread}";
+    const slotPathChanged = renderSlot({
+      chatKey: "hq0:inbox-1",
+      threadId: "inbox-1",
+      environmentId: "hq0",
+      projectKey: "Org/Inbox",
+      threadTitle: "Inbox",
+    });
+    renderDefaultFrame(slotPathChanged);
+    const { tree: reloadedTree } = renderDefaultFrame(slotPathChanged);
+    assert.notEqual(reloadedTree.props.children[0].props.src, initialIframeSrc);
+    assert.match(reloadedTree.props.children[0].props.src, /\/embed\/v2\/pinned-feed\?/);
+
+    frameHost.cleanupAll();
+  } finally {
+    globalThis.window = prevWindow;
+  }
 });
 
 test("mo-ohew5g: handleEmbedWidgetMessage delivers t3:composer_submit and acks with t3.widget.v1 protocol", async () => {
