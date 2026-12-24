@@ -19,6 +19,7 @@ import {
 import { getHostThreadIdResolver } from "./widget-attention.mjs";
 import {
   deriveProjectKey,
+  getThemeStore,
   parseAllowedWidgetUrl,
   readHostThemeCssVars,
 } from "./composer-widget-slot.mjs";
@@ -351,7 +352,8 @@ export function RightPanelSurfaceFrame({
   projectKey = null,
   projectName = null,
   threadTitle = null,
-  theme = "dark",
+  theme = null,
+  themeStore = getThemeStore(),
   panels = null,
   panelsLoaded = false,
 } = {}) {
@@ -361,13 +363,25 @@ export function RightPanelSurfaceFrame({
     : mergeRightPanelLists(cachedRemotePanels ?? [], loadRightPanelsFromGlobals());
   const activePanel = panelList.find((p) => p.id === panelId) ?? null;
 
+  const subscribeTheme = typeof React.useCallback === "function"
+    ? React.useCallback((listener) => themeStore.subscribe(listener), [themeStore])
+    : (listener) => themeStore.subscribe(listener);
+  const getThemeSnapshot = typeof React.useCallback === "function"
+    ? React.useCallback(() => themeStore.getSnapshot(), [themeStore])
+    : () => themeStore.getSnapshot();
+  const storeTheme = typeof React.useSyncExternalStore === "function"
+    ? React.useSyncExternalStore(subscribeTheme, getThemeSnapshot, getThemeSnapshot)
+    : themeStore.getSnapshot();
+
   const iframeRef = React.useRef(null);
   const mountUrlRef = React.useRef(new Map());
   const activeOriginRef = React.useRef(null);
 
   const scope = deriveWidgetScope({ threadTitle });
   const effectiveProjectKey = deriveProjectKey(projectKey, workspacePath) ?? projectName ?? null;
-  const effectiveTheme = theme === "light" ? "light" : "dark";
+  const effectiveTheme = theme === "light" || theme === "dark"
+    ? theme
+    : storeTheme === "light" ? "light" : "dark";
 
   const currentContext = React.useMemo(() => {
     const cssVars = readHostThemeCssVars();
@@ -444,6 +458,7 @@ export function RightPanelSurfaceFrame({
   return jsx("div", {
     className: "t3-right-panel-surface",
     "data-t3-right-panel-surface": activePanel.id,
+    style: { colorScheme: effectiveTheme },
     children: jsx("iframe", {
       key: activePanel.id,
       ref: iframeRef,
@@ -452,6 +467,10 @@ export function RightPanelSurfaceFrame({
       title: activePanel.title,
       "data-t3-composer-embed-origin": resolvedPanel.origin,
       sandbox: "allow-scripts allow-same-origin allow-forms allow-popups",
+      style: {
+        colorScheme: effectiveTheme,
+        backgroundColor: "transparent",
+      },
       onLoad: () => {
         const frame = iframeRef.current;
         if (frame?.contentWindow && activeOriginRef.current) {

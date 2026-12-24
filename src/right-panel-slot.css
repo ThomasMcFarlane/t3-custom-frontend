@@ -13,7 +13,8 @@
   max-width: 100%;
   overflow-x: clip;
   overflow-y: hidden;
-  background: transparent;
+  background: var(--background, transparent);
+  color-scheme: dark;
   box-sizing: border-box;
 }
 
@@ -27,9 +28,16 @@
   max-width: 100%;
   border: 0;
   background: transparent;
-  color-scheme: inherit;
+  color-scheme: dark;
   overflow-x: clip;
   overflow-y: auto;
+}
+
+:root.light .t3-right-panel-surface,
+:root[data-theme="light"] .t3-right-panel-surface,
+:root.light .t3-right-panel-frame,
+:root[data-theme="light"] .t3-right-panel-frame {
+  color-scheme: light;
 }
 
 .t3-right-panel-empty {

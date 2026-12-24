@@ -1243,7 +1243,8 @@ function EmbedWidgetFrame({
   });
 }
 
-function PinnedWidgetCard({ jsx, widget, onToggle, onUnpin }) {
+function PinnedWidgetCard({ jsx, widget, theme = "dark", onToggle, onUnpin }) {
+  const colorScheme = theme === "light" ? "light" : "dark";
   return jsx("div", {
     className: "t3-composer-pinned-card",
     "data-t3-pinned-widget": widget.widgetId,
@@ -1286,7 +1287,11 @@ function PinnedWidgetCard({ jsx, widget, onToggle, onUnpin }) {
         referrerPolicy: "no-referrer",
         title: widget.title,
         srcDoc: widget.html,
-        style: { height: `${Math.max(MIN_WIDGET_HEIGHT, widget.height)}px` },
+        style: {
+          height: `${Math.max(MIN_WIDGET_HEIGHT, widget.height)}px`,
+          colorScheme,
+          backgroundColor: "transparent",
+        },
       }, "frame"),
     ],
   });
@@ -1373,6 +1378,7 @@ export function ComposerWidgetSlot({
         : jsx(PinnedWidgetCard, {
             jsx,
             widget,
+            theme,
             onToggle: () => pinnedStore.toggleCollapsed(chatKey, widget.widgetId),
             onUnpin: () => pinnedStore.unpin(chatKey, widget.widgetId),
           }, `pinned:${widget.widgetId}`)

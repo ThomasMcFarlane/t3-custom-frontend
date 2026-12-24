@@ -682,3 +682,61 @@ test("mo-fwuy2f: non-OK runtime config response retries cleanly, URL cache track
   });
   assert.equal(unavailableTree.props.children, "Momento is unavailable");
 });
+
+test("mo-ntdih9: RightPanelSurfaceFrame and CSS enforce theme colorScheme and transparent iframe background", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const path = await import("node:path");
+  const { RightPanelSurfaceFrame } = await import("../src/right-panel-slot.mjs");
+  const srcDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src");
+
+  const mockReact = {
+    useRef: (init) => ({ current: init }),
+    useMemo: (fn) => fn(),
+    useEffect: () => {},
+    useCallback: (fn) => fn,
+    useSyncExternalStore: (_sub, getSnap) => getSnap(),
+  };
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
+  const darkStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+  const lightStore = { subscribe: () => () => {}, getSnapshot: () => "light" };
+
+  // Non-string theme (e.g. accidental function prop) falls back to themeStore ("dark").
+  const darkTree = RightPanelSurfaceFrame({
+    React: mockReact,
+    jsx,
+    surface: { id: "custom-panel:momento", kind: "custom-panel", panelId: "momento", title: "Momento" },
+    visible: true,
+    theme: () => {},
+    themeStore: darkStore,
+    panels: [{ id: "momento", title: "Momento", url: "https://momento.dynacom.dev/embed/panel" }],
+    panelsLoaded: true,
+  });
+  assert.equal(darkTree.props.style.colorScheme, "dark");
+  assert.equal(darkTree.props.children.props.style.colorScheme, "dark");
+  assert.equal(darkTree.props.children.props.style.backgroundColor, "transparent");
+
+  // Light theme store propagates "light" colorScheme.
+  const lightTree = RightPanelSurfaceFrame({
+    React: mockReact,
+    jsx,
+    surface: { id: "custom-panel:momento", kind: "custom-panel", panelId: "momento", title: "Momento" },
+    visible: true,
+    themeStore: lightStore,
+    panels: [{ id: "momento", title: "Momento", url: "https://momento.dynacom.dev/embed/panel" }],
+    panelsLoaded: true,
+  });
+  assert.equal(lightTree.props.style.colorScheme, "light");
+  assert.equal(lightTree.props.children.props.style.colorScheme, "light");
+  assert.equal(lightTree.props.children.props.style.backgroundColor, "transparent");
+
+  // CSS sheets set explicit dark color-scheme and never white backgrounds.
+  const rightCss = readFileSync(path.join(srcDir, "right-panel-slot.css"), "utf8");
+  assert.match(rightCss, /\.t3-right-panel-surface[\s\S]*background:\s*var\(--background,\s*transparent\)/);
+  assert.match(rightCss, /\.t3-right-panel-frame[\s\S]*color-scheme:\s*dark/);
+  assert.match(rightCss, /\.t3-right-panel-frame[\s\S]*background:\s*transparent/);
+
+  const composerCss = readFileSync(path.join(srcDir, "composer-widget-slot.css"), "utf8");
+  assert.match(composerCss, /\.t3-composer-embed-frame[\s\S]*color-scheme:\s*dark/);
+  assert.match(composerCss, /\.t3-composer-pinned-frame[\s\S]*color-scheme:\s*dark/);
+});

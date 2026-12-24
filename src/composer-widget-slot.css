@@ -84,7 +84,7 @@
   max-width: 100%;
   border: 0;
   background: transparent;
-  color-scheme: inherit;
+  color-scheme: dark;
   max-height: min(45dvh, 360px);
   overflow-x: clip;
   overflow-y: auto;
@@ -178,8 +178,16 @@
   max-width: 100%;
   border: 0;
   background: transparent;
+  color-scheme: dark;
   max-height: min(45dvh, 360px);
   overflow-x: clip;
+}
+
+:root.light .t3-composer-embed-frame,
+:root[data-theme="light"] .t3-composer-embed-frame,
+:root.light .t3-composer-pinned-frame,
+:root[data-theme="light"] .t3-composer-pinned-frame {
+  color-scheme: light;
 }
 
 @media (max-width: 480px) {
