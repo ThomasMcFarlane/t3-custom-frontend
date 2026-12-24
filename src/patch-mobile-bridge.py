@@ -14,6 +14,7 @@ def patch_mobile_bridge(patch, add_module):
                 "customGroups:trialSections.customGroups.groups,"
                 "customGroupThreads:trialCustomGroupThreads,"
                 "activeThreadKey:Vt,"
+                "connectedEnvironments:vf($d.connectedEnvironmentIdsAtom),"
                 "getKey:RX,"
                 "onOpenThread:({threadId,environmentId,threadKey})=>{"
                 "const existing=trialThreadByKey.get(threadKey)"

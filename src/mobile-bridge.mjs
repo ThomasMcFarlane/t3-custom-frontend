@@ -104,12 +104,54 @@ export function syncAndroidMetadata({ groups = [], threads = [] } = {}, win = gl
   );
 }
 
-export function normaliseNotificationKind(kind) {
-  if (typeof kind !== "string") return "activity";
+const SEEN_PENDING_STORAGE_KEY = "t3_android_seen_pending_v1";
+const NEEDS_INPUT_STORE_KINDS = new Set([
+  "widget_attention",
+  "secret_request",
+  "link_request",
+  "feedback_request",
+  "handoff_request",
+  "user_input",
+]);
+
+function readPersistedSeenPending(win) {
+  try {
+    const raw = win?.localStorage?.getItem?.(SEEN_PENDING_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return new Set(parsed.filter((k) => typeof k === "string" && k.length > 0));
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedSeenPending(keys, win) {
+  try {
+    win?.localStorage?.setItem?.(SEEN_PENDING_STORAGE_KEY, JSON.stringify([...keys]));
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
+function resolveConnectionReady(connectedEnvironments, isConnected) {
+  if (typeof isConnected === "boolean") return isConnected;
+  if (connectedEnvironments === undefined || connectedEnvironments === null) return null;
+  if (typeof connectedEnvironments === "boolean") return connectedEnvironments;
+  if (connectedEnvironments instanceof Set) return connectedEnvironments.size > 0;
+  if (Array.isArray(connectedEnvironments)) return connectedEnvironments.length > 0;
+  if (typeof connectedEnvironments.size === "number") return connectedEnvironments.size > 0;
+  if (typeof connectedEnvironments.length === "number") return connectedEnvironments.length > 0;
+  return Boolean(connectedEnvironments);
+}
+
+export function normaliseNotificationKind(kind, fallback = "activity") {
+  const safeFallback = VALID_NOTIFICATION_KINDS.has(fallback) ? fallback : "activity";
+  if (typeof kind !== "string") return safeFallback;
   const cleaned = kind.trim().toLowerCase();
   if (VALID_NOTIFICATION_KINDS.has(cleaned)) return cleaned;
-  if (cleaned === "widget_attention") return "needs_input";
-  return "activity";
+  if (NEEDS_INPUT_STORE_KINDS.has(cleaned)) return "needs_input";
+  return safeFallback;
 }
 
 export function notifyAndroidThread(
@@ -138,7 +180,7 @@ export function notifyAndroidThread(
     threadId: cleanThreadId,
     title: typeof title === "string" ? title.trim() : "",
     body: typeof body === "string" ? body.trim() : "",
-    kind: normaliseNotificationKind(kind),
+    kind: normaliseNotificationKind(kind, "activity"),
   };
   if (cleanEnv) payload.environmentId = cleanEnv;
   const cleanGroupId = typeof groupId === "string" ? groupId.trim() : "";
@@ -214,6 +256,8 @@ export function useAndroidShellBridge(
     customGroups = [],
     customGroupThreads = null,
     activeThreadKey = null,
+    connectedEnvironments = undefined,
+    isConnected = undefined,
     getKey = null,
     onOpenThread = null,
     win = globalThis.window,
@@ -294,6 +338,38 @@ export function useAndroidShellBridge(
   React.useEffect(() => {
     if (!isAndroidShell(win)) return;
     const requests = Array.isArray(pendingRequests) ? pendingRequests : [];
+    const threadCount =
+      threads instanceof Map ? threads.size : Array.isArray(threads) ? threads.length : 0;
+    const connReady = resolveConnectionReady(connectedEnvironments, isConnected);
+
+    // Wait until the first connected snapshot before seeding/notifying so cold
+    // starts and reloads never re-alert for already-pending requests.
+    if (seenPendingRef.current === null) {
+      const readyToSeed =
+        connReady !== null ? connReady : requests.length > 0 || threadCount > 0;
+      if (!readyToSeed) return;
+      const persisted = readPersistedSeenPending(win);
+      const initialKeys = new Set();
+      for (const req of requests) {
+        const envId = typeof req?.ref?.environmentId === "string" ? req.ref.environmentId.trim() : "";
+        const threadId = typeof req?.ref?.threadId === "string" ? req.ref.threadId.trim() : "";
+        const threadKey =
+          (typeof req?.threadKey === "string" && req.threadKey.trim()) ||
+          (envId && threadId ? `${envId}:${threadId}` : threadId);
+        if (!threadKey || !threadId) continue;
+        const reqId = typeof req?.id === "string" && req.id.trim() ? req.id.trim() : req?.kind || "pending";
+        initialKeys.add(`${threadKey}::${reqId}`);
+      }
+      if (persisted) {
+        for (const key of persisted) initialKeys.add(key);
+      }
+      seenPendingRef.current = initialKeys;
+      writePersistedSeenPending(initialKeys, win);
+      return;
+    }
+
+    if (connReady === false) return;
+
     const currentKeys = new Set();
 
     const groupByThreadKey = new Map();
@@ -319,7 +395,7 @@ export function useAndroidShellBridge(
       const dedupeKey = `${threadKey}::${reqId}`;
       currentKeys.add(dedupeKey);
 
-      if (prevSeen !== null && !prevSeen.has(dedupeKey) && threadKey !== activeThreadKey) {
+      if (!prevSeen.has(dedupeKey) && threadKey !== activeThreadKey) {
         const threadObj = threads instanceof Map ? threads.get(threadKey) : null;
         const groupInfo = groupByThreadKey.get(threadKey) || null;
         const title =
@@ -336,7 +412,7 @@ export function useAndroidShellBridge(
             environmentId: envId || null,
             title,
             body,
-            kind: req?.kind || "needs_input",
+            kind: normaliseNotificationKind(req?.kind, "needs_input"),
             groupId: groupInfo?.groupId || null,
             groupName: groupInfo?.groupName || null,
           },
@@ -345,5 +421,15 @@ export function useAndroidShellBridge(
       }
     }
     seenPendingRef.current = currentKeys;
-  }, [pendingRequests, threads, customGroups, customGroupThreads, activeThreadKey, win]);
+    writePersistedSeenPending(currentKeys, win);
+  }, [
+    pendingRequests,
+    threads,
+    customGroups,
+    customGroupThreads,
+    activeThreadKey,
+    connectedEnvironments,
+    isConnected,
+    win,
+  ]);
 }

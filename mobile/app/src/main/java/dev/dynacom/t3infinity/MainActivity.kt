@@ -397,10 +397,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 val scheme = request.url?.scheme?.lowercase().orEmpty()
                 if (scheme == "t3infinity") {
-                    NotificationRouting.parseDeepLink(targetUrl)?.let {
-                        pendingDeepLink = it
-                        deepLinkAttempts = 0
-                        deliverPendingDeepLink()
+                    if (request.isForMainFrame) {
+                        NotificationRouting.parseDeepLink(targetUrl)?.let {
+                            pendingDeepLink = it
+                            deepLinkAttempts = 0
+                            deliverPendingDeepLink()
+                        }
                     }
                     return true
                 }

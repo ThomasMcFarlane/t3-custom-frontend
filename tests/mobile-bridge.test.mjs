@@ -218,3 +218,150 @@ test("useAndroidShellBridge wires deep links, metadata, theme, and new pending n
 
   for (const fn of cleanups) fn();
 });
+
+test("mo-f03ml7 M1: all pending-requests store kinds and unknown pending kinds map to needs_input", () => {
+  for (const kind of [
+    "widget_attention",
+    "secret_request",
+    "link_request",
+    "feedback_request",
+    "handoff_request",
+    "user_input",
+  ]) {
+    assert.equal(normaliseNotificationKind(kind), "needs_input", `expected ${kind} -> needs_input`);
+  }
+  assert.equal(normaliseNotificationKind("approval"), "approval");
+  assert.equal(normaliseNotificationKind("question"), "question");
+  assert.equal(normaliseNotificationKind("error"), "error");
+  assert.equal(normaliseNotificationKind("future_custom_kind", "needs_input"), "needs_input");
+  assert.equal(normaliseNotificationKind("future_custom_kind"), "activity");
+
+  const { win, messages } = makeFakeWindow();
+  win.document = { documentElement: {}, body: {} };
+  win.getComputedStyle = () => ({ backgroundColor: "rgb(0, 0, 0)" });
+  const refs = [];
+  const makeFakeReact = () => {
+    let idx = 0;
+    return {
+      reset() { idx = 0; },
+      useRef(init) { if (refs.length <= idx) refs.push({ current: init }); return refs[idx++]; },
+      useEffect(fn) { fn(); },
+    };
+  };
+  const React = makeFakeReact();
+  const threads = new Map([["hq0:t1", { id: "t1", environmentId: "hq0", title: "Secret thread" }]]);
+
+  // Seed connected empty state
+  useAndroidShellBridge(React, {
+    threads,
+    pendingRequests: [],
+    connectedEnvironments: ["hq0"],
+    activeThreadKey: "hq0:other",
+    win,
+  });
+
+  // Deliver secret_request, link_request, feedback_request, handoff_request, and an unknown pending kind
+  React.reset();
+  useAndroidShellBridge(React, {
+    threads,
+    pendingRequests: [
+      { id: "r1", ref: { environmentId: "hq0", threadId: "t1" }, kind: "secret_request" },
+      { id: "r2", ref: { environmentId: "hq0", threadId: "t1" }, kind: "link_request" },
+      { id: "r3", ref: { environmentId: "hq0", threadId: "t1" }, kind: "feedback_request" },
+      { id: "r4", ref: { environmentId: "hq0", threadId: "t1" }, kind: "handoff_request" },
+      { id: "r5", ref: { environmentId: "hq0", threadId: "t1" }, kind: "unseen_future_pending_kind" },
+    ],
+    connectedEnvironments: ["hq0"],
+    activeThreadKey: "hq0:other",
+    win,
+  });
+
+  const notifies = messages.filter((m) => m.type === "notify");
+  assert.equal(notifies.length, 5);
+  assert.deepEqual(
+    notifies.map((m) => m.kind),
+    ["needs_input", "needs_input", "needs_input", "needs_input", "needs_input"],
+  );
+});
+
+test("mo-f03ml7 M2: cold start disconnected mount and reload never re-alert already-pending requests", () => {
+  const storage = new Map();
+  const localStorage = {
+    getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+    setItem(k, v) { storage.set(k, String(v)); },
+  };
+  const makeEnv = () => {
+    const { win, messages } = makeFakeWindow();
+    win.localStorage = localStorage;
+    win.document = { documentElement: {}, body: {} };
+    win.getComputedStyle = () => ({ backgroundColor: "rgb(0, 0, 0)" });
+    const refs = [];
+    let idx = 0;
+    const React = {
+      reset() { idx = 0; },
+      useRef(init) { if (refs.length <= idx) refs.push({ current: init }); return refs[idx++]; },
+      useEffect(fn) { fn(); },
+    };
+    return { win, messages, React };
+  };
+
+  const existing = [
+    { id: "req-1", ref: { environmentId: "hq0", threadId: "t1" }, kind: "question" },
+    { id: "req-2", ref: { environmentId: "hq0", threadId: "t2" }, kind: "approval" },
+  ];
+
+  // Session 1: mount disconnected (empty), then connect with 2 already-pending requests -> 0 alerts
+  const s1 = makeEnv();
+  useAndroidShellBridge(s1.React, {
+    threads: new Map(),
+    pendingRequests: [],
+    connectedEnvironments: [],
+    win: s1.win,
+  });
+  assert.equal(s1.messages.filter((m) => m.type === "notify").length, 0);
+
+  s1.React.reset();
+  useAndroidShellBridge(s1.React, {
+    threads: new Map(),
+    pendingRequests: existing,
+    connectedEnvironments: ["hq0"],
+    win: s1.win,
+  });
+  assert.equal(s1.messages.filter((m) => m.type === "notify").length, 0);
+
+  // Genuine new request arrives after connection -> 1 alert
+  s1.React.reset();
+  useAndroidShellBridge(s1.React, {
+    threads: new Map(),
+    pendingRequests: [
+      ...existing,
+      { id: "req-3", ref: { environmentId: "hq0", threadId: "t3" }, kind: "secret_request" },
+    ],
+    connectedEnvironments: ["hq0"],
+    win: s1.win,
+  });
+  const s1Notifies = s1.messages.filter((m) => m.type === "notify");
+  assert.equal(s1Notifies.length, 1);
+  assert.equal(s1Notifies[0].threadId, "t3");
+  assert.equal(s1Notifies[0].kind, "needs_input");
+
+  // Session 2 (reload / renderer recovery): fresh refs, same localStorage, disconnected then connected -> 0 alerts
+  const s2 = makeEnv();
+  useAndroidShellBridge(s2.React, {
+    threads: new Map(),
+    pendingRequests: [],
+    connectedEnvironments: [],
+    win: s2.win,
+  });
+  s2.React.reset();
+  useAndroidShellBridge(s2.React, {
+    threads: new Map(),
+    pendingRequests: [
+      ...existing,
+      { id: "req-3", ref: { environmentId: "hq0", threadId: "t3" }, kind: "secret_request" },
+    ],
+    connectedEnvironments: ["hq0"],
+    win: s2.win,
+  });
+  assert.equal(s2.messages.filter((m) => m.type === "notify").length, 0);
+});
