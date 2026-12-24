@@ -3,32 +3,117 @@
  * - Filters the existing left sidebar in place, preserving groups/sections
  *   (including threads inside currently collapsed/minimised sections).
  * - Default search view shows ONLY top-level active threads (hiding settled,
- *   archived, and subthread matches).
+ *   archived, and subthread/nested-child matches).
  * - Matching top-level threads and sections remain expandable as normal.
  * - Provides a clear toggle to reveal settled, subthread, and archived matches
  *   in separate collapsible sections.
+ * - Drives keyboard navigation (ArrowUp/ArrowDown/Enter) strictly from the
+ *   currently visible search rows in their displayed order.
  */
 
-export function isSearchSubthread(thread, parentKeys = null) {
+function defaultIsOrchestrator(thread) {
   if (!thread || typeof thread !== "object") return false;
-  if (thread.lineage?.parentThreadId) return true;
-  const lineageKind = thread.lineage?.kind;
-  if (
-    thread.lineage?.relationshipToParent === "subagent" ||
-    lineageKind === "subagent" ||
-    lineageKind === "delegate" ||
-    lineageKind === "delegate_task"
-  ) {
+  const title = typeof thread.title === "string" ? thread.title.trim() : "";
+  return /\borchestrator\b/i.test(title);
+}
+
+function defaultIsFork(thread) {
+  const lineage = thread?.lineage ?? thread?.source?.lineage;
+  return lineage?.relationshipToParent === "fork" || lineage?.kind === "fork";
+}
+
+function defaultIsSubagent(thread) {
+  const id = typeof thread?.id === "string"
+    ? thread.id
+    : typeof thread?.source?.id === "string"
+      ? thread.source.id
+      : "";
+  if (id.startsWith("thread:delegated-task:")) return true;
+  const lineage = thread?.lineage ?? thread?.source?.lineage;
+  if (lineage?.relationshipToParent === "subagent") return true;
+  if (lineage?.kind === "subagent" || lineage?.kind === "delegate" || lineage?.kind === "delegate_task") {
     return true;
   }
-  const delegatedFrom = thread.delegatedFrom ?? thread.source?.delegatedFrom;
+  if (thread?.isSubagent === true || thread?.source?.isSubagent === true) return true;
+  return false;
+}
+
+function hasDelegatedFromParent(thread) {
+  const delegatedFrom = thread?.delegatedFrom ?? thread?.source?.delegatedFrom;
   if (typeof delegatedFrom === "string" && delegatedFrom.trim()) return true;
   if (delegatedFrom && typeof delegatedFrom === "object") {
-    if (delegatedFrom.threadId || delegatedFrom.parentThreadId || delegatedFrom.id) {
-      return true;
+    return Boolean(delegatedFrom.threadId || delegatedFrom.parentThreadId || delegatedFrom.id);
+  }
+  return false;
+}
+
+/**
+ * Collect every thread key nested as a child (recursively) inside
+ * `orchestratorGroupsByKey` produced by `partitionSidebarThreads`.
+ */
+export function collectNestedChildKeys(orchestratorGroupsByKey) {
+  const keys = new Set();
+  if (!orchestratorGroupsByKey || typeof orchestratorGroupsByKey.values !== "function") {
+    return keys;
+  }
+  const visit = (nodes) => {
+    if (!Array.isArray(nodes)) return;
+    for (const node of nodes) {
+      if (!node || typeof node !== "object") continue;
+      if (typeof node.key === "string" && node.key) keys.add(node.key);
+      if (Array.isArray(node.children) && node.children.length > 0) {
+        visit(node.children);
+      }
+    }
+  };
+  for (const group of orchestratorGroupsByKey.values()) {
+    if (group && Array.isArray(group.children)) {
+      visit(group.children);
     }
   }
-  if (parentKeys && typeof thread.id === "string" && parentKeys.has(thread.id)) return true;
+  return keys;
+}
+
+/**
+ * Determine whether a thread should be classified as a subthread/child rather
+ * than a top-level search match. Mirrors sidebar-sections.js rules:
+ * - Orchestrators and forks are ALWAYS top-level rows, even when delegated or
+ *   carrying `lineage.parentThreadId`.
+ * - Threads nested inside an orchestrator/parent group (`nestedChildKeys`) are
+ *   always classified as subthreads so they never vanish when their parent does
+ *   not match the query.
+ * - Subagent threads (`thread:delegated-task:`, `isSubagent`, subagent lineage)
+ *   and non-fork child threads (`parentThreadId` / `delegatedFrom`) are
+ *   subthreads.
+ */
+export function isSearchSubthread(
+  thread,
+  keyOrOptions = null,
+  maybeOptions = null,
+) {
+  if (!thread || typeof thread !== "object") return false;
+  let key = "";
+  let opts = {};
+  if (typeof keyOrOptions === "string") {
+    key = keyOrOptions;
+    opts = maybeOptions && typeof maybeOptions === "object" ? maybeOptions : {};
+  } else if (keyOrOptions instanceof Set) {
+    opts = { nestedChildKeys: keyOrOptions };
+  } else if (keyOrOptions && typeof keyOrOptions === "object") {
+    opts = keyOrOptions;
+  }
+
+  const isOrchestrator = typeof opts.isOrchestrator === "function" ? opts.isOrchestrator : defaultIsOrchestrator;
+  const isFork = typeof opts.isFork === "function" ? opts.isFork : defaultIsFork;
+  const isSubagent = typeof opts.isSubagent === "function" ? opts.isSubagent : defaultIsSubagent;
+  const nestedChildKeys = opts.nestedChildKeys instanceof Set ? opts.nestedChildKeys : null;
+
+  if (isOrchestrator(thread)) return false;
+  if (isFork(thread)) return false;
+  if (nestedChildKeys && key && nestedChildKeys.has(key)) return true;
+  if (isSubagent(thread)) return true;
+  if (thread.lineage?.parentThreadId || thread.source?.lineage?.parentThreadId) return true;
+  if (hasDelegatedFromParent(thread)) return true;
   return false;
 }
 
@@ -73,21 +158,26 @@ function defaultThreadKey(thread) {
 
 /**
  * Partition all search matches into:
- * - activeTopLevel / activeTopLevelKeys: non-archived, non-settled, non-subthread matches
+ * - activeTopLevel / activeTopLevelKeys: non-archived, non-settled, top-level active matches
  * - settled: non-archived settled thread matches
- * - subthreads: non-archived, non-settled subthread matches
+ * - subthreads: non-archived, non-settled subthread or nested-child matches
  * - archived: archived thread matches
  *
- * Combines upstream `matchedThreads` (title + full-text message content matches)
- * with local matching over `allThreads` so subthreads, archived threads, and
- * threads inside collapsed sections are never missed.
+ * Uses `allThreads` (upstream's filtered searchableThreads `Zr`) as the primary
+ * candidate pool so active project/environment/tag filters are respected, and
+ * optionally merges `archivedThreads` (archived threads passing the same scope).
  */
 export function classifySidebarSearchMatches({
   query = "",
   matchedThreads = [],
   allThreads = [],
+  archivedThreads = [],
   settledKeys = null,
   contentMatchKeys = null,
+  nestedChildKeys = null,
+  isOrchestrator = null,
+  isFork = null,
+  isSubagent = null,
   getKey = defaultThreadKey,
   getContentKey = null,
   getProjectTitle = null,
@@ -129,8 +219,9 @@ export function classifySidebarSearchMatches({
     }
   }
 
-  if (Array.isArray(allThreads)) {
-    for (const thread of allThreads) {
+  const scanPool = (pool) => {
+    if (!Array.isArray(pool)) return;
+    for (const thread of pool) {
       if (!thread || typeof thread !== "object") continue;
       const key = getKey(thread);
       if (!key || seen.has(key)) continue;
@@ -141,14 +232,24 @@ export function classifySidebarSearchMatches({
         orderedCandidates.push({ thread, key });
       }
     }
-  }
+  };
+
+  scanPool(allThreads);
+  scanPool(archivedThreads);
+
+  const subthreadOpts = {
+    isOrchestrator,
+    isFork,
+    isSubagent,
+    nestedChildKeys,
+  };
 
   for (const { thread, key } of orderedCandidates) {
     if (isSearchArchivedThread(thread)) {
       archived.push({ thread, key });
     } else if (isSearchSettledThread(thread, key, settledKeys)) {
       settled.push({ thread, key });
-    } else if (isSearchSubthread(thread)) {
+    } else if (isSearchSubthread(thread, key, subthreadOpts)) {
       subthreads.push({ thread, key });
     } else {
       activeTopLevel.push({ thread, key });
@@ -166,6 +267,79 @@ export function classifySidebarSearchMatches({
     extraCount,
     totalCount: activeTopLevel.length + extraCount,
   };
+}
+
+/**
+ * Build the exact ordered list of currently visible search rows for keyboard
+ * navigation (ArrowUp / ArrowDown / Enter) and `aria-activedescendant`.
+ */
+export function buildVisibleSearchNavThreads({
+  sectionOrder = [],
+  inboxThread = null,
+  inboxKey = null,
+  sectionThreadsById = new Map(),
+  fallbackActiveThreads = [],
+  showExtra = false,
+  settled = [],
+  subthreads = [],
+  archived = [],
+  isSectionExpanded = () => true,
+  getKey = defaultThreadKey,
+} = {}) {
+  const threads = [];
+  const keyToIndex = new Map();
+  const push = (thread, key) => {
+    if (!thread) return;
+    const k = key || getKey(thread);
+    if (!k || keyToIndex.has(k)) return;
+    keyToIndex.set(k, threads.length);
+    threads.push(thread);
+  };
+
+  if (inboxThread && inboxKey) {
+    push(inboxThread, inboxKey);
+  }
+
+  const visitedSections = new Set();
+  for (const secId of sectionOrder) {
+    visitedSections.add(secId);
+    if (!isSectionExpanded(secId)) continue;
+    const list = sectionThreadsById.get(secId);
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (item && item.thread) push(item.thread, item.key);
+      else if (item) push(item, getKey(item));
+    }
+  }
+  for (const [secId, list] of sectionThreadsById.entries()) {
+    if (visitedSections.has(secId) || !isSectionExpanded(secId)) continue;
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (item && item.thread) push(item.thread, item.key);
+      else if (item) push(item, getKey(item));
+    }
+  }
+
+  for (const item of fallbackActiveThreads) {
+    if (item && item.thread) push(item.thread, item.key);
+    else if (item) push(item, getKey(item));
+  }
+
+  if (showExtra) {
+    const extraGroups = [
+      { id: "search-settled", items: settled },
+      { id: "search-subthreads", items: subthreads },
+      { id: "search-archived", items: archived },
+    ];
+    for (const grp of extraGroups) {
+      if (!isSectionExpanded(grp.id)) continue;
+      for (const item of grp.items) {
+        if (item && item.thread) push(item.thread, item.key);
+      }
+    }
+  }
+
+  return { threads, keyToIndex };
 }
 
 /**

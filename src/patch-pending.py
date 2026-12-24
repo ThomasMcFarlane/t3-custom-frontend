@@ -47,7 +47,8 @@ def patch_pending(patch, add_module):
     'import {useSidebarSections,toggleSection,toggleCustomGroupExpanded,sectionDragWrap,'
     'sectionHeaderLabel,inboxTrayIcon,pinnedSection,orderSidebarSections,shownInView,'
     'partitionSidebarThreads,customSectionId,customHeaderKey,customGroupThreadRow,'
-    'customGroupEmptyRow,customGroupCreatorRow,isOrchestratorThread,isInboxThread,'
+    'customGroupEmptyRow,customGroupCreatorRow,isOrchestratorThread,isForkThread,isSubagentThread,isInboxThread,'
+    'getEffectiveSectionOrder,'
     'formatOrchestratorDisplayTitle,applyOrchestratorDisplayTitle,shouldHideOrchestratorSuffix,'
     'normaliseSectionId,applyPinnedAndManualThreadOrder,applySectionSortMode,inboxTopRow,isSectionCompact,'
     'orchestratorCardLayout,nestedChildCardLayout,isNestedChildShelf,orchestratorParentRow,'
@@ -59,7 +60,7 @@ def patch_pending(patch, add_module):
     'freezeSidebarPendingGroups,buildPendingDisplayGroups,resolveActiveHighlightKey,'
     'getVisibleCustomGroupEntries}'
     ' from "./trial-sidebar-sections.js";\n'
-    'import {classifySidebarSearchMatches,renderSidebarSearchFooter}'
+    'import {classifySidebarSearchMatches,collectNestedChildKeys,buildVisibleSearchNavThreads,renderSidebarSearchFooter}'
     ' from "./trial-sidebar-search.mjs";\n')
 
     patch("ChatView", [

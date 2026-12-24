@@ -2425,7 +2425,7 @@ function isSideChatThread(thread) {
   return (thread?.lineage?.sideChat ?? thread?.source?.lineage?.sideChat) === true;
 }
 
-function isForkThread(thread) {
+export function isForkThread(thread) {
   const lineage = thread?.lineage ?? thread?.source?.lineage;
   return lineage?.relationshipToParent === "fork" || lineage?.kind === "fork";
 }

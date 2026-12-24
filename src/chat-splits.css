@@ -1094,6 +1094,13 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
   margin-top: 4px;
 }
 
+[data-t3-search-highlighted="true"] {
+  border-radius: 6px;
+  outline: 1.5px solid color-mix(in srgb, var(--ring, var(--primary, #60a5fa)) 70%, transparent);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--sidebar-accent, rgba(255, 255, 255, 0.08)) 65%, transparent);
+}
+
 /* Desktop (every platform): the frame around the panes moves the window. Inside
    the panes, drag regions would take the pointer from the pane handle and the title
    bar buttons. Desktop applies drag regions in page order, so a drag region of a later

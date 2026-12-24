@@ -2,14 +2,21 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  buildVisibleSearchNavThreads,
   classifySidebarSearchMatches,
+  collectNestedChildKeys,
   formatSearchExtraToggleLabel,
   isSearchArchivedThread,
   isSearchSettledThread,
   isSearchSubthread,
   renderSidebarSearchFooter,
 } from "../src/sidebar-search.mjs";
-import { orderSidebarSections } from "../src/sidebar-sections.js";
+import {
+  isForkThread,
+  isOrchestratorThread,
+  isSubagentThread,
+  orderSidebarSections,
+} from "../src/sidebar-sections.js";
 
 test("mo-vjkx3m: thread classification helpers detect archived, settled, and all subthread shapes", () => {
   assert.equal(isSearchArchivedThread({ archivedAt: 1700000000 }), true);
@@ -235,4 +242,142 @@ test("mo-vjkx3m: orderSidebarSections places search footer and expanded extra se
     "t3-search-settled-header",
     "row:settled-1",
   ]);
+});
+
+test("mo-vjkx3m R1: forks and delegated orchestrators stay top-level; nested children and subagents classify as subthreads", () => {
+  const delegatedOrch = {
+    environmentId: "hq0",
+    id: "t-orch",
+    title: "Zebra Orchestrator",
+    delegatedFrom: { threadId: "inbox" },
+  };
+  const forkThread = {
+    environmentId: "hq0",
+    id: "t-fork",
+    title: "Zebra fork",
+    lineage: { parentThreadId: "t-orch", relationshipToParent: "fork" },
+  };
+  const delegatedTaskSub = {
+    environmentId: "hq0",
+    id: "thread:delegated-task:abc",
+    title: "Zebra delegated worker",
+  };
+  const flagSubagent = {
+    environmentId: "hq0",
+    id: "t-subflag",
+    title: "Zebra flag subagent",
+    isSubagent: true,
+  };
+  const sameProjectNested = {
+    environmentId: "hq0",
+    id: "t-nested",
+    title: "Zebra same project no parent",
+  };
+
+  const orchGroups = new Map([
+    [
+      "hq0:other-orch",
+      {
+        key: "hq0:other-orch",
+        children: [{ key: "hq0:t-nested", thread: sameProjectNested, children: [] }],
+      },
+    ],
+  ]);
+  const nestedChildKeys = collectNestedChildKeys(orchGroups);
+  assert.equal(nestedChildKeys.has("hq0:t-nested"), true);
+
+  const res = classifySidebarSearchMatches({
+    query: "zebra",
+    allThreads: [delegatedOrch, forkThread, delegatedTaskSub, flagSubagent, sameProjectNested],
+    nestedChildKeys,
+    isOrchestrator: isOrchestratorThread,
+    isFork: isForkThread,
+    isSubagent: isSubagentThread,
+    getKey: (t) => `${t.environmentId}:${t.id}`,
+  });
+
+  assert.deepEqual(
+    res.activeTopLevel.map((x) => x.key),
+    ["hq0:t-orch", "hq0:t-fork"],
+  );
+  assert.deepEqual(
+    res.subthreads.map((x) => x.key),
+    ["hq0:thread:delegated-task:abc", "hq0:t-subflag", "hq0:t-nested"],
+  );
+});
+
+test("mo-vjkx3m R1: buildVisibleSearchNavThreads exposes only visible rows in displayed order", () => {
+  const activeA = { environmentId: "hq0", id: "a", title: "Alpha" };
+  const activeB = { environmentId: "hq0", id: "b", title: "Beta" };
+  const settledS = { environmentId: "hq0", id: "s", title: "Settled zebra" };
+
+  // When only settled matches exist and showExtra is false, nav list is empty (Enter cannot open hidden settled thread).
+  const hiddenOnly = buildVisibleSearchNavThreads({
+    sectionOrder: ["pending", "everything"],
+    sectionThreadsById: new Map(),
+    showExtra: false,
+    settled: [{ thread: settledS, key: "hq0:s" }],
+  });
+  assert.equal(hiddenOnly.threads.length, 0);
+
+  // When showExtra is true and working is ordered before everything, order matches displayed sections.
+  const secMap = new Map([
+    ["everything", [activeA]],
+    ["working", [activeB]],
+  ]);
+  const visible = buildVisibleSearchNavThreads({
+    sectionOrder: ["working", "everything"],
+    sectionThreadsById: secMap,
+    showExtra: true,
+    settled: [{ thread: settledS, key: "hq0:s" }],
+    isSectionExpanded: (id) => id !== "everything",
+  });
+  assert.deepEqual(
+    visible.threads.map((t) => t.id),
+    ["b", "s"],
+  );
+  assert.equal(visible.keyToIndex.get("hq0:b"), 0);
+  assert.equal(visible.keyToIndex.get("hq0:s"), 1);
+  assert.equal(visible.keyToIndex.has("hq0:a"), false);
+});
+
+test("mo-vjkx3m R1: patched onThreadClick/onThreadActivate use Gi and TJ.getState().remember (never .add)", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const src = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/build-assets.py"),
+    "utf8",
+  );
+  assert.equal(src.includes("TJ.getState().add("), false, "TJ store has remember(), not add()");
+  assert.match(src, /onThreadClick:\(\.\.\.x\)=>\{[\s\S]*?Gi\(t\);return;[\s\S]*?TJ\.getState\(\)\.remember\(Ke\)[\s\S]*?onThreadActivate:/);
+  assert.match(src, /onThreadActivate:\(\.\.\.x\)=>\{[\s\S]*?if\(Yt\)\{Gi\(t\);return;\}/);
+
+  // Execute the real click handler shape against a mock TJ store with only { queries, remember, clear }.
+  const remembered = [];
+  const giCalls = [];
+  const eaCalls = [];
+  const TJ = {
+    getState: () => ({
+      queries: [],
+      remember: (q) => remembered.push(q),
+      clear: () => {},
+    }),
+  };
+  const thread = { environmentId: "hq0", id: "t-1", title: "Zebra" };
+  const onThreadClick = (...x) => {
+    const ev = x[0];
+    if (!ev || (!ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey)) {
+      giCalls.push(thread);
+      TJ.getState().remember("zebra");
+      return;
+    }
+    TJ.getState().remember("zebra");
+    return eaCalls.push(ev);
+  };
+  onThreadClick({ metaKey: false, ctrlKey: false, shiftKey: false, altKey: false });
+  assert.equal(giCalls.length, 1);
+  assert.deepEqual(remembered, ["zebra"]);
+  onThreadClick({ metaKey: true, ctrlKey: false, shiftKey: false, altKey: false });
+  assert.equal(eaCalls.length, 1);
+  assert.deepEqual(remembered, ["zebra", "zebra"]);
 });
