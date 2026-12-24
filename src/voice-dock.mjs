@@ -88,6 +88,15 @@ export function parseVoiceActionMessage(data) {
   return { action, chatKey };
 }
 
+export function extractVoiceStreamText(value) {
+  if (typeof value === "string") return value;
+  if (!value || typeof value !== "object") return null;
+  const committed = typeof value.committed === "string" ? value.committed : "";
+  const tentative = typeof value.tentative === "string" ? value.tentative : "";
+  if (!committed && !tentative) return null;
+  return `${committed}${tentative}`;
+}
+
 function normaliseOptionalText(value, maxLen = 2000, { keepEnd = false } = {}) {
   if (typeof value !== "string") return null;
   const cleaned = value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim();
@@ -126,7 +135,7 @@ export function serialiseHostVoiceStatus({
     ?? state?.draftText
     ?? state?.text
     ?? null;
-  const transcript = normaliseOptionalText(rawTranscript, 2000, { keepEnd: true });
+  const transcript = normaliseOptionalText(extractVoiceStreamText(rawTranscript), 2000, { keepEnd: true });
 
   const rawLevel = explicitLevel ?? state?.level ?? state?.audioLevel ?? state?.volume ?? null;
   const numLevel = typeof rawLevel === "number" && Number.isFinite(rawLevel)
@@ -887,8 +896,9 @@ export function createVoiceDockStore({
       }
     }
     if (!target) return false;
-    if (typeof text !== "string") return false;
-    const trimmed = final ? text.trim() : text;
+    const resolvedText = extractVoiceStreamText(text);
+    if (typeof resolvedText !== "string") return false;
+    const trimmed = final ? resolvedText.trim() : resolvedText;
     if (!trimmed) return false;
 
     const payload = buildVoiceTranscriptMessage({
@@ -969,7 +979,7 @@ export function createVoiceDockStore({
     const hasTranscriptUpdate = transcript !== undefined;
     const hasLevelUpdate = level !== undefined;
     const nextTranscript = hasTranscriptUpdate
-      ? normaliseOptionalText(transcript, 2000, { keepEnd: true })
+      ? normaliseOptionalText(extractVoiceStreamText(transcript), 2000, { keepEnd: true })
       : prevAct.transcript;
     const nextLevel = hasLevelUpdate
       ? (typeof level === "number" && Number.isFinite(level)

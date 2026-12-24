@@ -1032,6 +1032,63 @@ test("mo-g3mzez R1 fixes: upstream shapes (retry, recordingStartedAt, updateVoic
     const zeroDlMsg = posted.find((p) => p.msg?.type === "t3:host_voice_status")?.msg;
     assert.equal(zeroDlMsg.download.progress, null);
 
+    // R2-F1: Upstream SpeechStreamText { committed, tentative } objects extract cleanly in
+    // updateVoiceActivity, serialiseHostVoiceStatus, and routeTranscript.
+    posted.length = 0;
+    voiceDockStore.setVoiceStatus(chatKey, {
+      active: true,
+      state: { phase: "recording", preview: { committed: "First ", tentative: "draft" } },
+      download: null,
+      available: true,
+      recordingStartedAt: 10_000,
+    });
+    assert.equal(voiceDockStore.getVoiceStatus(chatKey).transcript, "First draft");
+
+    posted.length = 0;
+    voiceDockStore.updateVoiceActivity(ownerKey, {
+      transcript: { committed: "Deploy ", tentative: "now" },
+    });
+    const streamMsg = posted.find((p) => p.msg?.type === "t3:host_voice_status")?.msg;
+    assert.ok(streamMsg);
+    assert.equal(streamMsg.transcript, "Deploy now");
+
+    // Empty { committed: "", tentative: "" } clears live transcript cleanly.
+    posted.length = 0;
+    voiceDockStore.updateVoiceActivity(ownerKey, {
+      transcript: { committed: "", tentative: "" },
+    });
+    const clearedMsg = posted.find((p) => p.msg?.type === "t3:host_voice_status")?.msg;
+    assert.ok(clearedMsg);
+    assert.equal(clearedMsg.transcript, null);
+
+    // Interim SpeechStreamText routes to a bound iframe target via routeTranscript.
+    const routed = [];
+    const targetWin = {
+      closed: false,
+      postMessage(msg, targetOrigin) {
+        routed.push({ msg, targetOrigin });
+      },
+    };
+    voiceDockStore.setActiveVoiceTarget({
+      iframeWindow: targetWin,
+      origin: "https://momento.dynacom.dev",
+      targetId: "q-stream",
+      chatKey,
+      surface: "composer-embed",
+    });
+    voiceDockStore.beginVoiceSession(ownerKey);
+    assert.equal(
+      voiceDockStore.routeTranscript({ committed: "Live ", tentative: "text" }, { chatKey: ownerKey, final: false }),
+      true,
+    );
+    assert.equal(routed.at(-1)?.msg?.type, "t3:voice_transcript");
+    assert.equal(routed.at(-1)?.msg?.final, false);
+    assert.equal(routed.at(-1)?.msg?.text, "Live text");
+    assert.equal(
+      voiceDockStore.routeTranscript({ committed: "", tentative: "" }, { chatKey: ownerKey, final: false }),
+      false,
+    );
+
     cleanup();
   } finally {
     if (prevWindow === undefined) {

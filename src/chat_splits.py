@@ -478,6 +478,15 @@ def patch_chat(code: str) -> str:
     )
 
 
+def patch_speech_button(code: str) -> str:
+    """Request streaming partial transcripts for inline bottom-pill voice display without enabling composer activity re-renders."""
+    return replace_once(
+        code,
+        'cleanup:e.input.cleanup!==!1,cleanupPrepared:e.cleanupPrepared,partialText:e.input.readsActivity!==!1',
+        'cleanup:e.input.cleanup!==!1,cleanupPrepared:e.cleanupPrepared,partialText:!0',
+    )
+
+
 def apply_splits(dist: Path, write_changed) -> None:
     assets = dist / "assets"
     for pattern, patch in (
@@ -485,6 +494,7 @@ def apply_splits(dist: Path, write_changed) -> None:
         ("_chat-*.js", patch_routes),
         ("PierreEntryIcon-*.js", patch_right_panel_store),
         ("RightPanelTabs-*.js", patch_right_panel_tabs),
+        ("ComposerSpeechButton-*.js", patch_speech_button),
         ("ChatView-*.js", patch_chat),
     ):
         path, = assets.glob(pattern)
