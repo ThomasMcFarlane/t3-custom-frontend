@@ -5,7 +5,13 @@ import {
   getAttentionFeedRegistry,
   getHostThreadIdResolver,
 } from "./widget-attention.mjs";
-import { getRuntimeConfigStore } from "./composer-widget-slot.mjs";
+import {
+  WarmComposerEmbedLayer,
+  getEmbedWidgetStateCache,
+  getRuntimeConfigStore,
+  getThemeStore,
+  getWarmEmbedHostRegistry,
+} from "./composer-widget-slot.mjs";
 
 const storageKey = "t3code:hosted-chat-splits:v1";
 const maxSavedTreeDepth = 256;
@@ -148,7 +154,7 @@ function applyRoute(layout, routeKey) {
 
 function measure(node, box, leaves, dividers, path = []) {
   if (isLeaf(node)) {
-    leaves.push({ node, box });
+    leaves.push({ node, box, path, paneId: path.join(".") || "root" });
     return;
   }
   const { x, y, width, height } = box;
@@ -356,7 +362,18 @@ export function ownsSplitEvent(key, target) {
 }
 
 export function createSplitWorkspace({
-  React, jsx, SidebarInset, ThreadRouteView, useNavigate, ComposerContext,
+  React,
+  jsx,
+  SidebarInset,
+  ThreadRouteView,
+  useNavigate,
+  ComposerContext,
+  warmEmbedRegistry = getWarmEmbedHostRegistry(),
+  runtimeConfigStore = getRuntimeConfigStore(),
+  themeStore = getThemeStore(),
+  embedStateCache = getEmbedWidgetStateCache(),
+  now = () => Date.now(),
+  untaggedStateGraceMs,
 }) {
   const { use, useEffect, useLayoutEffect, useRef, useState } = React;
 
@@ -649,7 +666,7 @@ export function createSplitWorkspace({
       };
       const feedRegistry = getAttentionFeedRegistry();
       feedRegistry.start();
-      void getRuntimeConfigStore().load();
+      void runtimeConfigStore.load();
       const disposeOpenThread = setHostOpenThreadHandler(openThread);
       const disposeComposer = installComposerBridge({
         composerBridge: getSharedComposerBridge(),
@@ -662,6 +679,7 @@ export function createSplitWorkspace({
         openThread,
       });
       return () => {
+        warmEmbedRegistry?.syncPanes?.([]);
         feedRegistry.stop();
         disposeOpenThread();
         disposeComposer();
@@ -674,14 +692,27 @@ export function createSplitWorkspace({
       jsx,
     }, "attention-feed-host");
 
-    if (!layout.tree) {
-      return [attentionFeedHost, fallback];
-    }
-
     // Keep chats as flat, keyed siblings so moving a pane preserves its mounted view.
     const leaves = [];
     const dividers = [];
-    measure(layout.tree, full, leaves, dividers);
+    if (layout.tree) {
+      measure(layout.tree, full, leaves, dividers);
+    }
+    const paneEntries = leaves.map(({ node, paneId }) => ({
+      paneId,
+      chatKeys: node.tabs,
+    }));
+    const paneMappingKey = paneEntries
+      .map(({ paneId, chatKeys: keys }) => `${paneId}=${keys.join(",")}`)
+      .join("|");
+    warmEmbedRegistry?.syncPanes?.(paneEntries);
+    useLayoutEffect(() => {
+      warmEmbedRegistry?.flushPaneMapping?.();
+    }, [warmEmbedRegistry, paneMappingKey]);
+
+    if (!layout.tree) {
+      return [attentionFeedHost, fallback];
+    }
     const hoveredSegment = hovered && dividers.find((segment) => segment.id === hovered.id);
     const highlighted = resizing ?? new Set(hoveredSegment
       ? (modHeld ? linkedSegments(dividers, hoveredSegment) : [hoveredSegment]).map((segment) => segment.id)
@@ -703,7 +734,7 @@ export function createSplitWorkspace({
             className: "t3-split-root",
             ref: root,
             children: [
-              ...leaves.flatMap(({ node, box }) => {
+              ...leaves.flatMap(({ node, box, paneId }) => {
                 const focused = node.tabs.includes(layout.active);
                 const visible = show && (!anyMaximised || focused);
                 const rect = anyMaximised && focused ? full : box;
@@ -720,9 +751,32 @@ export function createSplitWorkspace({
                     "data-t3-split-focused": focused || undefined,
                     "data-drop-zone": drop?.key === selected ? drop.zone : undefined,
                     style: position(rect),
-                  }, "chrome:" + node.tabs[0]),
+                  }, "chrome:" + paneId),
                 ];
               }),
+              jsx("div", {
+                className: "t3-warm-embed-host",
+                children: leaves.map(({ node, box, paneId }) => {
+                  const focused = node.tabs.includes(layout.active);
+                  const visible = show && (!anyMaximised || focused);
+                  const rect = anyMaximised && focused ? full : box;
+                  return jsx(WarmComposerEmbedLayer, {
+                    React,
+                    jsx,
+                    paneId,
+                    chatKey: node.selected,
+                    paneVisible: visible,
+                    modalOpen,
+                    box: rect,
+                    warmEmbedRegistry,
+                    runtimeConfigStore,
+                    themeStore,
+                    embedStateCache,
+                    now,
+                    untaggedStateGraceMs,
+                  }, "warm-embeds:" + paneId);
+                }),
+              }, "warm-embed-host"),
               !anyMaximised && dividers.map((segment) => jsx(Divider, {
                 segment,
                 linked: highlighted.has(segment.id),
