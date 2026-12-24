@@ -21,7 +21,7 @@ import {
   claimComposerMessageEvent,
   expandWidgetUrlTemplate,
 } from "../src/t3-composer-bridge.mjs";
-import { HOST_THEME_CSS_VARS, buildEmbedUrl, createThemeStore, readHostThemeCssVars } from "../src/composer-widget-slot.mjs";
+import { HOST_THEME_CSS_VARS, buildEmbedUrl, createPinnedWidgetStore, createThemeStore, readHostThemeCssVars } from "../src/composer-widget-slot.mjs";
 
 test("validateRightPanelEntry accepts valid descriptors and rejects unsafe inputs", () => {
   const valid = validateRightPanelEntry({
@@ -1499,4 +1499,165 @@ test("mo-1bru8n: right panel handles same-origin t3:pin_widget/t3:unpin_widget a
   );
   assert.equal(unpinOk, true);
   assert.equal(pinnedStore.getForChat("hq0:inbox").length, 0);
+});
+
+test("mo-1bru8n R1 security & stability: store listener skips embed-origin frames, right-panel blocks HTML/cross-origin-feed/foreign-unpin, null chatKey snapshot is stable", async () => {
+  const storageMap = new Map();
+  const storage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => { storageMap.set(k, String(v)); },
+    removeItem: (k) => { storageMap.delete(k); },
+  };
+  const listeners = new Map();
+  const fakeWindow = {
+    location: { origin: "https://t3.dynacom.dev" },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(evt) {
+      for (const fn of [...(listeners.get(evt.type) ?? [])]) fn(evt);
+    },
+  };
+  const panelWin = { postMessage() {} };
+  const panelIframe = {
+    contentWindow: panelWin,
+    dataset: { t3ComposerEmbedOrigin: "https://momento.dynacom.dev" },
+    getAttribute(name) {
+      return name === "data-t3-composer-embed-origin" ? "https://momento.dynacom.dev" : null;
+    },
+    closest(sel) {
+      return sel === "[data-t3-split-chat]" ? { dataset: { t3SplitChat: "hq0:inbox" } } : null;
+    },
+  };
+  const fakeDoc = {
+    querySelectorAll(sel) {
+      return sel === "iframe" ? [panelIframe] : [];
+    },
+  };
+
+  // 1. pinnedStore.onMessage ignores real window messages from embed-origin frames (no bypass).
+  const store = createPinnedWidgetStore({
+    windowImpl: fakeWindow,
+    documentImpl: fakeDoc,
+    storage,
+  });
+  store.start();
+  store.pin("hq0:inbox", {
+    id: "other-origin-widget",
+    url: "https://other.example/widget",
+    title: "Other",
+  });
+  store.pin("hq0:inbox", {
+    id: "inline-html-widget",
+    html: "<div>Keep me</div>",
+    title: "Inline",
+  });
+  fakeWindow.dispatchEvent({
+    type: "message",
+    source: panelWin,
+    origin: "https://momento.dynacom.dev",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:pin_widget",
+      id: "bypass-evil",
+      url: "https://evil.example/a",
+    },
+  });
+  fakeWindow.dispatchEvent({
+    type: "message",
+    source: panelWin,
+    origin: "https://momento.dynacom.dev",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:unpin_widget",
+    },
+  });
+  assert.deepEqual(
+    store.getForChat("hq0:inbox").map((w) => w.widgetId),
+    ["other-origin-widget", "inline-html-widget"],
+    "pinnedStore.onMessage must ignore embed-origin frames so right-panel checks cannot be bypassed",
+  );
+  store.stop();
+
+  // 2. Right-panel handler rejects HTML-only pins, cross-origin attentionFeed, and foreign-origin unpin.
+  const htmlPin = await handleRightPanelMessage(
+    {
+      source: panelWin,
+      origin: "https://momento.dynacom.dev",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:pin_widget", id: "rp-html", html: "<div>no</div>" },
+    },
+    { iframe: panelIframe, expectedOrigin: "https://momento.dynacom.dev", widgetId: "momento", chatKey: "hq0:inbox", pinnedStore: store },
+  );
+  assert.equal(htmlPin, false, "right-panel must reject HTML-only pin payloads");
+
+  const badFeedPin = await handleRightPanelMessage(
+    {
+      source: panelWin,
+      origin: "https://momento.dynacom.dev",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:pin_widget",
+        id: "rp-bad-feed",
+        url: "https://momento.dynacom.dev/embed/project-tree",
+        attentionFeed: { id: "evil-feed", url: "https://evil.example/feed" },
+      },
+    },
+    { iframe: panelIframe, expectedOrigin: "https://momento.dynacom.dev", widgetId: "momento", chatKey: "hq0:inbox", pinnedStore: store },
+  );
+  assert.equal(badFeedPin, false, "right-panel must reject cross-origin attentionFeed");
+
+  const foreignUnpin = await handleRightPanelMessage(
+    {
+      source: panelWin,
+      origin: "https://momento.dynacom.dev",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:unpin_widget", id: "other-origin-widget" },
+    },
+    { iframe: panelIframe, expectedOrigin: "https://momento.dynacom.dev", widgetId: "momento", chatKey: "hq0:inbox", pinnedStore: store },
+  );
+  assert.equal(foreignUnpin, false, "right-panel must not unpin widgets from another origin");
+
+  const htmlUnpin = await handleRightPanelMessage(
+    {
+      source: panelWin,
+      origin: "https://momento.dynacom.dev",
+      data: { protocol: WIDGET_PROTOCOL, type: "t3:unpin_widget", id: "inline-html-widget" },
+    },
+    { iframe: panelIframe, expectedOrigin: "https://momento.dynacom.dev", widgetId: "momento", chatKey: "hq0:inbox", pinnedStore: store },
+  );
+  assert.equal(htmlUnpin, false, "right-panel must not unpin inline HTML widgets");
+
+  // 3. RightPanelSurfaceFrame returns a referentially stable snapshot when chatKey is null.
+  let pinnedSnap1 = null;
+  let pinnedSnap2 = null;
+  let snapCalls = 0;
+  const mockReact = {
+    useRef: (init) => ({ current: init }),
+    useCallback: (fn) => fn,
+    useMemo: (fn) => fn(),
+    useEffect: () => {},
+    useSyncExternalStore: (_sub, getSnap) => {
+      const a = getSnap();
+      const b = getSnap();
+      snapCalls += 1;
+      if (snapCalls === 2) {
+        pinnedSnap1 = a;
+        pinnedSnap2 = b;
+      }
+      return a;
+    },
+  };
+  RightPanelSurfaceFrame({
+    React: mockReact,
+    jsx: (type, props) => ({ type, props }),
+    surface: { id: "custom-panel:momento", kind: "custom-panel", panelId: "momento", title: "Momento" },
+    panels: [{ id: "momento", title: "Momento", url: "https://momento.dynacom.dev/embed/panel" }],
+    panelsLoaded: true,
+    chatKey: null,
+    pinnedStore: store,
+  });
+  assert.strictEqual(pinnedSnap1, pinnedSnap2, "getPinnedSnapshot must return a stable reference when chatKey is null");
 });

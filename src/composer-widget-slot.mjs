@@ -13,6 +13,7 @@ import {
   findIframeElement,
   getHostOpenThreadHandler,
   getSharedComposerBridge,
+  isEmbedWidgetFrame,
   isTrustedComposerFrame,
   mergeDefaultWidgetLists,
   normaliseRequestId,
@@ -903,6 +904,9 @@ export function createPinnedWidgetStore({
     const source = event.source;
     if (!source || source === windowImpl) return;
     if (!isTrustedFrame(source, event)) return;
+    // Mounted t3.widget.v1 embed/right-panel iframes handle pin/unpin inside
+    // their own origin- and widget-scoped handlers rather than this store listener.
+    if (isEmbedWidgetFrame(source, documentImpl)) return;
 
     const chatKey = resolveOwningChatKey(source, documentImpl);
     if (!chatKey) return;
@@ -1829,7 +1833,9 @@ function EmbedWidgetFrame({
   const hostCssVars = readHostThemeCssVars();
   const hostCssVarsKey = JSON.stringify(hostCssVars);
   const explicitUrlScope = resolveExplicitUrlScope(widget);
-  const effectiveExpanded = isSwitchingDefaultChat ? false : state.expanded;
+  const effectiveExpanded = widget.isDefault
+    ? (isSwitchingDefaultChat ? false : state.expanded)
+    : !widget.collapsed;
   const pinnedWidgetIds = Array.isArray(context.pinnedWidgetIds) ? context.pinnedWidgetIds : null;
   const pinnedWidgetIdsKey = pinnedWidgetIds ? pinnedWidgetIds.join("\0") : "";
   const isPinnedWidget = !widget.isDefault
@@ -1882,6 +1888,7 @@ function EmbedWidgetFrame({
     context.theme,
     context.voiceDockActive,
     context.voiceJoined,
+    effectiveExpanded,
     pinnedWidgetIdsKey,
     hostCssVarsKey,
     maxHeight,
@@ -2727,7 +2734,6 @@ export function ComposerWidgetSlot({
   };
 
   const slotWidgets = mergeDefaultAndPinnedWidgets(defaultWidgets, pinnedWidgets, baseContext);
-  const hasPinnedWidgets = slotWidgets.some((widget) => !widget.isDefault);
   const visibleWidgets = slotWidgets.filter((widget) => {
     if (widget.kind === "html") return true;
     const visKey = `${chatKey ?? ""}\0${widget.widgetId}`;
@@ -2738,6 +2744,7 @@ export function ComposerWidgetSlot({
     }
     return embedVisibility[visKey] !== false;
   });
+  const hasPinnedWidgets = visibleWidgets.some((widget) => !widget.isDefault);
   const hasVisibleWidgets = visibleWidgets.length > 0;
   const hasVisible = hasVisibleWidgets || voiceDockActive;
   let hasExpandedWidget = false;

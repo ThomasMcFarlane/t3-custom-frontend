@@ -36,11 +36,6 @@
   gap: 6px;
 }
 
-.t3-composer-widget-slot[data-voice-dock-active="true"][data-has-pinned="true"] .t3-composer-pill-widgets {
-  flex: 1 1 100%;
-  width: 100%;
-}
-
 .t3-composer-pill-widgets {
   position: relative;
   display: flex;
@@ -87,6 +82,11 @@
  * dock's separate outer chrome and merge it as the right-hand Voice section of
  * the exact same pill with a subtle vertical divider. */
 @media (min-width: 481px) {
+  .t3-composer-widget-slot[data-voice-dock-active="true"][data-has-pinned="true"] .t3-composer-pill-widgets {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
   .t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-joined="true"] {
     gap: 0;
   }

@@ -556,12 +556,28 @@ export async function handleRightPanelMessage(event, {
   if (type === "t3:pin_widget") {
     if (typeof chatKey !== "string" || !chatKey.trim()) return false;
     const rawUrl = event.data.url;
-    if (rawUrl !== undefined && rawUrl !== null && String(rawUrl).trim() !== "") {
-      const parsed = parseAllowedWidgetUrl(String(rawUrl));
-      if (!parsed || parsed.origin !== expectedOrigin) return false;
+    if (typeof rawUrl !== "string" || !rawUrl.trim()) return false;
+    const parsed = parseAllowedWidgetUrl(rawUrl);
+    if (!parsed || parsed.origin !== expectedOrigin) return false;
+    let validatedAttentionFeed;
+    if (event.data.attentionFeed !== undefined && event.data.attentionFeed !== null) {
+      const feedRaw = event.data.attentionFeed;
+      const feedUrl = typeof feedRaw === "string"
+        ? feedRaw
+        : (feedRaw && typeof feedRaw === "object" ? feedRaw.url : null);
+      if (typeof feedUrl !== "string" || !feedUrl.trim()) return false;
+      const parsedFeed = parseAllowedWidgetUrl(feedUrl);
+      if (!parsedFeed || parsedFeed.origin !== expectedOrigin) return false;
+      validatedAttentionFeed = feedRaw;
     }
+    const sanitizedPayload = {
+      ...event.data,
+      url: parsed.url,
+      html: undefined,
+      attentionFeed: validatedAttentionFeed,
+    };
     const store = pinnedStore ?? getPinnedWidgetStore();
-    return Boolean(store?.pin?.(chatKey.trim(), event.data));
+    return Boolean(store?.pin?.(chatKey.trim(), sanitizedPayload));
   }
 
   if (type === "t3:unpin_widget") {
@@ -569,6 +585,10 @@ export async function handleRightPanelMessage(event, {
     const targetId = resolveWidgetId(event.data);
     if (!targetId) return false;
     const store = pinnedStore ?? getPinnedWidgetStore();
+    const existing = store?.getForChat?.(chatKey.trim())?.find?.((item) => item?.widgetId === targetId) ?? null;
+    if (!existing || existing.kind !== "url" || existing.origin !== expectedOrigin) {
+      return false;
+    }
     return Boolean(store?.unpin?.(chatKey.trim(), targetId));
   }
 
@@ -780,6 +800,8 @@ export function getRightPanelIconComponent(jsxs, jsx, panel) {
   return comp;
 }
 
+const EMPTY_PINNED_WIDGETS = Object.freeze([]);
+
 export function RightPanelSurfaceFrame({
   React,
   jsx,
@@ -824,10 +846,10 @@ export function RightPanelSurfaceFrame({
     : (listener) => (pinnedStore?.subscribe ? pinnedStore.subscribe(listener) : () => {});
   const getPinnedSnapshot = typeof React.useCallback === "function"
     ? React.useCallback(
-      () => (chatKey && pinnedStore?.getForChat ? pinnedStore.getForChat(chatKey) : []),
+      () => (chatKey && pinnedStore?.getForChat ? pinnedStore.getForChat(chatKey) : EMPTY_PINNED_WIDGETS),
       [pinnedStore, chatKey],
     )
-    : () => (chatKey && pinnedStore?.getForChat ? pinnedStore.getForChat(chatKey) : []);
+    : () => (chatKey && pinnedStore?.getForChat ? pinnedStore.getForChat(chatKey) : EMPTY_PINNED_WIDGETS);
   const pinnedWidgets = typeof React.useSyncExternalStore === "function"
     ? React.useSyncExternalStore(subscribePinned, getPinnedSnapshot, getPinnedSnapshot)
     : getPinnedSnapshot();
@@ -949,7 +971,7 @@ export function RightPanelSurfaceFrame({
     return () => {
       globalThis.window?.removeEventListener("message", onMessage);
     };
-  }, [activePanel?.id, resolvedPanel?.origin, chatKey, currentContext, voiceDockStore]);
+  }, [activePanel?.id, resolvedPanel?.origin, chatKey, currentContext, voiceDockStore, pinnedStore]);
 
   React.useEffect(() => () => {
     const win = iframeWindowRef.current ?? iframeRef.current?.contentWindow ?? null;
