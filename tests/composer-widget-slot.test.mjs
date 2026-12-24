@@ -5367,3 +5367,159 @@ test("mo-99ace9: parseOpenThreadTarget and handleEmbedWidgetMessage handle https
   assert.equal(opened[0].threadId, "mcp:launch:abcdef129999");
   assert.equal(posted.at(-1).msg.ok, true);
 });
+
+test("mo-48k2at + mo-99ace9 R1 fixes: collapsedHeight cap, thread-switch expanded=false context, strict web URL parsing, explicit env/thread precedence", () => {
+  // 1. Collapsed widget height is clamped to 360px so it never pushes the chat feed
+  const parsedCollapsed = parseWidgetStateMessage({
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_state",
+    visible: true,
+    expanded: false,
+    height: 700,
+  });
+  assert.equal(parsedCollapsed.collapsedHeight, 360);
+
+  // 2. Web URL parser rejects non-thread routes and extra segments
+  assert.equal(parseOpenThreadTarget({ href: "https://t3.dynacom.dev/v2/abc" }).ok, false);
+  assert.equal(parseOpenThreadTarget({ href: "https://t3.dynacom.dev/v2/hq0/" }).ok, false);
+  assert.equal(parseOpenThreadTarget({ href: "https://t3.dynacom.dev/settings/providers" }).ok, false);
+  assert.equal(parseOpenThreadTarget({ href: "https://t3.dynacom.dev/v2/hq0/thr-1/extra" }).ok, false);
+  assert.deepEqual(parseOpenThreadTarget({ href: "https://t3.dynacom.dev/hq0/thr-1/" }), {
+    ok: true,
+    environmentId: "hq0",
+    threadId: "thr-1",
+  });
+
+  // 3. Explicit environmentId + threadId takes precedence over threadKey
+  assert.deepEqual(
+    parseOpenThreadTarget({
+      environmentId: "hq0",
+      threadId: "explicit-thread",
+      threadKey: "hq1:wrong-thread",
+    }),
+    {
+      ok: true,
+      environmentId: "hq0",
+      threadId: "explicit-thread",
+    },
+  );
+
+  // 4. Thread switch onto a thread cached as expanded posts expanded: false and resets cache
+  const embedStateCache = createEmbedWidgetStateCache();
+  embedStateCache.set("hq0:t-a", "momento-questions", {
+    visible: true,
+    expanded: true,
+    height: 520,
+    collapsedHeight: 44,
+    title: null,
+    badge: null,
+    iconUrl: null,
+  });
+  embedStateCache.set("hq0:t-b", "momento-questions", {
+    visible: true,
+    expanded: true,
+    height: 480,
+    collapsedHeight: 44,
+    title: null,
+    badge: null,
+    iconUrl: null,
+  });
+  const posted = [];
+  const fakeWin = { closed: false, postMessage: (msg, origin) => posted.push({ msg, origin }) };
+  const slots = [];
+  const effects = [];
+  let idx = 0;
+  let eIdx = 0;
+  const fakeReact = {
+    useState(init) {
+      const i = idx++;
+      if (i >= slots.length) slots.push(typeof init === "function" ? init() : init);
+      return [slots[i], (next) => { slots[i] = typeof next === "function" ? next(slots[i]) : next; }];
+    },
+    useRef(init) {
+      const i = idx++;
+      if (i >= slots.length) slots.push({ current: init });
+      return slots[i];
+    },
+    useCallback(fn) { return fn; },
+    useEffect(fn, deps) {
+      const i = eIdx++;
+      const prev = effects[i];
+      const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((d, j) => !Object.is(d, prev.deps[j]));
+      effects[i] = { fn, deps, cleanup: prev?.cleanup ?? null, dirty: changed };
+    },
+    useLayoutEffect(fn, deps) { this.useEffect(fn, deps); },
+  };
+  const flush = () => {
+    for (const e of effects) {
+      if (e.dirty) {
+        e.cleanup?.();
+        e.dirty = false;
+        const c = e.fn();
+        e.cleanup = typeof c === "function" ? c : null;
+      }
+    }
+  };
+  const jsx = (type, props, key) => ({ type, props, key });
+  const themeStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+  const pinnedStore = { subscribe: () => () => {}, getForChat: () => [], unpin() {}, toggleCollapsed() {} };
+  const runtimeConfigStore = {
+    subscribe: () => () => {},
+    getSnapshot: () => [{
+      widgetId: "momento-questions",
+      kind: "url",
+      title: "Momento",
+      url: "https://momento.example.test/embed/pinned-feed?scope={scope}",
+    }],
+  };
+  const renderSlot = (chatKey) => {
+    const slotReact = {
+      useState(init) { return [typeof init === "function" ? init() : init, () => {}]; },
+      useRef(init) { return { current: init }; },
+      useCallback(fn) { return fn; },
+      useEffect() {},
+      useLayoutEffect() {},
+      useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+    };
+    return ComposerWidgetSlot({
+      React: slotReact,
+      jsx,
+      chatKey,
+      threadId: chatKey.split(":")[1],
+      environmentId: "hq0",
+      threadTitle: "Thread",
+      themeStore,
+      pinnedStore,
+      runtimeConfigStore,
+      embedStateCache,
+    });
+  };
+  const renderFrame = (chatKey) => {
+    const slotTree = renderSlot(chatKey);
+    const frameNode = slotTree.props.children[0].props.children[0];
+    idx = 0;
+    eIdx = 0;
+    const tree = frameNode.type({ ...frameNode.props, React: fakeReact, jsx });
+    if (slots[0]) slots[0].current = { contentWindow: fakeWin };
+    flush();
+    return tree;
+  };
+  const prevWin = globalThis.window;
+  globalThis.window = {
+    location: { origin: "https://t3.example.test" },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  try {
+    renderFrame("hq0:t-a");
+    posted.length = 0;
+    renderFrame("hq0:t-b");
+    assert.equal(posted.length > 0, true);
+    assert.equal(posted.at(-1).msg.chatKey, "hq0:t-b");
+    assert.equal(posted.at(-1).msg.expanded, false);
+    assert.equal(embedStateCache.get("hq0:t-b", "momento-questions")?.expanded, false);
+    assert.equal(embedStateCache.get("hq0:t-a", "momento-questions")?.expanded, false);
+  } finally {
+    globalThis.window = prevWin;
+  }
+});

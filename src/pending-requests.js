@@ -447,7 +447,7 @@ export function createTrialPendingAtom(
           }
         }
         if (!ref) {
-          const fallbackKey = resolveShellKey(entry.threadId, { allowWorktreeSlugs: true });
+          const fallbackKey = resolveShellKey(entry.threadId, { allowWorktreeSlugs: false });
           if (fallbackKey) {
             const sep = fallbackKey.indexOf(":");
             if (sep > 0 && sep < fallbackKey.length - 1) {

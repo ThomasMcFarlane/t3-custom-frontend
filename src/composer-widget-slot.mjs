@@ -276,6 +276,7 @@ export function buildWidgetContextMessage({
   theme = "dark",
   expanded = false,
   maxHeight = null,
+  voiceSupported = true,
   cssVars = null,
 } = {}) {
   const resolvedScope = deriveWidgetScope({ scope, threadTitle });
@@ -292,7 +293,7 @@ export function buildWidgetContextMessage({
     scope: resolvedScope,
     theme: theme === "light" ? "light" : "dark",
     expanded: Boolean(expanded),
-    capabilities: { voice: true },
+    capabilities: { voice: Boolean(voiceSupported) },
   };
   if (typeof maxHeight === "number" && Number.isFinite(maxHeight) && maxHeight > 0) {
     payload.maxHeight = Math.round(maxHeight);
@@ -332,11 +333,12 @@ export function parseWidgetStateMessage(data, prev = null) {
       height = Math.max(MIN_WIDGET_HEIGHT, Math.round(numeric));
     }
   }
+  const MAX_COLLAPSED_HEIGHT = 360;
   const baseCollapsedHeight = Number.isFinite(base.collapsedHeight) && base.collapsedHeight > 0
-    ? base.collapsedHeight
+    ? Math.min(MAX_COLLAPSED_HEIGHT, base.collapsedHeight)
     : DEFAULT_EMBED_HEIGHT;
   const collapsedHeight = !expanded && data.height !== undefined && data.height !== null && Number.isFinite(Number(data.height)) && Number(data.height) > 0
-    ? height
+    ? Math.min(MAX_COLLAPSED_HEIGHT, height)
     : baseCollapsedHeight;
 
   const title = typeof data.title === "string"
@@ -1592,7 +1594,10 @@ function EmbedWidgetFrame({
     }
   };
 
-  if (widget.isDefault && context.chatKey && lastChatKeyRef.current && context.chatKey !== lastChatKeyRef.current) {
+  const isSwitchingDefaultChat = Boolean(
+    widget.isDefault && context.chatKey && lastChatKeyRef.current && context.chatKey !== lastChatKeyRef.current,
+  );
+  if (isSwitchingDefaultChat) {
     lastSwitchedAtRef.current = nowRef.current();
     lastChatKeyRef.current = context.chatKey;
   } else if (context.chatKey && !lastChatKeyRef.current) {
@@ -1614,7 +1619,7 @@ function EmbedWidgetFrame({
           const cached = embedStateCache.get?.(targetKey, widget.widgetId);
           if (cached?.expanded) {
             const collapsedH = Number.isFinite(cached.collapsedHeight) && cached.collapsedHeight > 0
-              ? cached.collapsedHeight
+              ? Math.min(360, cached.collapsedHeight)
               : DEFAULT_EMBED_HEIGHT;
             embedStateCache.set?.(targetKey, widget.widgetId, {
               ...cached,
@@ -1625,8 +1630,25 @@ function EmbedWidgetFrame({
           }
         }
       }
+      if (widget.isDefault) {
+        setStateRecord((prev) => {
+          if (prev.key !== stateKey || !prev.state?.expanded) return prev;
+          const collapsedH = Number.isFinite(prev.state.collapsedHeight) && prev.state.collapsedHeight > 0
+            ? Math.min(360, prev.state.collapsedHeight)
+            : DEFAULT_EMBED_HEIGHT;
+          return {
+            key: stateKey,
+            state: {
+              ...prev.state,
+              expanded: false,
+              height: collapsedH,
+              collapsedHeight: collapsedH,
+            },
+          };
+        });
+      }
     }
-  }, [context.chatKey, voiceDockStore, widget.isDefault, widget.widgetId, embedStateCache]);
+  }, [context.chatKey, voiceDockStore, widget.isDefault, widget.widgetId, embedStateCache, stateKey]);
 
   useEffect(() => () => {
     const win = iframeWindowRef.current ?? iframeRef.current?.contentWindow ?? null;
@@ -1636,11 +1658,13 @@ function EmbedWidgetFrame({
 
   const hostCssVars = readHostThemeCssVars();
   const explicitUrlScope = resolveExplicitUrlScope(widget);
+  const effectiveExpanded = isSwitchingDefaultChat ? false : state.expanded;
   const contextPayload = {
     ...buildWidgetContextMessage({
       ...context,
-      expanded: state.expanded,
+      expanded: effectiveExpanded,
       maxHeight,
+      voiceSupported: Boolean(widget.isDefault),
       cssVars: hostCssVars,
     }),
     ...(explicitUrlScope ? { scope: explicitUrlScope } : {}),
@@ -1948,13 +1972,14 @@ function WarmEmbedOverlayItem({
         : null;
       const paneHeight = hRect && hRect.height > 0 ? hRect.height : lRect.height;
       const maxOverlayHeight = paneHeight > 0
-        ? Math.max(rawHeight, Math.floor(paneHeight * MAX_EXPANDED_PANE_HEIGHT_RATIO))
-        : Math.max(rawHeight, 560);
+        ? Math.max(MIN_WIDGET_HEIGHT, Math.floor(paneHeight * MAX_EXPANDED_PANE_HEIGHT_RATIO))
+        : 560;
       const isExpanded = Boolean(cachedState?.expanded);
       const requestedHeight = isExpanded && Number.isFinite(cachedState?.height) && cachedState.height > 0
         ? cachedState.height
         : rawHeight;
-      const overlayHeight = Math.round(Math.min(maxOverlayHeight, Math.max(rawHeight, requestedHeight)) * 100) / 100;
+      const clampedBaseHeight = Math.min(maxOverlayHeight, rawHeight);
+      const overlayHeight = Math.round(Math.min(maxOverlayHeight, Math.max(clampedBaseHeight, requestedHeight)) * 100) / 100;
 
       const pLeft = Number.isFinite(pRect.left) ? pRect.left : 0;
       const pTop = Number.isFinite(pRect.top) ? pRect.top : 0;
@@ -2498,9 +2523,9 @@ export function ComposerWidgetSlot({
       const cached = embedStateCache?.get?.(chatKey, widget.widgetId) ?? null;
       const isVisible = Boolean(cached?.visible);
       const collapsedHeight = Number.isFinite(cached?.collapsedHeight) && cached.collapsedHeight > 0
-        ? cached.collapsedHeight
+        ? Math.min(360, cached.collapsedHeight)
         : DEFAULT_EMBED_HEIGHT;
-      const reservedHeight = isVisible ? Math.max(MIN_WIDGET_HEIGHT, collapsedHeight) : 0;
+      const reservedHeight = isVisible ? Math.min(360, Math.max(MIN_WIDGET_HEIGHT, collapsedHeight)) : 0;
       return jsx("div", {
         ref: (el) => {
           if (el) {
