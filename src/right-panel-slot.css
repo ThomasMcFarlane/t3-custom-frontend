@@ -41,3 +41,65 @@
   font-size: 13px;
   text-align: center;
 }
+
+.t3-right-panel-error {
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.t3-right-panel-error-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 340px;
+  width: 100%;
+  min-width: 0;
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  background: var(--card, var(--background, transparent));
+  color: var(--foreground, inherit);
+  box-sizing: border-box;
+  overflow-x: clip;
+}
+
+.t3-right-panel-error-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.t3-right-panel-error-detail {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground, inherit);
+  overflow-wrap: anywhere;
+}
+
+.t3-right-panel-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.t3-right-panel-error-btn {
+  appearance: none;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.3));
+  background: transparent;
+  color: var(--foreground, inherit);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.t3-right-panel-error-btn-primary {
+  background: var(--primary, var(--foreground, currentColor));
+  color: var(--primary-foreground, var(--background, #000));
+  border-color: transparent;
+}

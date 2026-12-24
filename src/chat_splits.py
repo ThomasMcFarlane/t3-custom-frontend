@@ -350,7 +350,7 @@ def patch_chat(code: str) -> str:
     code = replace_once(
         code,
         'let p0=ia?(0,$.jsx)(Tw,{surface:$a,',
-        'let p0=ia?(0,$.jsx)(Tw,{surface:$a,'
+        'let p0=ia?(0,$.jsx)(RightPanelErrorBoundary,{React:Z,jsx:$.jsx,jsxs:$.jsxs,Component:Tw,surface:$a,'
         'customPanelContext:{chatKey:O,environmentId:a,threadId:o,'
         'workspacePath:ys??qr?.worktreePath??po?.workspaceRoot??null,'
         'projectKey:po?.repositoryIdentity?.nameWithOwner??po?.repositoryIdentity?.slug??null,'
@@ -437,7 +437,7 @@ def patch_chat(code: str) -> str:
     return (
         'import {ownsSplitEvent,splitBreadcrumb} from "./chat-splits.mjs";\n'
         'import {ComposerWidgetSlot} from "./composer-widget-slot.mjs";\n'
-        'import {RightPanelSurfaceFrame,registerRightPanelOpener,useConfiguredRightPanels} from "./right-panel-slot.mjs";\n'
+        'import {RightPanelErrorBoundary,RightPanelSurfaceFrame,registerRightPanelOpener,useConfiguredRightPanels} from "./right-panel-slot.mjs";\n'
         'import {setHostDirectSendHandler,registerHostDraftChatKey} from "./t3-composer-bridge.mjs";\n'
         'import {getVoiceDockStore,isVoiceDockPhase} from "./voice-dock.mjs";\n'
         + code

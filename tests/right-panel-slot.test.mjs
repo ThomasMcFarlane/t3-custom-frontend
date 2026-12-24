@@ -1290,3 +1290,95 @@ test("mo-d4u97z: clicked Momento links open right surface panel with ?deep_link=
     resetRightPanelDeepLinksForTests();
   }
 });
+
+test("mo-9lgv8c: isChunkLoadError and RightPanelErrorBoundary isolate lazy panel failures with accurate actions and surface close", async () => {
+  const { isChunkLoadError, RightPanelErrorBoundary } = await import("../src/right-panel-slot.mjs");
+
+  assert.equal(isChunkLoadError(new Error("Failed to fetch dynamically imported module: https://t3.dynacom.dev/assets/DiffPanel-abc.js")), true);
+  assert.equal(isChunkLoadError(new Error("Importing a module script failed.")), true);
+  assert.equal(isChunkLoadError(new TypeError("Cannot read properties of undefined (reading 'default')")), false);
+  assert.equal(isChunkLoadError(new Error("Regular logic error")), false);
+  assert.equal(isChunkLoadError(null), false);
+
+  class FakeComponent {
+    constructor(props) {
+      this.props = props;
+      this.state = null;
+    }
+    setState(updater) {
+      const patch = typeof updater === "function" ? updater(this.state, this.props) : updater;
+      this.state = { ...(this.state ?? {}), ...(patch ?? {}) };
+    }
+  }
+  const FakeReact = { Component: FakeComponent };
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
+  const jsxs = (type, props, key) => ({ type, props: props ?? {}, key });
+  const LazyPanel = function LazyPanel() {};
+  const closedSurfaces = [];
+  const surfaceObj = { id: "diff", kind: "diff", title: "Changes" };
+
+  const wrapper = RightPanelErrorBoundary({
+    React: FakeReact,
+    jsx,
+    jsxs,
+    Component: LazyPanel,
+    surface: surfaceObj,
+    resetKey: "diff:1",
+    onCloseSurface: (s) => {
+      // Mimic upstream closeSurface(s) which reads s.kind immediately.
+      if (!s || typeof s.kind !== "string") throw new TypeError("Cannot read properties of undefined (reading 'kind')");
+      closedSurfaces.push(s);
+    },
+    extraProp: "ok",
+  });
+  const BoundaryClass = wrapper.type;
+  assert.equal(typeof BoundaryClass, "function");
+  assert.equal(typeof BoundaryClass.getDerivedStateFromError, "function");
+
+  const inst = new BoundaryClass(wrapper.props);
+  // Healthy render delegates to LazyPanel with forwarded props.
+  const okTree = inst.render();
+  assert.equal(okTree.type, LazyPanel);
+  assert.equal(okTree.props.extraProp, "ok");
+
+  // 1. Simulate lazy chunk failure caught by boundary: Retry is hidden (React permanently caches rejected lazy),
+  //    showing Reload app + Close panel.
+  const errState = BoundaryClass.getDerivedStateFromError(
+    new Error("Failed to fetch dynamically imported module: DiffPanel-old.js"),
+  );
+  inst.state = { ...inst.state, ...errState };
+  const chunkFallbackTree = inst.render();
+  assert.equal(chunkFallbackTree.props["data-t3-right-panel-error"], "chunk");
+
+  const chunkCard = chunkFallbackTree.props.children;
+  const chunkActions = chunkCard.props.children.find((c) => c?.props?.className === "t3-right-panel-error-actions");
+  assert.ok(chunkActions, "Expected error actions row");
+  const chunkButtons = chunkActions.props.children.filter(Boolean);
+  assert.equal(chunkButtons.length, 2, "Chunk error should show Reload app and Close panel (no ineffective Retry)");
+  assert.equal(chunkButtons[0].props.children, "Reload app");
+  assert.equal(chunkButtons[1].props.children, "Close panel");
+
+  // Clicking Close invokes onCloseSurface(surface) with the exact surface object.
+  chunkButtons[1].props.onClick();
+  assert.equal(closedSurfaces.length, 1);
+  assert.strictEqual(closedSurfaces[0], surfaceObj);
+
+  // 2. Simulate ordinary runtime render error: Retry IS shown and clears error state.
+  inst.state = { ...inst.state, error: new Error("Unexpected render state") };
+  const runtimeFallbackTree = inst.render();
+  assert.equal(runtimeFallbackTree.props["data-t3-right-panel-error"], "runtime");
+  const runtimeActions = runtimeFallbackTree.props.children.props.children.find(
+    (c) => c?.props?.className === "t3-right-panel-error-actions",
+  );
+  const runtimeButtons = runtimeActions.props.children.filter(Boolean);
+  assert.equal(runtimeButtons.length, 3, "Runtime error should show Retry, Reload app, and Close panel");
+  assert.equal(runtimeButtons[0].props.children, "Retry");
+  runtimeButtons[0].props.onClick();
+  assert.equal(inst.state.error, null);
+
+  // Changing resetKey resets an active error state.
+  inst.state = { ...inst.state, error: new Error("chunk failed") };
+  inst.props = { ...inst.props, resetKey: "git:2" };
+  inst.componentDidUpdate({ resetKey: "diff:1" });
+  assert.equal(inst.state.error, null);
+});
