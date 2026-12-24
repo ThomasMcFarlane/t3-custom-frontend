@@ -110,7 +110,7 @@
   place-items: center;
   cursor: pointer;
   opacity: 0.78;
-  transition: opacity 0.18s ease, top 0.2s ease, transform 0.15s ease;
+  transition: opacity 0.18s ease, transform 0.15s ease;
 }
 
 .tl-src::before {
