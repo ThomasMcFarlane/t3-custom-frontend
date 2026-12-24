@@ -1236,13 +1236,13 @@ test("mo-hp8quu: ComposerWidgetSlot sets data-voice-joined only for sole collaps
     assert.equal(unjoined.props.children[0].props.style, undefined);
   }
 
-  // 3. Expanded default widget -> fused as bottom footer (data-voice-join-mode="bottom"), NOT side-joined pill width.
+  // 3. Expanded default widget (without inlineVoice capability) -> unjoined ("none"), NOT side-joined or bottom-joined.
   const expanded = renderSlot({
     cachedState: { visible: true, expanded: true, height: 320, pillWidth: 248 },
     voiceActive: true,
   });
-  assert.equal(expanded.props["data-voice-joined"], "true");
-  assert.equal(expanded.props["data-voice-join-mode"], "bottom");
+  assert.equal(expanded.props["data-voice-joined"], "false");
+  assert.equal(expanded.props["data-voice-join-mode"], "none");
   assert.equal(expanded.props.children[0].props.style, undefined);
 
   // 4. Pinned HTML card present alongside default widget -> NOT joined (never shrinks card).
@@ -1446,16 +1446,16 @@ test("mo-d0s0t9: ComposerWidgetSlot propagates host-viewport-gated voiceJoined w
   assert.equal(mobileUnjoined.tree.props["data-voice-joined"], "false");
   assert.equal(mobileUnjoined.tree.props.children[0].props.style, undefined);
 
-  // 4. Expanded default widget on desktop -> bottom-joined (voiceJoinMode="bottom", voiceJoined=true).
+  // 4. Expanded default widget on desktop (without inlineVoice capability) -> unjoined ("none").
   const expanded = renderSlot({
     voiceActive: true,
     isDesktop: true,
     cachedState: { visible: true, expanded: true, height: 320, pillWidth: 215 },
   });
-  assert.equal(expanded.registeredSlot.context.voiceJoined, true);
-  assert.equal(expanded.registeredSlot.context.voiceJoinMode, "bottom");
-  assert.equal(expanded.tree.props["data-voice-joined"], "true");
-  assert.equal(expanded.tree.props["data-voice-join-mode"], "bottom");
+  assert.equal(expanded.registeredSlot.context.voiceJoined, false);
+  assert.equal(expanded.registeredSlot.context.voiceJoinMode, "none");
+  assert.equal(expanded.tree.props["data-voice-joined"], "false");
+  assert.equal(expanded.tree.props["data-voice-join-mode"], "none");
 
   // 5. Pinned card alongside default widget -> voiceJoined is false.
   const withPinned = renderSlot({

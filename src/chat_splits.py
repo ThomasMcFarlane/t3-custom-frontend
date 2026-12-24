@@ -92,7 +92,7 @@ def patch_routes(code: str) -> str:
 def patch_right_panel_store(code: str) -> str:
     """Register `custom-panel` surfaces in T3's native right-panel Zustand store and voice transcript routing."""
     code = (
-        'import {beginActiveVoiceSession,endActiveVoiceSession,hasActiveVoiceSessionTarget,notifyActiveVoiceSessionState,routeActiveVoiceTranscript}'
+        'import {beginActiveVoiceSession,endActiveVoiceSession,hasActiveVoiceSessionTarget,notifyActiveVoiceSessionState,routeActiveVoiceTranscript,updateActiveVoiceActivity}'
         ' from "./voice-dock.mjs";\n'
         + code
     )
@@ -144,13 +144,18 @@ def patch_right_panel_store(code: str) -> str:
     )
     code = replace_once(
         code,
+        'onLevel:e=>{this.levelHistory.copyWithin(0,1),this.levelHistory[511]=e;for(let e of this.levelListeners)e();this.publishActivity({...this.activity,level:e,levels:this.activity.levels+1})}',
+        'onLevel:e=>{this.levelHistory.copyWithin(0,1),this.levelHistory[511]=e;for(let e of this.levelListeners)e();this.disposed||updateActiveVoiceActivity(this.target?.ownerKey??null,{level:e});this.publishActivity({...this.activity,level:e,levels:this.activity.levels+1})}',
+    )
+    code = replace_once(
+        code,
         'onText:e=>{this.disposed||this.publishActivity({...this.activity,preview:e})}',
-        'onText:e=>{this.disposed||(routeActiveVoiceTranscript(e,{chatKey:this.target?.ownerKey??null,final:!1}),this.publishActivity({...this.activity,preview:e}))}',
+        'onText:e=>{this.disposed||(routeActiveVoiceTranscript(e,{chatKey:this.target?.ownerKey??null,final:!1}),updateActiveVoiceActivity(this.target?.ownerKey??null,{transcript:e}),this.publishActivity({...this.activity,preview:e}))}',
     )
     code = replace_once(
         code,
         'if(e.phase!==`recording`&&e.phase!==`transcribing`&&this.publishActivity(TR),e.phase===`error`)this.pendingSubmission=null;else if(e.phase===`idle`&&this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}',
-        'if(e.phase!==`recording`&&e.phase!==`transcribing`&&this.publishActivity(TR),e.phase===`recording`)notifyActiveVoiceSessionState(this.target?.ownerKey??null,{phase:`listening`});else if(e.phase===`error`){endActiveVoiceSession(this.target?.ownerKey??null,{phase:`idle`,reason:e.errorCode===`no-speech`?`no-speech`:`error`,errorCode:e.errorCode??null,error:e.error??null});this.pendingSubmission=null}else if(e.phase===`idle`){endActiveVoiceSession(this.target?.ownerKey??null,{phase:`idle`,reason:`cancelled`});if(this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}}',
+        'if(e.phase!==`recording`&&e.phase!==`transcribing`&&(updateActiveVoiceActivity(this.target?.ownerKey??null,{transcript:null,level:null}),this.publishActivity(TR)),e.phase===`recording`)notifyActiveVoiceSessionState(this.target?.ownerKey??null,{phase:`listening`});else if(e.phase===`error`){endActiveVoiceSession(this.target?.ownerKey??null,{phase:`idle`,reason:e.errorCode===`no-speech`?`no-speech`:`error`,errorCode:e.errorCode??null,error:e.error??null});this.pendingSubmission=null}else if(e.phase===`idle`){endActiveVoiceSession(this.target?.ownerKey??null,{phase:`idle`,reason:`cancelled`});if(this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}}',
     )
     return code
 
@@ -416,15 +421,20 @@ def patch_chat(code: str) -> str:
         'trialVoiceActiveDockHost=trialVoiceDockActive?trialVoiceDockHost:null;'
         '(0,Z.useLayoutEffect)(()=>{if(!trialVoiceChatKey)return;'
         'trialVoiceStore.setVoiceDockActive(trialVoiceChatKey,trialVoiceDockActive);'
-        'return()=>{trialVoiceStore.setVoiceDockActive(trialVoiceChatKey,!1)}},'
-        '[trialVoiceStore,trialVoiceChatKey,trialVoiceDockActive]);'
+        'trialVoiceStore.setVoiceStatus(trialVoiceChatKey,{active:trialVoiceDockActive,state:Gl.state,download:Cu,available:Gl.available,recordingStartedAt:Gl.recordingStartedAt??null})},'
+        '[trialVoiceStore,trialVoiceChatKey,trialVoiceDockActive,Gl.state,Cu,Gl.available,Gl.recordingStartedAt]);'
+        '(0,Z.useLayoutEffect)(()=>{if(!trialVoiceChatKey)return;'
+        'return()=>{trialVoiceStore.setVoiceDockActive(trialVoiceChatKey,!1);trialVoiceStore.setVoiceStatus(trialVoiceChatKey,{active:!1,state:{phase:`idle`},download:null,available:!1})}},'
+        '[trialVoiceStore,trialVoiceChatKey]);'
         '(0,Z.useEffect)(()=>{if(!trialVoiceChatKey)return;'
         'return trialVoiceStore.registerVoiceController(trialVoiceChatKey,{'
         'ownerKey:trialVoiceOwnerKey,'
         'getPhase:()=>trialVoiceGlRef.current.state.phase,'
         'start:()=>trialVoiceGlRef.current.start(),'
         'stop:()=>trialVoiceGlRef.current.stop(),'
-        'cancel:()=>trialVoiceGlRef.current.cancel()})},'
+        'cancel:()=>trialVoiceGlRef.current.cancel(),'
+        'skipPostProcessing:()=>trialVoiceGlRef.current.skipPostProcessing?.(),'
+        'cancelDownload:()=>trialVoiceGlRef.current.setup?.cancelDownload?.()})},'
         '[trialVoiceStore,trialVoiceChatKey,trialVoiceOwnerKey]);'
         'let Tu;',
     )
@@ -468,6 +478,15 @@ def patch_chat(code: str) -> str:
     )
 
 
+def patch_speech_button(code: str) -> str:
+    """Request streaming partial transcripts for inline bottom-pill voice display without enabling composer activity re-renders."""
+    return replace_once(
+        code,
+        'cleanup:e.input.cleanup!==!1,cleanupPrepared:e.cleanupPrepared,partialText:e.input.readsActivity!==!1',
+        'cleanup:e.input.cleanup!==!1,cleanupPrepared:e.cleanupPrepared,partialText:!0',
+    )
+
+
 def apply_splits(dist: Path, write_changed) -> None:
     assets = dist / "assets"
     for pattern, patch in (
@@ -475,6 +494,7 @@ def apply_splits(dist: Path, write_changed) -> None:
         ("_chat-*.js", patch_routes),
         ("PierreEntryIcon-*.js", patch_right_panel_store),
         ("RightPanelTabs-*.js", patch_right_panel_tabs),
+        ("ComposerSpeechButton-*.js", patch_speech_button),
         ("ChatView-*.js", patch_chat),
     ):
         path, = assets.glob(pattern)

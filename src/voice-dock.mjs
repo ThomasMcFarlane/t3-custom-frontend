@@ -13,7 +13,23 @@
 import { WIDGET_PROTOCOL } from "./t3-composer-bridge.mjs";
 
 export const ALLOWED_VOICE_REQUEST_ACTIONS = Object.freeze(["toggle", "start", "stop"]);
+export const ALLOWED_VOICE_ACTIONS = Object.freeze([
+  "stop",
+  "cancel",
+  "start",
+  "retry",
+  "skip_post_processing",
+  "cancel_download",
+]);
 export const VOICE_DOCK_PHASES = new Set([
+  "recording",
+  "transcribing",
+  "post-processing",
+  "error",
+]);
+export const VALID_HOST_VOICE_PHASES = new Set([
+  "idle",
+  "preparing",
   "recording",
   "transcribing",
   "post-processing",
@@ -52,6 +68,179 @@ function isSafeOrigin(origin) {
 export function isVoiceDockPhase(phase, hasDownload = false) {
   if (typeof phase === "string" && VOICE_DOCK_PHASES.has(phase)) return true;
   return phase === "idle" && Boolean(hasDownload);
+}
+
+export function isInlineVoiceReadyMessage(data) {
+  if (!data || typeof data !== "object") return false;
+  if (data.protocol !== WIDGET_PROTOCOL || data.type !== "t3:widget_ready") return false;
+  return data.capabilities?.inlineVoice === true || data.supportsInlineVoice === true;
+}
+
+export function parseVoiceActionMessage(data) {
+  if (!data || typeof data !== "object") return null;
+  if (data.protocol !== WIDGET_PROTOCOL || data.type !== "t3:voice_action") return null;
+  const action = typeof data.action === "string" ? data.action.trim() : "";
+  if (!ALLOWED_VOICE_ACTIONS.includes(action)) return null;
+  const chatKey = typeof data.chatKey === "string" && data.chatKey.trim()
+    ? normaliseNonEmptyString(data.chatKey, 512)
+    : null;
+  if (data.chatKey !== undefined && data.chatKey !== null && !chatKey) return null;
+  return { action, chatKey };
+}
+
+export function extractVoiceStreamText(value) {
+  if (typeof value === "string") return value;
+  if (!value || typeof value !== "object") return null;
+  const committed = typeof value.committed === "string" ? value.committed : "";
+  const tentative = typeof value.tentative === "string" ? value.tentative : "";
+  if (!committed && !tentative) return null;
+  return `${committed}${tentative}`;
+}
+
+function normaliseOptionalText(value, maxLen = 2000, { keepEnd = false } = {}) {
+  if (typeof value !== "string") return null;
+  const cleaned = value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim();
+  if (!cleaned) return null;
+  if (cleaned.length <= maxLen) return cleaned;
+  return keepEnd ? `…${cleaned.slice(-(maxLen - 1))}` : `${cleaned.slice(0, maxLen - 1)}…`;
+}
+
+export function serialiseHostVoiceStatus({
+  chatKey = null,
+  active = false,
+  state = null,
+  phase: explicitPhase = null,
+  transcript: explicitTranscript = null,
+  level: explicitLevel = null,
+  elapsedMs: explicitElapsedMs = null,
+  recordingStartedAt: explicitRecordingStartedAt = null,
+  error: explicitError = null,
+  errorCode: explicitErrorCode = null,
+  errorAction: explicitErrorAction = null,
+  download = null,
+  available = false,
+  now = () => Date.now(),
+} = {}) {
+  const rawPhase = typeof explicitPhase === "string" && explicitPhase.trim()
+    ? explicitPhase.trim()
+    : (typeof state?.phase === "string" && state.phase.trim() ? state.phase.trim() : "idle");
+  const phase = VALID_HOST_VOICE_PHASES.has(rawPhase) ? rawPhase : "idle";
+
+  const rawTranscript = explicitTranscript
+    ?? state?.transcript
+    ?? state?.partialTranscript
+    ?? state?.interimTranscript
+    ?? state?.liveTranscript
+    ?? state?.preview
+    ?? state?.draftText
+    ?? state?.text
+    ?? null;
+  const transcript = normaliseOptionalText(extractVoiceStreamText(rawTranscript), 2000, { keepEnd: true });
+
+  const rawLevel = explicitLevel ?? state?.level ?? state?.audioLevel ?? state?.volume ?? null;
+  const numLevel = typeof rawLevel === "number" && Number.isFinite(rawLevel)
+    ? Math.max(0, Math.min(1, Math.round(rawLevel * 1000) / 1000))
+    : null;
+
+  const rawStartedAt = explicitRecordingStartedAt ?? state?.recordingStartedAt ?? null;
+  const recordingStartedAt = typeof rawStartedAt === "number" && Number.isFinite(rawStartedAt) && rawStartedAt > 0
+    ? Math.round(rawStartedAt)
+    : null;
+
+  const rawElapsed = explicitElapsedMs ?? state?.elapsedMs ?? state?.durationMs ?? null;
+  const elapsedMs = typeof rawElapsed === "number" && Number.isFinite(rawElapsed) && rawElapsed >= 0
+    ? Math.round(rawElapsed)
+    : (recordingStartedAt !== null ? Math.max(0, Math.round(now() - recordingStartedAt)) : null);
+
+  const rawError = explicitError
+    ?? state?.error
+    ?? (phase === "error" ? state?.message : null)
+    ?? null;
+  const error = normaliseOptionalText(rawError, 512);
+
+  const rawErrorCode = explicitErrorCode ?? state?.errorCode ?? null;
+  const errorCode = normaliseOptionalLabel(rawErrorCode, 64);
+
+  const rawErrorAction = explicitErrorAction ?? state?.errorAction ?? null;
+  const errorAction = normaliseOptionalLabel(rawErrorAction, 64);
+
+  let normalisedDownload = null;
+  if (download && typeof download === "object") {
+    let progress = null;
+    if (typeof download.progress === "number" && Number.isFinite(download.progress)) {
+      progress = Math.max(0, Math.min(1, Math.round(download.progress * 1000) / 1000));
+    } else if (typeof download.percent === "number" && Number.isFinite(download.percent)) {
+      progress = Math.max(0, Math.min(1, Math.round((download.percent / 100) * 1000) / 1000));
+    } else if (
+      typeof download.downloaded === "number"
+      && typeof download.total === "number"
+      && Number.isFinite(download.downloaded)
+      && Number.isFinite(download.total)
+      && download.total > 0
+    ) {
+      progress = Math.max(0, Math.min(1, Math.round((download.downloaded / download.total) * 1000) / 1000));
+    }
+    const label = normaliseOptionalText(
+      download.label ?? download.message ?? download.status ?? null,
+      256,
+    );
+    normalisedDownload = Object.freeze({ progress, label });
+  }
+
+  const isActive = Boolean(active) && (isVoiceDockPhase(phase, Boolean(normalisedDownload)) || phase === "preparing");
+
+  return Object.freeze({
+    chatKey: typeof chatKey === "string" && chatKey.trim() ? chatKey.trim() : null,
+    active: isActive,
+    phase,
+    transcript,
+    level: numLevel,
+    elapsedMs,
+    recordingStartedAt,
+    error,
+    errorCode,
+    errorAction,
+    download: normalisedDownload,
+    actions: Object.freeze({
+      stop: phase === "recording",
+      cancel: phase === "recording"
+        || phase === "preparing"
+        || phase === "transcribing"
+        || phase === "post-processing"
+        || phase === "error",
+      retry: phase === "error" && Boolean(available) && errorAction !== "settings",
+      skipPostProcessing: phase === "post-processing",
+      cancelDownload: Boolean(normalisedDownload),
+    }),
+  });
+}
+
+export function buildHostVoiceStatusMessage(status = {}) {
+  const isPreSerialised = Boolean(
+    status
+    && typeof status === "object"
+    && status.actions
+    && typeof status.actions === "object"
+    && typeof status.phase === "string"
+    && VALID_HOST_VOICE_PHASES.has(status.phase),
+  );
+  const serialised = isPreSerialised ? status : serialiseHostVoiceStatus(status);
+  return {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:host_voice_status",
+    chatKey: serialised.chatKey ?? null,
+    active: Boolean(serialised.active),
+    phase: serialised.phase,
+    transcript: serialised.transcript ?? null,
+    level: serialised.level ?? null,
+    elapsedMs: serialised.elapsedMs ?? null,
+    recordingStartedAt: serialised.recordingStartedAt ?? null,
+    error: serialised.error ?? null,
+    errorCode: serialised.errorCode ?? null,
+    errorAction: serialised.errorAction ?? null,
+    download: serialised.download ?? null,
+    actions: serialised.actions,
+  };
 }
 
 export function parseVoiceTargetMessage(data) {
@@ -163,6 +352,9 @@ export function createVoiceDockStore({
 } = {}) {
   const dockHostByChat = new Map();
   const activeDockByChat = new Map();
+  const voiceStatusByChat = new Map();
+  const voiceActivityByChat = new Map();
+  const inlineVoiceFrames = new Map();
   const controllerByChat = new Map();
   const chatKeyByOwner = new Map();
   const sessionTargetByChat = new Map();
@@ -171,6 +363,7 @@ export function createVoiceDockStore({
   let activeTarget = null;
   let recentlyBlurredTarget = null;
   const listeners = new Set();
+  const voiceStatusListeners = new Set();
   let version = 0;
   let focusGuardAttached = false;
 
@@ -218,6 +411,10 @@ export function createVoiceDockStore({
   function notify() {
     version += 1;
     for (const listener of listeners) listener();
+  }
+
+  function notifyVoiceStatus() {
+    for (const listener of voiceStatusListeners) listener();
   }
 
   function onDocumentFocusIn(event) {
@@ -699,8 +896,9 @@ export function createVoiceDockStore({
       }
     }
     if (!target) return false;
-    if (typeof text !== "string") return false;
-    const trimmed = final ? text.trim() : text;
+    const resolvedText = extractVoiceStreamText(text);
+    if (typeof resolvedText !== "string") return false;
+    const trimmed = final ? resolvedText.trim() : resolvedText;
     if (!trimmed) return false;
 
     const payload = buildVoiceTranscriptMessage({
@@ -727,13 +925,191 @@ export function createVoiceDockStore({
     };
   }
 
+  function subscribeVoiceStatus(listener) {
+    if (typeof listener !== "function") return () => {};
+    voiceStatusListeners.add(listener);
+    return () => {
+      voiceStatusListeners.delete(listener);
+    };
+  }
+
   function getVersion() {
     return version;
+  }
+
+  function setVoiceStatus(chatKey, status = null) {
+    if (typeof chatKey !== "string" || !chatKey) return;
+    const raw = status && typeof status === "object" ? status : {};
+    const incomingPhase = typeof raw.phase === "string" && raw.phase.trim()
+      ? raw.phase.trim()
+      : (typeof raw.state?.phase === "string" && raw.state.phase.trim() ? raw.state.phase.trim() : "idle");
+    const keepActivity = incomingPhase === "recording" || incomingPhase === "transcribing";
+    if (!keepActivity) {
+      voiceActivityByChat.delete(chatKey);
+    }
+    const activity = keepActivity ? voiceActivityByChat.get(chatKey) : null;
+    const merged = {
+      ...raw,
+      chatKey,
+      now,
+      ...(raw.transcript === undefined && activity?.transcript !== undefined ? { transcript: activity.transcript } : {}),
+      ...(raw.level === undefined && activity?.level !== undefined ? { level: activity.level } : {}),
+    };
+    const snapshot = serialiseHostVoiceStatus(merged);
+    const signature = JSON.stringify(snapshot);
+    const prev = voiceStatusByChat.get(chatKey);
+    const prevSettingsFallback = prev?.snapshot?.errorAction === "settings";
+    const nextSettingsFallback = snapshot.errorAction === "settings";
+    if (prev && prev.signature === signature) return;
+    voiceStatusByChat.set(chatKey, { snapshot, signature });
+    notifyVoiceStatus();
+    if (prevSettingsFallback !== nextSettingsFallback) {
+      notify();
+    }
+  }
+
+  function updateVoiceActivity(chatOrOwnerKey, { level, transcript } = {}) {
+    const resolvedChatKey = resolveChatKey(chatOrOwnerKey);
+    if (!resolvedChatKey) return;
+    const prevAct = voiceActivityByChat.get(resolvedChatKey) ?? {
+      transcript: null,
+      level: null,
+      lastLevelNotifyAt: 0,
+    };
+    const hasTranscriptUpdate = transcript !== undefined;
+    const hasLevelUpdate = level !== undefined;
+    const nextTranscript = hasTranscriptUpdate
+      ? normaliseOptionalText(extractVoiceStreamText(transcript), 2000, { keepEnd: true })
+      : prevAct.transcript;
+    const nextLevel = hasLevelUpdate
+      ? (typeof level === "number" && Number.isFinite(level)
+        ? Math.max(0, Math.min(1, Math.round(level * 1000) / 1000))
+        : null)
+      : prevAct.level;
+
+    const transcriptChanged = nextTranscript !== prevAct.transcript;
+    const levelChanged = nextLevel !== prevAct.level;
+    if (!transcriptChanged && !levelChanged) return;
+
+    const currentTime = now();
+    const levelOnlyThrottled = !transcriptChanged && levelChanged && (currentTime - prevAct.lastLevelNotifyAt) < 50;
+    const nextAct = {
+      transcript: nextTranscript,
+      level: nextLevel,
+      lastLevelNotifyAt: levelOnlyThrottled ? prevAct.lastLevelNotifyAt : (levelChanged ? currentTime : prevAct.lastLevelNotifyAt),
+    };
+    if (nextAct.transcript === null && nextAct.level === null) {
+      voiceActivityByChat.delete(resolvedChatKey);
+    } else {
+      voiceActivityByChat.set(resolvedChatKey, nextAct);
+    }
+
+    if (levelOnlyThrottled) return;
+
+    const existing = voiceStatusByChat.get(resolvedChatKey);
+    if (!existing) return;
+    const prevSnap = existing.snapshot;
+    if (prevSnap.phase !== "recording" && prevSnap.phase !== "transcribing") return;
+
+    const updatedSnap = Object.freeze({
+      ...prevSnap,
+      transcript: nextTranscript,
+      level: nextLevel,
+      elapsedMs: prevSnap.recordingStartedAt !== null
+        ? Math.max(0, Math.round(currentTime - prevSnap.recordingStartedAt))
+        : prevSnap.elapsedMs,
+    });
+    const nextSig = JSON.stringify(updatedSnap);
+    if (nextSig === existing.signature) return;
+    voiceStatusByChat.set(resolvedChatKey, { snapshot: updatedSnap, signature: nextSig });
+    notifyVoiceStatus();
+  }
+
+  function getVoiceStatus(chatKey) {
+    const resolvedChatKey = resolveChatKey(chatKey);
+    if (!resolvedChatKey) return serialiseHostVoiceStatus({ chatKey: null, now });
+    const entry = voiceStatusByChat.get(resolvedChatKey);
+    return entry ? entry.snapshot : serialiseHostVoiceStatus({ chatKey: resolvedChatKey, now });
+  }
+
+  function setInlineVoiceFrameStatus(frameId, { chatKey = null, ready = false, active = false } = {}) {
+    if (!frameId) return;
+    const next = {
+      chatKey: typeof chatKey === "string" && chatKey ? chatKey : null,
+      ready: Boolean(ready),
+      active: Boolean(active),
+    };
+    const prev = inlineVoiceFrames.get(frameId);
+    if (prev && prev.chatKey === next.chatKey && prev.ready === next.ready && prev.active === next.active) {
+      return;
+    }
+    inlineVoiceFrames.set(frameId, next);
+    notify();
+  }
+
+  function removeInlineVoiceFrame(frameId) {
+    if (!frameId || !inlineVoiceFrames.has(frameId)) return;
+    inlineVoiceFrames.delete(frameId);
+    notify();
+  }
+
+  function isInlineVoiceActive(chatKey) {
+    const resolvedChatKey = resolveChatKey(chatKey);
+    if (!resolvedChatKey) return false;
+    if (voiceStatusByChat.get(resolvedChatKey)?.snapshot?.errorAction === "settings") {
+      return false;
+    }
+    for (const entry of inlineVoiceFrames.values()) {
+      if (entry.ready && entry.active && entry.chatKey === resolvedChatKey) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function handleVoiceActionMessage(data, { chatKey = null } = {}) {
+    const parsed = parseVoiceActionMessage(data);
+    if (!parsed) return { handled: false, ok: false };
+    const resolvedChatKey = resolveChatKey(chatKey);
+    if (!resolvedChatKey) {
+      return { handled: true, ok: false, error: "Voice chatKey unavailable" };
+    }
+    if (parsed.chatKey && parsed.chatKey !== resolvedChatKey) {
+      return { handled: true, ok: false, error: "chatKey mismatch" };
+    }
+    const controller = controllerByChat.get(resolvedChatKey) ?? null;
+    if (!controller) {
+      return { handled: true, ok: false, error: "Voice controller unavailable for this chat" };
+    }
+    const phase = typeof controller.getPhase === "function" ? controller.getPhase() : "idle";
+    try {
+      if (parsed.action === "stop") {
+        if (phase === "recording") {
+          void controller.stop?.();
+        } else if (phase === "preparing") {
+          controller.cancel?.();
+        }
+      } else if (parsed.action === "cancel") {
+        controller.cancel?.();
+      } else if (parsed.action === "start" || parsed.action === "retry") {
+        void controller.start?.();
+      } else if (parsed.action === "skip_post_processing") {
+        controller.skipPostProcessing?.();
+      } else if (parsed.action === "cancel_download") {
+        void controller.cancelDownload?.();
+      }
+      return { handled: true, ok: true, action: parsed.action };
+    } catch (err) {
+      return { handled: true, ok: false, error: err?.message || "Voice action failed" };
+    }
   }
 
   function reset() {
     dockHostByChat.clear();
     activeDockByChat.clear();
+    voiceStatusByChat.clear();
+    voiceActivityByChat.clear();
+    inlineVoiceFrames.clear();
     controllerByChat.clear();
     chatKeyByOwner.clear();
     sessionTargetByChat.clear();
@@ -742,6 +1118,7 @@ export function createVoiceDockStore({
     recentlyBlurredTarget = null;
     clearActiveVoiceTarget("reset");
     syncFocusGuard();
+    notifyVoiceStatus();
     notify();
   }
 
@@ -750,6 +1127,12 @@ export function createVoiceDockStore({
     getDockHost,
     setVoiceDockActive,
     isVoiceDockActive,
+    setVoiceStatus,
+    updateVoiceActivity,
+    getVoiceStatus,
+    setInlineVoiceFrameStatus,
+    removeInlineVoiceFrame,
+    isInlineVoiceActive,
     registerVoiceController,
     resolveVoiceController,
     resolveChatKey,
@@ -764,8 +1147,10 @@ export function createVoiceDockStore({
     endVoiceSession,
     handleVoiceTargetMessage,
     handleVoiceRequestMessage,
+    handleVoiceActionMessage,
     routeTranscript,
     subscribe,
+    subscribeVoiceStatus,
     getVersion,
     reset,
   };
@@ -797,4 +1182,8 @@ export function endActiveVoiceSession(chatOrOwnerKey, options = {}) {
 
 export function routeActiveVoiceTranscript(text, options = {}) {
   return getVoiceDockStore().routeTranscript(text, options);
+}
+
+export function updateActiveVoiceActivity(chatOrOwnerKey, activity = {}) {
+  return getVoiceDockStore().updateVoiceActivity(chatOrOwnerKey, activity);
 }

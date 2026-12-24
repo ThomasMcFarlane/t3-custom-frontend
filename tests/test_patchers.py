@@ -107,6 +107,7 @@ class PatcherTests(unittest.TestCase):
             (assets / "_chat-1.js").write_text("routes")
             (assets / "PierreEntryIcon-1.js").write_text("store")
             (assets / "RightPanelTabs-1.js").write_text("tabs")
+            (assets / "ComposerSpeechButton-1.js").write_text("speech")
             (assets / "ChatView-1.js").write_text("chat")
             (dist / "index.html").write_text("<html>\n  <head>\n  </head>\n</html>\n")
 
@@ -115,6 +116,7 @@ class PatcherTests(unittest.TestCase):
                 chat_splits.patch_routes,
                 chat_splits.patch_right_panel_store,
                 chat_splits.patch_right_panel_tabs,
+                chat_splits.patch_speech_button,
                 chat_splits.patch_chat,
             )
             try:
@@ -122,6 +124,7 @@ class PatcherTests(unittest.TestCase):
                 chat_splits.patch_routes = lambda code: code
                 chat_splits.patch_right_panel_store = lambda code: code
                 chat_splits.patch_right_panel_tabs = lambda code: code
+                chat_splits.patch_speech_button = lambda code: code
                 chat_splits.patch_chat = lambda code: code
                 chat_splits.apply_splits(dist, lambda path, text: path.write_text(text))
             finally:
@@ -130,6 +133,7 @@ class PatcherTests(unittest.TestCase):
                     chat_splits.patch_routes,
                     chat_splits.patch_right_panel_store,
                     chat_splits.patch_right_panel_tabs,
+                    chat_splits.patch_speech_button,
                     chat_splits.patch_chat,
                 ) = original_patches
 
@@ -1049,6 +1053,7 @@ class PatcherTests(unittest.TestCase):
             'let u=s.trim()?this.dependencies.waitForDraft?.(a):void 0;if(u&&(await u,!this.isCurrent(n)))return;this.setState(vI)}'
             'make(){return{'
             'getRecordingHandler:()=>{let e=this.target,t=e?.attachRecording;return!e||!t?null:async(n,r)=>{await t(n,r)}},'
+            'onLevel:e=>{this.levelHistory.copyWithin(0,1),this.levelHistory[511]=e;for(let e of this.levelListeners)e();this.publishActivity({...this.activity,level:e,levels:this.activity.levels+1})},'
             'onText:e=>{this.disposed||this.publishActivity({...this.activity,preview:e})},'
             'onStateChange:e=>{if(e.phase!==`recording`&&e.phase!==`transcribing`&&this.publishActivity(TR),e.phase===`error`)this.pendingSubmission=null;else if(e.phase===`idle`&&this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}}'
             '}}}'
@@ -1059,7 +1064,7 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('if(e.kind===`custom-panel`){', patched_store)
         self.assertIn('iconUrl', patched_store)
         self.assertIn(
-            'import {beginActiveVoiceSession,endActiveVoiceSession,hasActiveVoiceSessionTarget,notifyActiveVoiceSessionState,routeActiveVoiceTranscript} from "./voice-dock.mjs";',
+            'import {beginActiveVoiceSession,endActiveVoiceSession,hasActiveVoiceSessionTarget,notifyActiveVoiceSessionState,routeActiveVoiceTranscript,updateActiveVoiceActivity} from "./voice-dock.mjs";',
             patched_store,
         )
         self.assertIn(
@@ -1465,6 +1470,7 @@ assert.equal(toggles, 2);
             + 'let u=s.trim()?this.dependencies.waitForDraft?.(a):void 0;if(u&&(await u,!this.isCurrent(n)))return;this.setState(vI)}'
             + 'make(){return{'
             + 'getRecordingHandler:()=>{let e=this.target,t=e?.attachRecording;return!e||!t?null:async(n,r)=>{await t(n,r)}},'
+            + 'onLevel:e=>{this.levelHistory.copyWithin(0,1),this.levelHistory[511]=e;for(let e of this.levelListeners)e();this.publishActivity({...this.activity,level:e,levels:this.activity.levels+1})},'
             + 'onText:e=>{this.disposed||this.publishActivity({...this.activity,preview:e})},'
             + 'onStateChange:e=>{if(e.phase!==`recording`&&e.phase!==`transcribing`&&this.publishActivity(TR),e.phase===`error`)this.pendingSubmission=null;else if(e.phase===`idle`&&this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}}'
             + '}}}'
@@ -1518,7 +1524,13 @@ assert.equal(ctrl2.attached, 1);
 ctrl.target = { ownerKey: "env:t1" };
 ctrl.publishActivity = () => {};
 const hooks = ctrl.make();
+store.setVoiceStatus("env:t1", { active: true, state: { phase: "recording" }, available: true });
 store.beginVoiceSession("env:t1");
+hooks.onText({ committed: "Hello ", tentative: "world" });
+assert.equal(store.getVoiceStatus("env:t1").transcript, "Hello world");
+assert.equal(posted.at(-1).payload.type, "t3:voice_transcript");
+assert.equal(posted.at(-1).payload.final, false);
+assert.equal(posted.at(-1).payload.text, "Hello world");
 hooks.onStateChange({ phase: "error", errorCode: "no-speech", error: "No speech was detected." });
 assert.equal(posted.at(-1).payload.type, "t3:voice_state");
 assert.equal(posted.at(-1).payload.reason, "no-speech");
@@ -1529,6 +1541,17 @@ store.reset();
             run_mjs.write_text(harness)
             run_res = subprocess.run(["node", str(run_mjs)], capture_output=True, text=True)
             self.assertEqual(run_res.returncode, 0, run_res.stderr)
+
+        # patch_speech_button enables partialText without changing readsActivity.
+        sample_speech = (
+            "function useSpeech(e){const readsActivity=e.readsActivity===!1;"
+            "return{cleanup:e.input.cleanup!==!1,cleanupPrepared:e.cleanupPrepared,partialText:e.input.readsActivity!==!1};}"
+        )
+        patched_speech = chat_splits.patch_speech_button(sample_speech)
+        self.assertIn("partialText:!0", patched_speech)
+        self.assertIn("e.readsActivity===!1", patched_speech)
+        with self.assertRaises(ValueError):
+            chat_splits.patch_speech_button("function useSpeech(){return{}}")
 
     def test_mo_hvsm24_and_mo_9w06bw_sidebar_options_patchers_and_css(self):
         patch_pending = (SRC / "patch-pending.py").read_text()

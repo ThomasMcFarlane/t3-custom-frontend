@@ -25,7 +25,11 @@ import {
   getHostThreadIdResolver,
   getWidgetAttentionStore,
 } from "./widget-attention.mjs";
-import { getVoiceDockStore } from "./voice-dock.mjs";
+import {
+  buildHostVoiceStatusMessage,
+  getVoiceDockStore,
+  isInlineVoiceReadyMessage,
+} from "./voice-dock.mjs";
 import {
   buildApprovalResultMessage,
   buildHostApprovalsMessage,
@@ -543,7 +547,7 @@ export function buildWidgetContextMessage({
   cssVars = null,
 } = {}) {
   const resolvedScope = deriveWidgetScope({ scope, threadTitle });
-  const resolvedVoiceJoinMode = voiceJoinMode === "side" || voiceJoinMode === "bottom" || voiceJoinMode === "none"
+  const resolvedVoiceJoinMode = voiceJoinMode === "side" || voiceJoinMode === "inline" || voiceJoinMode === "none"
     ? voiceJoinMode
     : (voiceJoined ? "side" : "none");
   const resolvedVoiceJoined = resolvedVoiceJoinMode !== "none";
@@ -1835,6 +1839,7 @@ export function handleEmbedWidgetMessage(event, {
   openThread = undefined,
   allowSilentCrossThread = false,
   allowVoice = false,
+  allowVoiceAction = undefined,
   allowHostApprovals = false,
 } = {}) {
   if (!iframeWindow || event?.source !== iframeWindow) return false;
@@ -1977,6 +1982,16 @@ export function handleEmbedWidgetMessage(event, {
       chatKey,
       widgetId,
       surface: "composer-embed",
+    });
+    return Boolean(res?.handled);
+  }
+
+  if (data.type === "t3:voice_action") {
+    const canAct = allowVoiceAction === undefined ? allowVoice : Boolean(allowVoiceAction);
+    if (!canAct) return false;
+    const store = voiceDockStore ?? getVoiceDockStore();
+    const res = store?.handleVoiceActionMessage?.(data, {
+      chatKey,
     });
     return Boolean(res?.handled);
   }
@@ -2211,12 +2226,16 @@ export function EmbedWidgetFrame({
   if (!approvalFrameIdRef.current) {
     approvalFrameIdRef.current = Symbol(`embed-approval-frame:${widget.widgetId}`);
   }
-  const [hostApprovalsSupport, setHostApprovalsSupport] = useState(() => ({
+  const [frameCapabilities, setFrameCapabilities] = useState(() => ({
     src: frameSrc.src,
-    supported: false,
+    hostApprovals: false,
+    inlineVoice: false,
   }));
   const hostApprovalsSupported = Boolean(
-    widget.isDefault && hostApprovalsSupport.src === frameSrc.src && hostApprovalsSupport.supported,
+    widget.isDefault && frameCapabilities.src === frameSrc.src && frameCapabilities.hostApprovals,
+  );
+  const inlineVoiceSupported = Boolean(
+    widget.isDefault && frameCapabilities.src === frameSrc.src && frameCapabilities.inlineVoice,
   );
   const frameSrcRef = useRef(frameSrc.src);
   frameSrcRef.current = frameSrc.src;
@@ -2237,16 +2256,24 @@ export function EmbedWidgetFrame({
 
   useEffect(() => {
     if (!widget.isDefault) return;
+    const isActiveFrame = !forceHidden && !suspendContext && Boolean(state.visible);
     hostApprovalsStore?.setFrameStatus?.(approvalFrameIdRef.current, {
       chatKey: context.chatKey,
       ready: hostApprovalsSupported,
-      active: !forceHidden && !suspendContext && Boolean(state.visible),
+      active: isActiveFrame,
+    });
+    voiceDockStore?.setInlineVoiceFrameStatus?.(approvalFrameIdRef.current, {
+      chatKey: context.chatKey,
+      ready: inlineVoiceSupported,
+      active: isActiveFrame,
     });
   }, [
     hostApprovalsStore,
+    voiceDockStore,
     widget.isDefault,
     context.chatKey,
     hostApprovalsSupported,
+    inlineVoiceSupported,
     forceHidden,
     suspendContext,
     state.visible,
@@ -2257,8 +2284,9 @@ export function EmbedWidgetFrame({
     const frameId = approvalFrameIdRef.current;
     return () => {
       hostApprovalsStore?.removeFrame?.(frameId);
+      voiceDockStore?.removeInlineVoiceFrame?.(frameId);
     };
-  }, [hostApprovalsStore, widget.isDefault]);
+  }, [hostApprovalsStore, voiceDockStore, widget.isDefault]);
 
   const hostCssVars = readHostThemeCssVars();
   const hostCssVarsKey = JSON.stringify(hostCssVars);
@@ -2268,9 +2296,11 @@ export function EmbedWidgetFrame({
     : !widget.collapsed;
   const effectiveVoiceJoinMode = !widget.isDefault
     ? "none"
-    : effectiveExpanded
-      ? (context.voiceJoinMode === "bottom" ? "bottom" : "none")
-      : (context.voiceJoinMode === "side" || (context.voiceJoinMode == null && context.voiceJoined) ? "side" : "none");
+    : context.voiceJoinMode === "inline"
+      ? "inline"
+      : effectiveExpanded
+        ? "none"
+        : (context.voiceJoinMode === "side" || (context.voiceJoinMode == null && context.voiceJoined) ? "side" : "none");
   const effectiveVoiceJoined = effectiveVoiceJoinMode !== "none";
   const pinnedWidgetIds = Array.isArray(context.pinnedWidgetIds) ? context.pinnedWidgetIds : null;
   const pinnedWidgetIdsKey = pinnedWidgetIds ? pinnedWidgetIds.join("\0") : "";
@@ -2351,6 +2381,16 @@ export function EmbedWidgetFrame({
     );
   }, [widget.origin]);
 
+  const postHostVoiceStatus = useCallback((targetChatKey, statusSnapshot) => {
+    if (suspendContextRef.current || !targetChatKey) return;
+    const target = iframeRef.current?.contentWindow;
+    if (target) iframeWindowRef.current = target;
+    const payload = statusSnapshot && typeof statusSnapshot === "object"
+      ? buildHostVoiceStatusMessage({ ...statusSnapshot, chatKey: targetChatKey })
+      : buildHostVoiceStatusMessage({ chatKey: targetChatKey });
+    safePostToEmbed(target, widget.origin, payload);
+  }, [widget.origin]);
+
   const postContext = useCallback(() => {
     if (suspendContextRef.current) return;
     const target = iframeRef.current?.contentWindow;
@@ -2414,6 +2454,23 @@ export function EmbedWidgetFrame({
   ]);
 
   useEffect(() => {
+    if (!widget.isDefault || !inlineVoiceSupported || suspendContext || !context.chatKey) return undefined;
+    const pushLatest = () => {
+      const latest = voiceDockStore?.getVoiceStatus?.(context.chatKey) ?? null;
+      postHostVoiceStatus(context.chatKey, latest);
+    };
+    pushLatest();
+    return voiceDockStore?.subscribeVoiceStatus?.(pushLatest);
+  }, [
+    widget.isDefault,
+    inlineVoiceSupported,
+    suspendContext,
+    context.chatKey,
+    voiceDockStore,
+    postHostVoiceStatus,
+  ]);
+
+  useEffect(() => {
     onVisibilityChange?.(widget.widgetId, state.visible, context.chatKey);
     return () => {
       if (!widget.isDefault) {
@@ -2432,6 +2489,7 @@ export function EmbedWidgetFrame({
     widget,
     embedStateCache,
     untaggedStateGraceMs,
+    inlineVoiceSupported,
   });
   activeContextRef.current = {
     chatKey: context.chatKey,
@@ -2439,6 +2497,7 @@ export function EmbedWidgetFrame({
     widget,
     embedStateCache,
     untaggedStateGraceMs,
+    inlineVoiceSupported,
   };
 
   useEffect(() => {
@@ -2479,7 +2538,8 @@ export function EmbedWidgetFrame({
         onReady: (readyData) => {
           postContext();
           if (activeWidget.isDefault) {
-            const supports = isHostApprovalsReadyMessage(readyData);
+            const supportsApprovals = isHostApprovalsReadyMessage(readyData);
+            const supportsInlineVoice = isInlineVoiceReadyMessage(readyData);
             const currentSrc = frameSrcRef.current;
             const loadState = approvalLoadStateRef.current;
             if (loadState.src === currentSrc) {
@@ -2489,14 +2549,20 @@ export function EmbedWidgetFrame({
                 loadState.readyConsumedForCurrentLoad = true;
               }
             }
-            setHostApprovalsSupport((prev) => (
-              prev.src === currentSrc && prev.supported === supports
+            setFrameCapabilities((prev) => (
+              prev.src === currentSrc
+              && prev.hostApprovals === supportsApprovals
+              && prev.inlineVoice === supportsInlineVoice
                 ? prev
-                : { src: currentSrc, supported: supports }
+                : { src: currentSrc, hostApprovals: supportsApprovals, inlineVoice: supportsInlineVoice }
             ));
-            if (supports && !suspendContextRef.current && activeChatKey) {
+            if (supportsApprovals && !suspendContextRef.current && activeChatKey) {
               const latestApprovals = hostApprovalsStore?.getApprovalsForChat?.(activeChatKey) ?? EMPTY_LIST;
               postHostApprovals(activeChatKey, latestApprovals);
+            }
+            if (supportsInlineVoice && !suspendContextRef.current && activeChatKey) {
+              const latestVoice = voiceDockStore?.getVoiceStatus?.(activeChatKey) ?? null;
+              postHostVoiceStatus(activeChatKey, latestVoice);
             }
           }
         },
@@ -2559,6 +2625,7 @@ export function EmbedWidgetFrame({
         openThread: openThreadRef.current,
         allowSilentCrossThread: Boolean(activeWidget.isDefault),
         allowVoice: Boolean(activeWidget.isDefault),
+        allowVoiceAction: Boolean(activeWidget.isDefault && activeContextRef.current.inlineVoiceSupported),
         allowHostApprovals: Boolean(activeWidget.isDefault),
         voiceDockStore,
         hostApprovalsStore,
@@ -2568,7 +2635,7 @@ export function EmbedWidgetFrame({
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [widget.origin, widget.widgetId, postContext, postHostApprovals, voiceDockStore, hostApprovalsStore]);
+  }, [widget.origin, widget.widgetId, postContext, postHostApprovals, postHostVoiceStatus, voiceDockStore, hostApprovalsStore]);
 
   const handleIframeLoad = useCallback(() => {
     if (widget.isDefault) {
@@ -2581,8 +2648,10 @@ export function EmbedWidgetFrame({
           readyForNextLoad: false,
           readyConsumedForCurrentLoad: false,
         };
-        setHostApprovalsSupport((prev) => (
-          prev.src === currentSrc && !prev.supported ? prev : { src: currentSrc, supported: false }
+        setFrameCapabilities((prev) => (
+          prev.src === currentSrc && !prev.hostApprovals && !prev.inlineVoice
+            ? prev
+            : { src: currentSrc, hostApprovals: false, inlineVoice: false }
         ));
       } else if (loadState.readyForNextLoad) {
         loadState.hasLoadedOnce = true;
@@ -2591,8 +2660,10 @@ export function EmbedWidgetFrame({
       } else {
         loadState.hasLoadedOnce = true;
         loadState.readyConsumedForCurrentLoad = false;
-        setHostApprovalsSupport((prev) => (
-          prev.src === currentSrc && !prev.supported ? prev : { src: currentSrc, supported: false }
+        setFrameCapabilities((prev) => (
+          prev.src === currentSrc && !prev.hostApprovals && !prev.inlineVoice
+            ? prev
+            : { src: currentSrc, hostApprovals: false, inlineVoice: false }
         ));
       }
     }
@@ -3554,11 +3625,16 @@ export function ComposerWidgetSlot({
     && visibleWidgets[0].kind === "url"
     && visibleWidgets[0].isDefault,
   );
-  const voiceJoinMode = !voiceDockActive || !isSoleVisibleDefaultWidget
+  const inlineVoiceActive = Boolean(
+    voiceDockActive
+    && visibleWidgets.some((widget) => widget.kind === "url" && widget.isDefault)
+    && voiceDockStore?.isInlineVoiceActive?.(chatKey),
+  );
+  const voiceJoinMode = !voiceDockActive
     ? "none"
-    : hasExpandedWidget
-      ? "bottom"
-      : isDesktopViewport
+    : inlineVoiceActive
+      ? "inline"
+      : (isSoleVisibleDefaultWidget && !hasExpandedWidget && isDesktopViewport)
         ? "side"
         : "none";
   const isVoiceJoinCandidate = voiceJoinMode !== "none";
@@ -3631,8 +3707,8 @@ export function ComposerWidgetSlot({
       joinedPillWidth = cached.pillWidth;
     }
   }
-  const domVoiceJoinMode = voiceJoinMode === "bottom"
-    ? "bottom"
+  const domVoiceJoinMode = voiceJoinMode === "inline"
+    ? "inline"
     : (voiceJoinMode === "side" && joinedPillWidth ? "side" : "none");
   const voiceJoined = domVoiceJoinMode !== "none";
 
