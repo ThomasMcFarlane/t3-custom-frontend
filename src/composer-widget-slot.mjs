@@ -1037,6 +1037,7 @@ export function handleEmbedWidgetMessage(event, {
   documentImpl = globalThis.document ?? null,
   windowImpl = globalThis.window ?? null,
   openThread = undefined,
+  allowSilentCrossThread = false,
 } = {}) {
   if (!iframeWindow || event?.source !== iframeWindow) return false;
   if (event.origin !== widgetOrigin) return false;
@@ -1097,6 +1098,7 @@ export function handleEmbedWidgetMessage(event, {
       documentImpl,
       windowImpl,
       openThread: openThread === undefined ? getHostOpenThreadHandler() : openThread,
+      allowSilentCrossThread: Boolean(allowSilentCrossThread),
       resolveThreadId: resolveThreadId ?? getHostThreadIdResolver(),
     });
 
@@ -1239,11 +1241,12 @@ function EmbedWidgetFrame({
         onReady: postContext,
         onState: (data) => setState((prev) => parseWidgetStateMessage(data, prev) ?? prev),
         openThread: openThreadRef.current,
+        allowSilentCrossThread: Boolean(widget.isDefault),
       });
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [widget.origin, widget.widgetId, widget.attentionFeed, context.chatKey, postContext]);
+  }, [widget.origin, widget.widgetId, widget.attentionFeed, widget.isDefault, context.chatKey, postContext]);
 
   const accessibleTitle = state.title ?? widget.title ?? widget.widgetId;
   const canUnpin = !widget.isDefault && typeof onUnpin === "function";
