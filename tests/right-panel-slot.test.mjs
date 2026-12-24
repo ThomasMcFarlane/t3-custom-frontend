@@ -2,13 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   RIGHT_PANELS_STORAGE_KEY,
+  RightPanelSurfaceFrame,
   WIDGET_PROTOCOL,
   buildRightPanelContextMessage,
+  createRightPanelSurfaceIcon,
   extractRightPanelsFromPayload,
   filterRightPanelsByScope,
+  getRightPanelIconComponent,
   handleRightPanelMessage,
   loadRightPanelsFromGlobals,
   mergeRightPanelLists,
+  resolveRightPanelIconUrl,
   resolveRightPanelUrl,
   validateRightPanelEntry,
 } from "../src/right-panel-slot.mjs";
@@ -17,7 +21,7 @@ import {
   claimComposerMessageEvent,
   expandWidgetUrlTemplate,
 } from "../src/t3-composer-bridge.mjs";
-import { buildEmbedUrl } from "../src/composer-widget-slot.mjs";
+import { HOST_THEME_CSS_VARS, buildEmbedUrl, createThemeStore, readHostThemeCssVars } from "../src/composer-widget-slot.mjs";
 
 test("validateRightPanelEntry accepts valid descriptors and rejects unsafe inputs", () => {
   const valid = validateRightPanelEntry({
@@ -843,4 +847,243 @@ test("mo-ntdih9: RightPanelSurfaceFrame, PinnedWidgetCard, theme store, and CSS 
   assert.match(composerCss, /\.t3-composer-embed-frame\s*\{[^}]*background:\s*transparent/);
   assert.match(composerCss, /\.t3-composer-pinned-frame\s*\{[^}]*color-scheme:\s*inherit/);
   assert.match(composerCss, /\.t3-composer-pinned-frame\s*\{[^}]*background:\s*transparent/);
+});
+
+test("mo-qehps7: right-panel icon resolves explicit iconUrl, derives origin /favicon.svg, rejects unsafe URLs, and falls back to SVG on error", () => {
+  const jsx = (type, props) => ({ type, props: props ?? {} });
+  const jsxs = (type, props) => ({ type, props: props ?? {} });
+
+  // validateRightPanelEntry accepts safe iconUrl and rejects unsafe schemes.
+  const withIconUrl = validateRightPanelEntry({
+    id: "momento",
+    title: "Momento",
+    url: "https://momento.dynacom.dev/embed/panel",
+    iconUrl: "https://momento.dynacom.dev/favicon.svg",
+  });
+  assert.equal(withIconUrl.iconUrl, "https://momento.dynacom.dev/favicon.svg");
+
+  const withUnsafeIconUrl = validateRightPanelEntry({
+    id: "momento",
+    title: "Momento",
+    url: "https://momento.dynacom.dev/embed/panel",
+    iconUrl: "javascript:alert(1)",
+  });
+  assert.equal(withUnsafeIconUrl.iconUrl, undefined);
+
+  // resolveRightPanelIconUrl derives <origin>/favicon.svg when iconUrl is omitted.
+  assert.equal(
+    resolveRightPanelIconUrl({ id: "momento", url: "https://momento.dynacom.dev/embed/panel?scope=inbox" }),
+    "https://momento.dynacom.dev/favicon.svg",
+  );
+  // Persisted surface object resolves icon from configured panels by panelId.
+  assert.equal(
+    resolveRightPanelIconUrl(
+      { id: "custom-panel:momento", kind: "custom-panel", panelId: "momento", title: "Momento" },
+      [{ id: "momento", title: "Momento", url: "https://momento.dynacom.dev/embed/panel" }],
+    ),
+    "https://momento.dynacom.dev/favicon.svg",
+  );
+
+  // Component renders <img> with fallback <svg style={{display:"none"}}>, and onError swaps to SVG.
+  const IconComp = getRightPanelIconComponent(jsxs, jsx, {
+    id: "momento",
+    title: "Momento",
+    url: "https://momento.dynacom.dev/embed/panel",
+  });
+  assert.equal(
+    getRightPanelIconComponent(jsxs, jsx, {
+      id: "momento",
+      title: "Momento",
+      url: "https://momento.dynacom.dev/embed/panel",
+    }),
+    IconComp,
+    "getRightPanelIconComponent must cache component identity per panel/iconUrl",
+  );
+  const tree = IconComp({ className: "size-3 shrink-0" });
+  assert.equal(tree.type, "span");
+  const [img, fallbackSvg] = tree.props.children;
+  assert.equal(img.type, "img");
+  assert.equal(img.props.src, "https://momento.dynacom.dev/favicon.svg");
+  assert.equal(fallbackSvg.type, "svg");
+  assert.deepEqual(fallbackSvg.props.style, { display: "none" });
+
+  // Simulate image load failure -> hides img and reveals fallback svg.
+  const fakeSvgNode = { style: { display: "none" } };
+  const fakeImgNode = { style: { display: "" }, nextElementSibling: fakeSvgNode };
+  img.props.onError({ currentTarget: fakeImgNode });
+  assert.equal(fakeImgNode.style.display, "none");
+  assert.equal(fakeSvgNode.style.display, "");
+
+  // Without panel/url, createRightPanelSurfaceIcon renders the default SVG directly.
+  const DefaultIcon = createRightPanelSurfaceIcon(jsxs, jsx);
+  const defaultTree = DefaultIcon({ className: "size-3 shrink-0" });
+  assert.equal(defaultTree.type, "svg");
+});
+
+test("mo-57zakb: HOST_THEME_CSS_VARS and readHostThemeCssVars forward --background, --popover, --muted, --secondary, and --sidebar", () => {
+  for (const token of ["--background", "--popover", "--muted", "--secondary", "--sidebar", "--sidebar-border"]) {
+    assert.ok(HOST_THEME_CSS_VARS.includes(token), `expected ${token} in HOST_THEME_CSS_VARS`);
+  }
+  const values = {
+    "--background": "#000000",
+    "--card": "#000000",
+    "--popover": "#0a0a0a",
+    "--muted": "#111111",
+    "--secondary": "#141414",
+    "--sidebar": "#000000",
+    "--sidebar-border": "#1f1f1f",
+    "--border": "#1f1f1f",
+    "--foreground": "#ffffff",
+    "--muted-foreground": "#a3a3a3",
+  };
+  const fakeDoc = { documentElement: {} };
+  const fakeWin = {
+    getComputedStyle: () => ({
+      getPropertyValue: (name) => values[name] ?? "",
+    }),
+  };
+  const cssVars = readHostThemeCssVars(fakeDoc, fakeWin);
+  assert.equal(cssVars["--background"], "#000000");
+  assert.equal(cssVars["--card"], "#000000");
+  assert.equal(cssVars["--popover"], "#0a0a0a");
+  assert.equal(cssVars["--muted"], "#111111");
+  assert.equal(cssVars["--secondary"], "#141414");
+  assert.equal(cssVars["--sidebar"], "#000000");
+  assert.equal(cssVars["--sidebar-border"], "#1f1f1f");
+});
+
+test("mo-57zakb + mo-qehps7 R1 fixes: dark-to-true-black theme switch posts updated cssVars, configured icon takes precedence, long data URI preserved", () => {
+  // 1. Long data URI in `icon` is not truncated when promoted to `iconUrl`
+  const longDataUri = `data:image/svg+xml;base64,${"A".repeat(320)}`;
+  const validated = validateRightPanelEntry({
+    id: "momento",
+    title: "Momento",
+    url: "https://momento.dynacom.dev/embed/panel",
+    icon: longDataUri,
+  });
+  assert.equal(validated.iconUrl, longDataUri);
+
+  // 2. Configured panel iconUrl/url takes precedence over stale persisted tab url
+  assert.equal(
+    resolveRightPanelIconUrl(
+      { id: "custom-panel:momento", panelId: "momento", url: "https://old.example/panel" },
+      [{ id: "momento", url: "https://momento.dynacom.dev/embed/panel", iconUrl: "https://momento.dynacom.dev/brand.svg" }],
+    ),
+    "https://momento.dynacom.dev/brand.svg",
+  );
+
+  // 3. Switching dark (#161616) -> true-black (#000000) bumps themeStore revision and posts updated cssVars
+  let activeThemeId = "default-dark";
+  let activeBg = "#161616";
+  let mutationCb = null;
+  const fakeDoc = {
+    documentElement: {
+      className: "dark",
+      classList: { contains: (c) => c === "dark" },
+      getAttribute: (name) => (name === "data-theme-id" ? activeThemeId : name === "data-theme" ? "dark" : null),
+    },
+  };
+  const fakeWin = {
+    addEventListener() {},
+    removeEventListener() {},
+    MutationObserver: class {
+      constructor(cb) { mutationCb = cb; }
+      observe() {}
+      disconnect() {}
+    },
+    getComputedStyle: () => ({
+      colorScheme: "dark",
+      getPropertyValue: (name) => (name === "--background" || name === "--card" ? activeBg : ""),
+    }),
+  };
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = fakeDoc;
+  globalThis.window = fakeWin;
+  try {
+    const store = createThemeStore({ documentImpl: fakeDoc, windowImpl: fakeWin });
+    let notifications = 0;
+    const unsub = store.subscribe(() => { notifications += 1; });
+    const rev0 = store.getRevision();
+    assert.equal(store.getSnapshot(), "dark");
+
+    const posted = [];
+    const iframeWin = { closed: false, postMessage: (msg, origin) => posted.push({ msg, origin }) };
+    const refs = [];
+    const memos = [];
+    const effects = [];
+    let refIdx = 0;
+    let memoIdx = 0;
+    let effIdx = 0;
+    const fakeReact = {
+      useCallback(fn) { return fn; },
+      useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+      useRef(init) {
+        const i = refIdx++;
+        if (i >= refs.length) refs.push({ current: init });
+        return refs[i];
+      },
+      useMemo(fn, deps) {
+        const i = memoIdx++;
+        const prev = memos[i];
+        const changed = !prev || deps.length !== prev.deps.length || deps.some((d, j) => !Object.is(d, prev.deps[j]));
+        if (changed) memos[i] = { value: fn(), deps };
+        return memos[i].value;
+      },
+      useEffect(fn, deps) {
+        const i = effIdx++;
+        const prev = effects[i];
+        const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((d, j) => !Object.is(d, prev.deps[j]));
+        effects[i] = { fn, deps, cleanup: prev?.cleanup ?? null, dirty: changed };
+      },
+    };
+    const jsx = (type, props, key) => ({ type, props, key });
+    const render = () => {
+      refIdx = 0;
+      memoIdx = 0;
+      effIdx = 0;
+      RightPanelSurfaceFrame({
+        React: fakeReact,
+        jsx,
+        surface: { id: "custom-panel:momento", kind: "custom-panel", panelId: "momento" },
+        visible: true,
+        chatKey: "hq0:t-1",
+        threadId: "t-1",
+        environmentId: "hq0",
+        themeStore: store,
+        panels: [{ id: "momento", title: "Momento", url: "https://momento.dynacom.dev/embed/panel" }],
+        panelsLoaded: true,
+      });
+      if (refs[0]) refs[0].current = { contentWindow: iframeWin };
+      if (refs[1]) refs[1].current = iframeWin;
+      for (const e of effects) {
+        if (e.dirty) {
+          e.cleanup?.();
+          e.dirty = false;
+          const c = e.fn();
+          e.cleanup = typeof c === "function" ? c : null;
+        }
+      }
+    };
+
+    render();
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].msg.cssVars["--background"], "#161616");
+
+    // Switch dark theme -> true-black theme (both are "dark"!).
+    activeThemeId = "true-black";
+    activeBg = "#000000";
+    mutationCb?.();
+    assert.equal(notifications, 1);
+    assert.equal(store.getRevision(), rev0 + 1);
+    assert.equal(store.getSnapshot(), "dark");
+
+    render();
+    assert.equal(posted.length, 2);
+    assert.equal(posted[1].msg.cssVars["--background"], "#000000");
+    unsub();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
 });

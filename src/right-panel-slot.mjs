@@ -2,6 +2,7 @@ import {
   ALLOWED_WIDGET_SCOPES,
   RIGHT_PANELS_STORAGE_KEY,
   RUNTIME_CONFIG_PATH,
+  SAFE_ICON_URL_PATTERN,
   WIDGET_PROTOCOL,
   buildComposerResultMessage,
   claimComposerMessageEvent,
@@ -345,27 +346,119 @@ export function useConfiguredRightPanels({
   );
 }
 
-export function createRightPanelSurfaceIcon(jsxs, jsx) {
+function isSafeRightPanelIconUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return false;
+  const trimmed = rawUrl.trim();
+  return trimmed.length > 0 && SAFE_ICON_URL_PATTERN.test(trimmed);
+}
+
+export function resolveRightPanelIconUrl(panel, configuredPanels = null) {
+  if (!panel || typeof panel !== "object") return null;
+
+  const targetId = typeof panel.panelId === "string" && panel.panelId
+    ? panel.panelId
+    : typeof panel.id === "string"
+      ? panel.id.replace(/^custom-panel:/, "")
+      : null;
+  let configured = null;
+  if (targetId) {
+    const list = Array.isArray(configuredPanels)
+      ? configuredPanels
+      : mergeRightPanelLists(cachedRemotePanels ?? [], loadRightPanelsFromGlobals());
+    configured = list.find((entry) => entry.id === targetId) ?? null;
+  }
+
+  if (configured) {
+    if (isSafeRightPanelIconUrl(configured.iconUrl)) return configured.iconUrl.trim();
+    if (isSafeRightPanelIconUrl(configured.icon)) return configured.icon.trim();
+  }
+  if (isSafeRightPanelIconUrl(panel.iconUrl)) return panel.iconUrl.trim();
+  if (isSafeRightPanelIconUrl(panel.icon)) return panel.icon.trim();
+
+  const urlSource = (configured && typeof configured.url === "string" && configured.url.trim())
+    ? configured.url.trim()
+    : (typeof panel.url === "string" && panel.url.trim() ? panel.url.trim() : null);
+  if (urlSource) {
+    try {
+      const parsed = new URL(urlSource);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return `${parsed.origin}/favicon.svg`;
+      }
+    } catch {
+      // Fall back to default SVG icon.
+    }
+  }
+  return null;
+}
+
+function renderDefaultRightPanelSvg(jsxs, jsx, className, style = undefined) {
+  return jsxs("svg", {
+    xmlns: "http://www.w3.org/2000/svg",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 2,
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": true,
+    className,
+    ...(style ? { style } : {}),
+    children: [
+      jsx("rect", { width: "18", height: "18", x: "3", y: "3", rx: "2" }),
+      jsx("path", { d: "M15 3v18" }),
+      jsx("path", { d: "M8 9h3" }),
+      jsx("path", { d: "M8 14h3" }),
+    ],
+  });
+}
+
+export function createRightPanelSurfaceIcon(jsxs, jsx, boundPanel = null) {
   return function RightPanelSurfaceIcon(props = {}) {
     const className = props?.className ?? "size-4 shrink-0";
-    return jsxs("svg", {
-      xmlns: "http://www.w3.org/2000/svg",
-      viewBox: "0 0 24 24",
-      fill: "none",
-      stroke: "currentColor",
-      strokeWidth: 2,
-      strokeLinecap: "round",
-      strokeLinejoin: "round",
-      "aria-hidden": true,
-      className,
-      children: [
-        jsx("rect", { width: "18", height: "18", x: "3", y: "3", rx: "2" }),
-        jsx("path", { d: "M15 3v18" }),
-        jsx("path", { d: "M8 9h3" }),
-        jsx("path", { d: "M8 14h3" }),
-      ],
-    });
+    const iconUrl = resolveRightPanelIconUrl(props?.panel ?? boundPanel, props?.configuredPanels ?? null);
+    if (iconUrl) {
+      return jsxs("span", {
+        className: "inline-flex items-center justify-center shrink-0",
+        "aria-hidden": true,
+        children: [
+          jsx("img", {
+            src: iconUrl,
+            alt: "",
+            "aria-hidden": true,
+            decoding: "async",
+            referrerPolicy: "no-referrer",
+            className: `${className} rounded-[3px] object-contain`,
+            onError: (event) => {
+              const img = event?.currentTarget;
+              if (!img) return;
+              img.style.display = "none";
+              if (img.nextElementSibling) {
+                img.nextElementSibling.style.display = "";
+              }
+            },
+          }),
+          renderDefaultRightPanelSvg(jsxs, jsx, className, { display: "none" }),
+        ],
+      });
+    }
+    return renderDefaultRightPanelSvg(jsxs, jsx, className);
   };
+}
+
+const cachedPanelIconComponents = new Map();
+
+export function getRightPanelIconComponent(jsxs, jsx, panel) {
+  const iconUrl = resolveRightPanelIconUrl(panel);
+  const key = `${panel?.id ?? ""}\0${iconUrl ?? ""}`;
+  let comp = cachedPanelIconComponents.get(key);
+  if (!comp) {
+    comp = createRightPanelSurfaceIcon(jsxs, jsx, panel);
+    if (cachedPanelIconComponents.size > 64) {
+      cachedPanelIconComponents.clear();
+    }
+    cachedPanelIconComponents.set(key, comp);
+  }
+  return comp;
 }
 
 export function RightPanelSurfaceFrame({
@@ -396,11 +489,15 @@ export function RightPanelSurfaceFrame({
     ? React.useCallback((listener) => themeStore.subscribe(listener), [themeStore])
     : (listener) => themeStore.subscribe(listener);
   const getThemeSnapshot = typeof React.useCallback === "function"
-    ? React.useCallback(() => themeStore.getSnapshot(), [themeStore])
-    : () => themeStore.getSnapshot();
-  const storeTheme = typeof React.useSyncExternalStore === "function"
+    ? React.useCallback(
+      () => `${themeStore.getSnapshot()}:${themeStore.getRevision?.() ?? 0}`,
+      [themeStore],
+    )
+    : () => `${themeStore.getSnapshot()}:${themeStore.getRevision?.() ?? 0}`;
+  const storeThemeSnapshot = typeof React.useSyncExternalStore === "function"
     ? React.useSyncExternalStore(subscribeTheme, getThemeSnapshot, getThemeSnapshot)
-    : themeStore.getSnapshot();
+    : `${themeStore.getSnapshot()}:${themeStore.getRevision?.() ?? 0}`;
+  const storeTheme = storeThemeSnapshot.startsWith("light:") ? "light" : "dark";
 
   const iframeRef = React.useRef(null);
   const iframeWindowRef = React.useRef(null);
@@ -436,7 +533,7 @@ export function RightPanelSurfaceFrame({
       theme: effectiveTheme,
       cssVars,
     });
-  }, [activePanel?.id, panelId, scope, effectiveProjectKey, threadId, effectiveTheme]);
+  }, [activePanel?.id, panelId, scope, effectiveProjectKey, threadId, effectiveTheme, storeThemeSnapshot]);
 
   const resolvedPanel = React.useMemo(() => {
     if (!activePanel) return null;

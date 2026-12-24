@@ -46,7 +46,13 @@ export const MAX_PROCESSED_DIRECTIVES = 500;
 export const MAX_EMBED_STATE_CACHE_ENTRIES = 200;
 export const DEFAULT_UNTAGGED_STATE_GRACE_MS = 1500;
 export const HOST_THEME_CSS_VARS = Object.freeze([
+  "--background",
   "--card",
+  "--popover",
+  "--muted",
+  "--secondary",
+  "--sidebar",
+  "--sidebar-border",
   "--surface-2",
   "--border",
   "--foreground",
@@ -408,19 +414,33 @@ export function detectDocumentTheme(
   return "dark";
 }
 
+function computeThemeSignature(theme, documentImpl, windowImpl) {
+  const root = documentImpl?.documentElement ?? null;
+  const themeId = root?.getAttribute?.("data-theme-id") ?? "";
+  const dataTheme = root?.getAttribute?.("data-theme") ?? "";
+  const className = typeof root?.className === "string" ? root.className : "";
+  const cssVars = readHostThemeCssVars(documentImpl, windowImpl);
+  return `${theme}\0${themeId}\0${dataTheme}\0${className}\0${JSON.stringify(cssVars)}`;
+}
+
 export function createThemeStore({
   documentImpl = globalThis.document ?? null,
   windowImpl = globalThis.window ?? null,
 } = {}) {
   let theme = detectDocumentTheme(documentImpl, windowImpl);
+  let signature = computeThemeSignature(theme, documentImpl, windowImpl);
+  let revision = 0;
   const listeners = new Set();
   let observer = null;
   let mediaQuery = null;
 
   function sync() {
     const next = detectDocumentTheme(documentImpl, windowImpl);
-    if (next === theme) return;
+    const nextSignature = computeThemeSignature(next, documentImpl, windowImpl);
+    if (next === theme && nextSignature === signature) return;
     theme = next;
+    signature = nextSignature;
+    revision += 1;
     for (const listener of listeners) listener();
   }
 
@@ -430,7 +450,7 @@ export function createThemeStore({
     const ObserverCtor = windowImpl?.MutationObserver ?? globalThis.MutationObserver;
     if (root && typeof ObserverCtor === "function") {
       observer = new ObserverCtor(sync);
-      observer.observe(root, { attributes: true, attributeFilter: ["class", "data-theme", "data-theme-id"] });
+      observer.observe(root, { attributes: true, attributeFilter: ["class", "style", "data-theme", "data-theme-id"] });
     }
     if (typeof windowImpl?.matchMedia === "function") {
       try {
@@ -463,7 +483,11 @@ export function createThemeStore({
     return theme;
   }
 
-  return { subscribe, getSnapshot, sync };
+  function getRevision() {
+    return revision;
+  }
+
+  return { subscribe, getSnapshot, getRevision, sync };
 }
 
 function resolveOwningChatKey(source, documentImpl) {
@@ -1657,6 +1681,7 @@ function EmbedWidgetFrame({
   }, [voiceDockStore]);
 
   const hostCssVars = readHostThemeCssVars();
+  const hostCssVarsKey = JSON.stringify(hostCssVars);
   const explicitUrlScope = resolveExplicitUrlScope(widget);
   const effectiveExpanded = isSwitchingDefaultChat ? false : state.expanded;
   const contextPayload = {
@@ -1701,6 +1726,7 @@ function EmbedWidgetFrame({
     context.threadTitle,
     context.scope,
     context.theme,
+    hostCssVarsKey,
     maxHeight,
   ]);
 
@@ -2202,8 +2228,12 @@ export function WarmComposerEmbedLayer({
   const defaultWidgets = useSyncExternalStore(subscribeConfig, getConfigSnapshot, getConfigSnapshot);
 
   const subscribeTheme = useCallback((listener) => themeStore.subscribe(listener), [themeStore]);
-  const getThemeSnapshot = useCallback(() => themeStore.getSnapshot(), [themeStore]);
-  const theme = useSyncExternalStore(subscribeTheme, getThemeSnapshot, getThemeSnapshot);
+  const getThemeSnapshot = useCallback(
+    () => `${themeStore.getSnapshot()}:${themeStore.getRevision?.() ?? 0}`,
+    [themeStore],
+  );
+  const themeSnapshot = useSyncExternalStore(subscribeTheme, getThemeSnapshot, getThemeSnapshot);
+  const theme = themeSnapshot.startsWith("light:") ? "light" : "dark";
 
   const subscribeRegistry = useCallback(
     (listener) => (warmEmbedRegistry?.subscribe ? warmEmbedRegistry.subscribe(listener) : () => {}),
@@ -2391,8 +2421,12 @@ export function ComposerWidgetSlot({
   const useLayoutEffectHook = React.useLayoutEffect ?? useEffect;
 
   const subscribeTheme = useCallback((listener) => themeStore.subscribe(listener), [themeStore]);
-  const getThemeSnapshot = useCallback(() => themeStore.getSnapshot(), [themeStore]);
-  const theme = useSyncExternalStore(subscribeTheme, getThemeSnapshot, getThemeSnapshot);
+  const getThemeSnapshot = useCallback(
+    () => `${themeStore.getSnapshot()}:${themeStore.getRevision?.() ?? 0}`,
+    [themeStore],
+  );
+  const themeSnapshot = useSyncExternalStore(subscribeTheme, getThemeSnapshot, getThemeSnapshot);
+  const theme = themeSnapshot.startsWith("light:") ? "light" : "dark";
 
   const subscribePinned = useCallback((listener) => pinnedStore.subscribe(listener), [pinnedStore]);
   const getPinnedSnapshot = useCallback(() => pinnedStore.getForChat(chatKey), [pinnedStore, chatKey]);

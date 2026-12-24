@@ -1043,6 +1043,7 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('`custom-panel`', patched_store)
         self.assertIn('openCustomPanel:(t,n)=>', patched_store)
         self.assertIn('if(e.kind===`custom-panel`){', patched_store)
+        self.assertIn('iconUrl', patched_store)
         self.assertIn(
             'import {beginActiveVoiceSession,endActiveVoiceSession,hasActiveVoiceSessionTarget,notifyActiveVoiceSessionState,routeActiveVoiceTranscript} from "./voice-dock.mjs";',
             patched_store,
