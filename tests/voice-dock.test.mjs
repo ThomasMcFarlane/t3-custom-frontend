@@ -13,7 +13,10 @@ import {
 } from "../src/voice-dock.mjs";
 import {
   ComposerWidgetSlot,
+  VOICE_JOIN_MEDIA_QUERY,
+  buildWidgetContextMessage,
   createEmbedWidgetStateCache,
+  createViewportJoinStore,
   handleEmbedWidgetMessage,
   normalisePinnedWidget,
   parseWidgetStateMessage,
@@ -1254,4 +1257,218 @@ test("mo-hp8quu: ComposerWidgetSlot sets data-voice-joined only for sole collaps
   const css = fs.readFileSync(path.resolve("src/composer-widget-slot.css"), "utf8");
   assert.match(css, /@media \(min-width: 481px\)\s*\{[\s\S]*data-voice-joined="true"[\s\S]*--t3-joined-pill-width/);
   assert.doesNotMatch(css, /\[data-has-widgets="true"\]\[data-has-expanded="false"\] \.t3-composer-voice-dock/);
+});
+
+test("mo-d0s0t9: buildWidgetContextMessage and createViewportJoinStore track host min-width: 481px", () => {
+  assert.equal(buildWidgetContextMessage().voiceJoined, false);
+  assert.equal(buildWidgetContextMessage({ voiceJoined: true }).voiceJoined, true);
+  assert.equal(buildWidgetContextMessage({ voiceJoined: 0 }).voiceJoined, false);
+
+  // matchMedia path
+  let matches = true;
+  const mqListeners = new Set();
+  const fakeWindow = {
+    matchMedia(query) {
+      assert.equal(query, VOICE_JOIN_MEDIA_QUERY);
+      return {
+        get matches() {
+          return matches;
+        },
+        addEventListener(type, fn) {
+          if (type === "change") mqListeners.add(fn);
+        },
+        removeEventListener(type, fn) {
+          if (type === "change") mqListeners.delete(fn);
+        },
+      };
+    },
+  };
+  const store = createViewportJoinStore({ windowImpl: fakeWindow });
+  assert.equal(store.getSnapshot(), true);
+  let notifications = 0;
+  const unsub = store.subscribe(() => {
+    notifications += 1;
+  });
+  assert.equal(mqListeners.size, 1);
+
+  matches = false;
+  for (const fn of mqListeners) fn();
+  assert.equal(store.getSnapshot(), false);
+  assert.equal(notifications, 1);
+
+  // Same value does not notify again
+  for (const fn of mqListeners) fn();
+  assert.equal(notifications, 1);
+
+  matches = true;
+  for (const fn of mqListeners) fn();
+  assert.equal(store.getSnapshot(), true);
+  assert.equal(notifications, 2);
+
+  unsub();
+  assert.equal(mqListeners.size, 0);
+
+  // innerWidth + resize fallback when matchMedia is absent
+  const resizeListeners = new Set();
+  const resizeWindow = {
+    innerWidth: 480,
+    addEventListener(type, fn) {
+      if (type === "resize") resizeListeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === "resize") resizeListeners.delete(fn);
+    },
+  };
+  const fallbackStore = createViewportJoinStore({ windowImpl: resizeWindow });
+  assert.equal(fallbackStore.getSnapshot(), false);
+  const unsubFallback = fallbackStore.subscribe(() => {});
+  assert.equal(resizeListeners.size, 1);
+  resizeWindow.innerWidth = 481;
+  for (const fn of resizeListeners) fn();
+  assert.equal(fallbackStore.getSnapshot(), true);
+  unsubFallback();
+  assert.equal(resizeListeners.size, 0);
+});
+
+test("mo-d0s0t9: ComposerWidgetSlot propagates host-viewport-gated voiceJoined without waiting for pillWidth", () => {
+  const React = {
+    useCallback: (fn) => fn,
+    useEffect: (fn) => fn(),
+    useLayoutEffect: (fn) => fn(),
+    useRef: (initial) => ({ current: initial }),
+    useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
+    useSyncExternalStore: (_sub, getSnap) => getSnap(),
+  };
+  const jsx = (type, props, key) => ({ type, props, key });
+  const defaultWidget = {
+    widgetId: "momento-feed",
+    kind: "url",
+    url: "https://momento.dynacom.dev/embed/pinned-feed",
+    origin: "https://momento.dynacom.dev",
+    isDefault: true,
+    defaultVisible: true,
+    title: "Momento",
+  };
+  const themeStore = {
+    subscribe: () => () => {},
+    getSnapshot: () => "dark",
+    getRevision: () => 0,
+  };
+  const runtimeConfigStore = {
+    subscribe: () => () => {},
+    getSnapshot: () => [defaultWidget],
+  };
+
+  function renderSlot({
+    voiceActive = true,
+    isDesktop = true,
+    cachedState = { visible: true, expanded: false, height: 36, pillWidth: null },
+    pinned = [],
+  } = {}) {
+    const embedStateCache = createEmbedWidgetStateCache();
+    if (cachedState) {
+      embedStateCache.set("hq0:t-1", "momento-feed", cachedState);
+    }
+    const voiceDockStore = {
+      subscribe: () => () => {},
+      getVersion: () => 1,
+      isVoiceDockActive: () => voiceActive,
+      registerDockHost() {},
+    };
+    const viewportJoinStore = {
+      subscribe: () => () => {},
+      getSnapshot: () => isDesktop,
+    };
+    const pinnedStore = {
+      subscribe: () => () => {},
+      getForChat: () => pinned,
+      unpin() {},
+      toggleCollapsed() {},
+    };
+    let registeredSlot = null;
+    const warmEmbedRegistry = {
+      subscribePaneMapping: () => () => {},
+      getPaneIdForChat: () => "pane-1",
+      registerSlot: (_paneId, entry) => {
+        registeredSlot = entry;
+      },
+      unregisterSlot() {},
+      setPlaceholder() {},
+    };
+    const tree = ComposerWidgetSlot({
+      React,
+      jsx,
+      chatKey: "hq0:t-1",
+      threadId: "t-1",
+      environmentId: "hq0",
+      projectKey: "Org/Repo",
+      threadTitle: "Feature",
+      themeStore,
+      pinnedStore,
+      runtimeConfigStore,
+      embedStateCache,
+      warmEmbedRegistry,
+      voiceDockStore,
+      viewportJoinStore,
+    });
+    return { tree, registeredSlot };
+  }
+
+  // 1. Desktop + voice active + sole collapsed default widget, BEFORE pillWidth is reported:
+  // context.voiceJoined is immediately true (no chicken-and-egg deadlock), while DOM waits for pillWidth.
+  const preWidth = renderSlot({
+    voiceActive: true,
+    isDesktop: true,
+    cachedState: { visible: true, expanded: false, height: 36, pillWidth: null },
+  });
+  assert.equal(preWidth.registeredSlot.context.voiceDockActive, true);
+  assert.equal(preWidth.registeredSlot.context.voiceJoined, true);
+  assert.equal(preWidth.tree.props["data-voice-joined"], "false");
+
+  // 2. Once pillWidth arrives on desktop -> both context.voiceJoined and DOM data-voice-joined are true.
+  const desktopJoined = renderSlot({
+    voiceActive: true,
+    isDesktop: true,
+    cachedState: { visible: true, expanded: false, height: 36, pillWidth: 215 },
+  });
+  assert.equal(desktopJoined.registeredSlot.context.voiceJoined, true);
+  assert.equal(desktopJoined.tree.props["data-voice-joined"], "true");
+
+  // 3. Mobile viewport (<= 480px): voiceDockActive stays true, but voiceJoined AND data-voice-joined are false.
+  const mobileUnjoined = renderSlot({
+    voiceActive: true,
+    isDesktop: false,
+    cachedState: { visible: true, expanded: false, height: 36, pillWidth: 215 },
+  });
+  assert.equal(mobileUnjoined.registeredSlot.context.voiceDockActive, true);
+  assert.equal(mobileUnjoined.registeredSlot.context.voiceJoined, false);
+  assert.equal(mobileUnjoined.tree.props["data-voice-joined"], "false");
+  assert.equal(mobileUnjoined.tree.props.children[0].props.style, undefined);
+
+  // 4. Expanded default widget on desktop -> voiceJoined is false.
+  const expanded = renderSlot({
+    voiceActive: true,
+    isDesktop: true,
+    cachedState: { visible: true, expanded: true, height: 320, pillWidth: 215 },
+  });
+  assert.equal(expanded.registeredSlot.context.voiceJoined, false);
+  assert.equal(expanded.tree.props["data-voice-joined"], "false");
+
+  // 5. Pinned card alongside default widget -> voiceJoined is false.
+  const withPinned = renderSlot({
+    voiceActive: true,
+    isDesktop: true,
+    cachedState: { visible: true, expanded: false, height: 36, pillWidth: 215 },
+    pinned: [normalisePinnedWidget({ widgetId: "card-1", html: "<div>Card</div>", title: "Card" })],
+  });
+  assert.equal(withPinned.registeredSlot.context.voiceJoined, false);
+  assert.equal(withPinned.tree.props["data-voice-joined"], "false");
+
+  // 6. Voice dock inactive -> voiceJoined is false.
+  const voiceOff = renderSlot({
+    voiceActive: false,
+    isDesktop: true,
+    cachedState: { visible: true, expanded: false, height: 36, pillWidth: 215 },
+  });
+  assert.equal(voiceOff.registeredSlot.context.voiceJoined, false);
 });
