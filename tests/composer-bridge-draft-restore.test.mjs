@@ -280,3 +280,58 @@ test("mo-ewlmz8 R1 F3: draft(append) while lastSentText is still in composer app
   assert.equal(d.ok, true);
   assert.equal(env.composer.textContent, "orig\nextra note");
 });
+
+test("mo-ewlmz8 R2: cross-thread switch during in-flight, queued, or draft(append) never leaks t1 draft into t2", async () => {
+  // 1. t1 send in flight -> switch to t2 (empty) -> send to t2
+  const env1 = makeAsyncComposerEnv({ initialDraft: "SECRET_T1", clearDelayMs: 40, chatKey: "hq0:t1" });
+  const b1 = createComposerBridge({ documentImpl: env1.doc, windowImpl: env1.win });
+  const p1a = b1.send({ targetChatKey: "hq0:t1", text: "m1", mode: "replace", requestId: "r2-1a" });
+  env1.setChatKey("hq0:t2");
+  env1.composer.textContent = "";
+  env1.composer.innerText = "";
+  const p1b = b1.send({ targetChatKey: "hq0:t2", text: "m2", mode: "replace", requestId: "r2-1b" });
+  const [, r1b] = await Promise.all([p1a, p1b]);
+  assert.equal(r1b.ok, true);
+  await sleep(140);
+  assert.equal(env1.composer.textContent, "");
+
+  // 2. t1 send in flight -> switch to t2 (holding T2_DRAFT) -> send to t2 -> keeps T2_DRAFT
+  const env2 = makeAsyncComposerEnv({ initialDraft: "SECRET_T1", clearDelayMs: 40, chatKey: "hq0:t1" });
+  const b2 = createComposerBridge({ documentImpl: env2.doc, windowImpl: env2.win });
+  const p2a = b2.send({ targetChatKey: "hq0:t1", text: "m1", mode: "replace", requestId: "r2-2a" });
+  env2.setChatKey("hq0:t2");
+  env2.composer.textContent = "T2_DRAFT";
+  env2.composer.innerText = "T2_DRAFT";
+  const p2b = b2.send({ targetChatKey: "hq0:t2", text: "m2", mode: "replace", requestId: "r2-2b" });
+  const [, r2b] = await Promise.all([p2a, p2b]);
+  assert.equal(r2b.ok, true);
+  await sleep(140);
+  assert.equal(env2.composer.textContent, "T2_DRAFT");
+
+  // 3. t1 send1 acked + send2 queued -> switch to t2 -> send to t2 -> no SECRET_T1 leak
+  const env3 = makeAsyncComposerEnv({ initialDraft: "SECRET_T1", clearDelayMs: 40, chatKey: "hq0:t1" });
+  const b3 = createComposerBridge({ documentImpl: env3.doc, windowImpl: env3.win });
+  const p3a = b3.send({ targetChatKey: "hq0:t1", text: "m1", mode: "replace", requestId: "r2-3a" });
+  const p3b = b3.send({ targetChatKey: "hq0:t1", text: "m1b", mode: "replace", requestId: "r2-3b" });
+  await p3a;
+  env3.setChatKey("hq0:t2");
+  env3.composer.textContent = "";
+  env3.composer.innerText = "";
+  const p3c = b3.send({ targetChatKey: "hq0:t2", text: "m2", mode: "replace", requestId: "r2-3c" });
+  const [, r3c] = await Promise.all([p3b, p3c]);
+  assert.equal(r3c.ok, true);
+  await sleep(140);
+  assert.equal(env3.composer.textContent, "");
+
+  // 4. t1 restore pending -> switch to t2 whose composer holds same text as t1's lastSentText -> draft(append) on t2
+  const env4 = makeAsyncComposerEnv({ initialDraft: "SECRET_T1", clearDelayMs: 60, chatKey: "hq0:t1" });
+  const b4 = createComposerBridge({ documentImpl: env4.doc, windowImpl: env4.win });
+  const r4a = await b4.send({ targetChatKey: "hq0:t1", text: "hi", mode: "replace", requestId: "r2-4a" });
+  assert.equal(r4a.ok, true);
+  env4.setChatKey("hq0:t2");
+  env4.composer.textContent = "hi";
+  env4.composer.innerText = "hi";
+  const d4 = b4.draft({ targetChatKey: "hq0:t2", text: "note", mode: "append" });
+  assert.equal(d4.ok, true);
+  assert.equal(env4.composer.textContent, "hi\nnote");
+});

@@ -1385,26 +1385,34 @@ export function createComposerBridge({
     const located = locateComposer(source, targetChatKey);
     if (!located) return { ok: false, error: "composer_not_found" };
 
+    const pinnedChatKey = targetChatKey || getPaneChatKey(located.pane) || null;
     const existingQueue = composerQueues.get(located.composer);
+    const matchingQueue =
+      existingQueue && (existingQueue.pinnedChatKey ?? null) === (pinnedChatKey ?? null)
+        ? existingQueue
+        : null;
+    if (existingQueue && !matchingQueue) {
+      existingQueue.cancelPendingRestore?.();
+    }
     bumpComposerGeneration(located.composer);
     let nextDraft;
     if (
-      existingQueue &&
+      matchingQueue &&
       valid.value.mode === "append" &&
-      String(existingQueue.lastSentText ?? "").trim() &&
+      String(matchingQueue.lastSentText ?? "").trim() &&
       normaliseComparableText(readComposerText(located.composer)) ===
-        normaliseComparableText(existingQueue.lastSentText)
+        normaliseComparableText(matchingQueue.lastSentText)
     ) {
-      const combined = combineText(existingQueue.originalDraft || "", valid.value.text, "append");
+      const combined = combineText(matchingQueue.originalDraft || "", valid.value.text, "append");
       nextDraft = applyComposerText(located.composer, combined, "replace", windowImpl);
     } else {
       nextDraft = applyComposerText(located.composer, valid.value.text, valid.value.mode, windowImpl);
     }
-    if (existingQueue) {
-      existingQueue.draftOverwritten = true;
-      existingQueue.originalDraft = nextDraft;
-      existingQueue.shouldRestoreDraft = Boolean(existingQueue.originalDraft.trim());
-      existingQueue.cancelPendingRestore?.();
+    if (matchingQueue) {
+      matchingQueue.draftOverwritten = true;
+      matchingQueue.originalDraft = nextDraft;
+      matchingQueue.shouldRestoreDraft = Boolean(matchingQueue.originalDraft.trim());
+      matchingQueue.cancelPendingRestore?.();
     }
     return { ok: true, action: "draft" };
   }
@@ -1553,25 +1561,31 @@ export function createComposerBridge({
     }
 
     const existingQueue = composerQueues.get(located.composer);
+    const sameChatQueue =
+      existingQueue && (existingQueue.pinnedChatKey ?? null) === (pinnedChatKey ?? null)
+        ? existingQueue
+        : null;
+    if (existingQueue && !sameChatQueue) {
+      existingQueue.cancelPendingRestore?.();
+    }
     const canInheritRestoreQueue = Boolean(
-      existingQueue &&
-      existingQueue.pendingCount === 0 &&
-      existingQueue.restorePending &&
-      (existingQueue.pinnedChatKey ?? null) === (pinnedChatKey ?? null) &&
+      sameChatQueue &&
+      sameChatQueue.pendingCount === 0 &&
+      sameChatQueue.restorePending &&
       (() => {
         const currentText = readComposerText(located.composer).trim();
         if (!currentText) return true;
-        const lastSent = String(existingQueue.lastSentText ?? "").trim();
+        const lastSent = String(sameChatQueue.lastSentText ?? "").trim();
         return Boolean(lastSent) && normaliseComparableText(currentText) === normaliseComparableText(lastSent);
       })(),
     );
-    if (existingQueue && existingQueue.pendingCount === 0 && existingQueue.restorePending && !canInheritRestoreQueue) {
-      existingQueue.cancelPendingRestore?.();
+    if (sameChatQueue && sameChatQueue.pendingCount === 0 && sameChatQueue.restorePending && !canInheritRestoreQueue) {
+      sameChatQueue.cancelPendingRestore?.();
     }
-    if (existingQueue && (existingQueue.pendingCount > 0 || canInheritRestoreQueue)) {
-      existingQueue.pendingCount += 1;
-      existingQueue.cancelPendingRestore?.();
-      const prevTail = existingQueue.tail ?? Promise.resolve();
+    if (sameChatQueue && (sameChatQueue.pendingCount > 0 || canInheritRestoreQueue)) {
+      sameChatQueue.pendingCount += 1;
+      sameChatQueue.cancelPendingRestore?.();
+      const prevTail = sameChatQueue.tail ?? Promise.resolve();
       const chained = prevTail
         .catch(() => {})
         .then(async () => {
@@ -1580,28 +1594,28 @@ export function createComposerBridge({
             : located;
           if (!freshLocated || !isComposerAttached(freshLocated.composer, freshLocated.pane, documentImpl, pinnedChatKey)) {
             forgetSendId(valid.value.requestId);
-            restoreHiddenPaneDraftIfNeeded(located, pinnedChatKey, existingQueue);
+            restoreHiddenPaneDraftIfNeeded(located, pinnedChatKey, sameChatQueue);
             return { ok: false, error: "composer_not_found" };
           }
-          if (!existingQueue.draftOverwritten) {
+          if (!sameChatQueue.draftOverwritten) {
             await waitForComposerClear(
               freshLocated.composer,
               250,
-              () => !isComposerAttached(freshLocated.composer, freshLocated.pane, documentImpl, pinnedChatKey) || existingQueue.draftOverwritten,
+              () => !isComposerAttached(freshLocated.composer, freshLocated.pane, documentImpl, pinnedChatKey) || sameChatQueue.draftOverwritten,
             );
           }
           if (!isComposerAttached(freshLocated.composer, freshLocated.pane, documentImpl, pinnedChatKey)) {
             forgetSendId(valid.value.requestId);
-            restoreHiddenPaneDraftIfNeeded(located, pinnedChatKey, existingQueue);
+            restoreHiddenPaneDraftIfNeeded(located, pinnedChatKey, sameChatQueue);
             return { ok: false, error: "composer_not_found" };
           }
-          return executeSendNow(freshLocated, valid, existingQueue, pinnedChatKey);
+          return executeSendNow(freshLocated, valid, sameChatQueue, pinnedChatKey);
         })
         .finally(() => {
-          existingQueue.pendingCount -= 1;
-          maybeReleaseQueue(located.composer, existingQueue);
+          sameChatQueue.pendingCount -= 1;
+          maybeReleaseQueue(located.composer, sameChatQueue);
         });
-      existingQueue.tail = chained;
+      sameChatQueue.tail = chained;
       return chained;
     }
 
