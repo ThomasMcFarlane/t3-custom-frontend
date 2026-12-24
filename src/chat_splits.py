@@ -259,6 +259,7 @@ def patch_chat(code: str) -> str:
     # Expose projectsAtom and project-favicon helpers to ComposerWidgetSlot so
     # bottom-pill widgets receive live human-readable thread titles and project icons.
     code = _inject_named_import(code, PIERRE_IMPORT_RE, "db", "trialSlotProjects", "PierreEntryIcon")
+    code = _inject_named_import(code, PIERRE_IMPORT_RE, "Mb", "trialSlotThreads", "PierreEntryIcon")
     code = _inject_named_import(code, OWNER_IMPORT_RE, "qa", "trialSlotFaviconCache", "ownerWindow")
     code = _inject_named_import(code, OWNER_IMPORT_RE, "Zr", "trialSlotFaviconAtom", "ownerWindow")
     # fC is ThreadRouteView. Workspace views let the workspace own navigation.
@@ -349,7 +350,7 @@ def patch_chat(code: str) -> str:
         'projectKey:po?.repositoryIdentity?.nameWithOwner??po?.repositoryIdentity?.slug??null,'
         'projectName:po?.title??null,threadTitle:qr?.title??null,'
         'activeProject:po??null,projectsAtom:trialSlotProjects.projectsAtom,'
-        'threadShellsAtom:Ug.threadShellsAtom,useAtomValue:hu,'
+        'threadShellsAtom:trialSlotThreads.threadShellsAtom,useAtomValue:hu,'
         'faviconCache:trialSlotFaviconCache,faviconAtomFamily:trialSlotFaviconAtom,atomRegistry:Sa}),Mv,qv,Yv]}),'
         't[779]=Tu,t[780]=jv,t[781]=Mv,t[782]=qv,'
         't[901]=O,t[902]=a,t[903]=o,t[904]=ys,t[905]=po,t[906]=qr,t[783]=Xv):Xv=t[783]',

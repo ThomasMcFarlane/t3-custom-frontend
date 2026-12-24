@@ -1344,9 +1344,83 @@ assert.equal(toggles, 2);
         self.assertIn('trialVoiceActiveDockHost?(0,CE.createPortal)(Su,trialVoiceActiveDockHost):_u?', patched)
         # Live atom metadata & project favicons wired to ComposerWidgetSlot
         self.assertIn('db as trialSlotProjects', patched)
+        self.assertIn('Mb as trialSlotThreads', patched)
         self.assertIn('qa as trialSlotFaviconCache', patched)
         self.assertIn('Zr as trialSlotFaviconAtom', patched)
-        self.assertIn('projectsAtom:trialSlotProjects.projectsAtom,threadShellsAtom:Ug.threadShellsAtom,useAtomValue:hu,', patched)
+        self.assertIn('projectsAtom:trialSlotProjects.projectsAtom,threadShellsAtom:trialSlotThreads.threadShellsAtom,useAtomValue:hu,', patched)
+
+    def test_mo_g3mzez_chat_view_slot_props_not_shadowed_by_local_ug(self):
+        """Regression guard: ChatView (HR) declares a local `Ug` skills array that
+        shadows `import{Mb as Ug}` in upstream 0.1.17. Every imported identifier
+        passed to ComposerWidgetSlot must resolve to an unshadowed binding."""
+        import re
+
+        chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_shadow")
+        sample_chat = (
+            'import{Mb as Ug,db as Xx}from"./PierreEntryIcon-D4B9lXOK.js";'
+            'import{Sa}from"./ownerWindow-abc123.js";'
+            'function fC(e){let t=(0,Q.c)(82),{target:n,background:r}=e;'
+            't[32]!==n.kind||t[33]!==n.threadRef?(!i&&!s&&a({to:`/`,replace:!0}),t[33]=n.threadRef,t[34]=K):K=t[34];'
+            'let q;t[72]!==i||t[73]!==ne?q=1:q=2;return q}'
+            'function HR(e){let t=(0,Q.c)(901),'
+            '{reserveTitleBarControlInset:l,forceExpandedMobileComposer:u,embedded:d}=e;'
+            'let Ug=sc?Po(sc,ys,Vg):kR;'
+            'threadId:n.threadRef.threadId,routeKind:`server`},e),t[68];'
+            'B5(ia,Hn,!_,Or.terminalOpen);'
+            'vf=()=>_||y?void 0:Ep(mf);'
+            'e=null,t.querySelector(`[data-mcp-app-fullscreen]`)!==null;'
+            'z5(_?null:Ji,we);function z5(e,t){'
+            'if(r.current=0,Y0(i)||O3(e.target)||Sy(i.document)!==null||M0(i.document)||t.current?.isModelPickerOpen())return;}'
+            'xT({enabled:1});'
+            'if(Wc(t.target)&&t.target.closest(`[data-keybinding-capture]`))return;'
+            'if(t.key!==`Escape`||!n&&!e.enabled)return;'
+            't[779]!==Tu||t[780]!==jv||t[781]!==Mv||t[782]!==qv?'
+            '(Xv=(0,$.jsxs)(`div`,{ref:Tu,className:`relative z-10`,style:jv,children:[Mv,qv,Yv]}),'
+            't[779]=Tu,t[780]=jv,t[781]=Mv,t[782]=qv,t[783]=Xv):Xv=t[783];'
+            'let f0=d0;if(!qr){return null}'
+            'let p0=ia?(0,$.jsx)(Tw,{surface:$a,x:1}):null;'
+            'onAddSideChat:u_?x_:void 0,'
+            'case`subagents`:{let e;t[96]===r?e=t[97]:(e=xo(r),t[96]=r,t[97]=e);}'
+            'var vM=(0,Z.memo)(function(e){let t=(0,Q.c)(1445),n=mu();'
+            'let Su=xu,Cu=Gl.state.phase===`idle`?Gl.download??null:null,wu=Gl.available||Cu||Gl.busyElsewhere,Tu;'
+            't[514]!==Ll||t[515]!==fu||t[516]!==wu||t[517]!==Cu||t[518]!==Gl?'
+            '(Tu=wu||Gl.state.phase===`error`?(0,$.jsxs)($.Fragment,{children:['
+            '(0,$.jsx)(fx,{state:Gl.state,download:Cu,disabled:Ll||!Gl.available&&Gl.state.errorAction!==`settings`,'
+            'onStart:()=>void Gl.start(),onCancel:()=>Gl.cancel(),onCancelDownload:()=>void Gl.setup.cancelDownload(),'
+            'onSkipPostProcessing:()=>Gl.skipPostProcessing()}),null]}):null,'
+            't[514]=Ll,t[515]=fu,t[516]=wu,t[517]=Cu,t[518]=Gl,t[519]=Tu):Tu=t[519];'
+            'let Xm;t[1142]!==cu||t[1143]!==Su||t[1144]!==_u?(Xm=Su===null||cu?null:_u?(0,CE.createPortal)(Su,_u):(0,$.jsx)(`div`,{className:`relative`,children:Su}),t[1142]=cu,t[1143]=Su,t[1144]=_u,t[1145]=Xm):Xm=t[1145];'
+            'return Xm});'
+            't[101]=we):we=t[101],we});function nP(e){}'
+        )
+        patched = chat_splits.patch_chat(sample_chat)
+        hr_body = patched[patched.index("function HR(e){"):]
+        slot_call = re.search(r"\(0,\$\.jsx\)\(ComposerWidgetSlot,\{([^}]+)\}\)", hr_body)
+        self.assertIsNotNone(slot_call)
+        props_text = slot_call.group(1)
+        local_decls = set(
+            re.findall(r"(?:let|const|var)\s+([A-Za-z_$][\w$]*)\s*=", hr_body[: slot_call.start()])
+        )
+        for stmt in re.findall(r"(?:let|const|var)\s+([^;]+);", hr_body[: slot_call.start()]):
+            local_decls.update(re.findall(r"(?:^|,)\s*([A-Za-z_$][\w$]*)\s*=", stmt))
+        self.assertIn("Ug", local_decls)
+
+        for prop_name in (
+            "projectsAtom",
+            "threadShellsAtom",
+            "useAtomValue",
+            "faviconCache",
+            "faviconAtomFamily",
+            "atomRegistry",
+        ):
+            m = re.search(rf"\b{prop_name}:([A-Za-z_$][\w$]*)", props_text)
+            self.assertIsNotNone(m, f"Missing prop {prop_name} in ComposerWidgetSlot call")
+            root_ident = m.group(1)
+            self.assertNotIn(
+                root_ident,
+                local_decls,
+                f"Prop {prop_name} references locally shadowed identifier {root_ident!r}",
+            )
 
     def test_mo_xaky5p_voice_dock_css_and_strict_anchors(self):
         chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_voice_dock")

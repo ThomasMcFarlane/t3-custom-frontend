@@ -449,14 +449,14 @@ export function buildProjectIconsMetadata(
     }
   }
 
-  // Pass 1: exact owner/repo slugs always win.
+  // Pass 1: primary canonical owner/repo slug always wins (avoid duplicating
+  // multi-KB icon URIs across secondary aliases).
   for (const entry of resolvedEntries) {
-    for (const slug of entry.slugs) {
-      if (!Object.prototype.hasOwnProperty.call(projectIcons, slug)) {
-        projectIcons[slug] = entry.iconUrl;
-        projectIconsLower.set(slug.toLowerCase(), entry.iconUrl);
-        iconCount += 1;
-      }
+    const primarySlug = entry.slugs[0];
+    if (primarySlug && !Object.prototype.hasOwnProperty.call(projectIcons, primarySlug)) {
+      projectIcons[primarySlug] = entry.iconUrl;
+      projectIconsLower.set(primarySlug.toLowerCase(), entry.iconUrl);
+      iconCount += 1;
     }
   }
 
@@ -480,11 +480,15 @@ export function buildProjectIconsMetadata(
   });
   if (!projectIconUrl && typeof activeProjectKey === "string" && activeProjectKey.trim()) {
     const trimmedKey = activeProjectKey.trim();
-    projectIconUrl = projectIcons[trimmedKey] ?? projectIconsLower.get(trimmedKey.toLowerCase()) ?? null;
+    projectIconUrl = (Object.prototype.hasOwnProperty.call(projectIcons, trimmedKey) ? projectIcons[trimmedKey] : null)
+      ?? projectIconsLower.get(trimmedKey.toLowerCase())
+      ?? null;
   }
   if (!projectIconUrl && typeof activeProjectName === "string" && activeProjectName.trim()) {
     const trimmedName = activeProjectName.trim();
-    projectIconUrl = projectIcons[trimmedName] ?? projectIconsLower.get(trimmedName.toLowerCase()) ?? null;
+    projectIconUrl = (Object.prototype.hasOwnProperty.call(projectIcons, trimmedName) ? projectIcons[trimmedName] : null)
+      ?? projectIconsLower.get(trimmedName.toLowerCase())
+      ?? null;
   }
 
   return {
@@ -2046,7 +2050,7 @@ function buildDefaultEmbedState(widget) {
   };
 }
 
-function EmbedWidgetFrame({
+export function EmbedWidgetFrame({
   React,
   jsx,
   widget,
@@ -2270,17 +2274,29 @@ function EmbedWidgetFrame({
   const effectiveVoiceJoined = effectiveVoiceJoinMode !== "none";
   const pinnedWidgetIds = Array.isArray(context.pinnedWidgetIds) ? context.pinnedWidgetIds : null;
   const pinnedWidgetIdsKey = pinnedWidgetIds ? pinnedWidgetIds.join("\0") : "";
-  const threadTitlesSignature = typeof context.threadTitlesSignature === "string"
-    ? context.threadTitlesSignature
-    : serialiseStringRecordSignature(context.threadTitles);
-  const projectIconsSignature = typeof context.projectIconsSignature === "string"
-    ? context.projectIconsSignature
-    : serialiseStringRecordSignature(context.projectIcons);
+  const useMemoHook = typeof React?.useMemo === "function" ? React.useMemo : (fn) => fn();
+  const scopedThreadTitles = widget.isDefault ? context.threadTitles : null;
+  const scopedProjectIcons = widget.isDefault ? context.projectIcons : null;
+  const threadTitlesSignature = widget.isDefault
+    ? (typeof context.threadTitlesSignature === "string"
+      ? context.threadTitlesSignature
+      : serialiseStringRecordSignature(scopedThreadTitles))
+    : "";
+  const projectIconsSignature = widget.isDefault
+    ? (typeof context.projectIconsSignature === "string"
+      ? context.projectIconsSignature
+      : serialiseStringRecordSignature(scopedProjectIcons))
+    : "";
+  const threadProjectMetaSignature = widget.isDefault && typeof context.threadProjectMetaSignature === "string"
+    ? context.threadProjectMetaSignature
+    : "";
   const isPinnedWidget = !widget.isDefault
     || Boolean(pinnedWidgetIds && pinnedWidgetIds.includes(widget.widgetId));
-  const contextPayload = {
+  const contextPayload = useMemoHook(() => ({
     ...buildWidgetContextMessage({
       ...context,
+      threadTitles: scopedThreadTitles,
+      projectIcons: scopedProjectIcons,
       expanded: effectiveExpanded,
       maxHeight,
       voiceSupported: Boolean(widget.isDefault),
@@ -2292,7 +2308,30 @@ function EmbedWidgetFrame({
       cssVars: hostCssVars,
     }),
     ...(explicitUrlScope ? { scope: explicitUrlScope } : {}),
-  };
+  }), [
+    widget.isDefault,
+    context.chatKey,
+    context.threadId,
+    context.environmentId,
+    context.workspacePath,
+    context.projectKey,
+    context.projectName,
+    context.projectIconUrl,
+    context.threadTitle,
+    context.scope,
+    context.theme,
+    context.voiceDockActive,
+    threadTitlesSignature,
+    projectIconsSignature,
+    effectiveExpanded,
+    maxHeight,
+    effectiveVoiceJoined,
+    effectiveVoiceJoinMode,
+    pinnedWidgetIdsKey,
+    isPinnedWidget,
+    hostCssVarsKey,
+    explicitUrlScope,
+  ]);
   const latestPayloadRef = useRef(contextPayload);
   latestPayloadRef.current = contextPayload;
   const latestApprovalContextRef = useRef(context);
@@ -2369,6 +2408,7 @@ function EmbedWidgetFrame({
     context.threadTitle,
     threadTitlesSignature,
     projectIconsSignature,
+    threadProjectMetaSignature,
     hostApprovalsStore,
     postHostApprovals,
   ]);
@@ -3432,11 +3472,15 @@ export function ComposerWidgetSlot({
     explicitProjectIconUrl,
   ]);
 
-  const threadProjectMeta = useMemoHook(() => {
+  const {
+    threadProjectMeta,
+    threadProjectMetaSignature,
+  } = useMemoHook(() => {
     const map = new Map();
     if (!Array.isArray(threadShells) || threadShells.length === 0 || projectMetaById.size === 0) {
-      return map;
+      return { threadProjectMeta: map, threadProjectMetaSignature: "" };
     }
+    const sigRows = [];
     for (const thread of threadShells) {
       if (!thread || typeof thread !== "object" || !thread.projectId) continue;
       const projMeta = projectMetaById.get(String(thread.projectId));
@@ -3444,10 +3488,21 @@ export function ComposerWidgetSlot({
       const tid = typeof (thread.id ?? thread.threadId) === "string" ? (thread.id ?? thread.threadId).trim() : "";
       if (!tid) continue;
       const envId = typeof thread.environmentId === "string" ? thread.environmentId.trim() : "";
-      if (envId) map.set(`${envId}:${tid}`, projMeta);
-      if (!map.has(tid)) map.set(tid, projMeta);
+      if (envId) {
+        const key = `${envId}:${tid}`;
+        map.set(key, projMeta);
+        sigRows.push([key, projMeta.projectKey ?? "", projMeta.projectName ?? "", projMeta.projectIconUrl ?? ""]);
+      }
+      if (!map.has(tid)) {
+        map.set(tid, projMeta);
+        sigRows.push([tid, projMeta.projectKey ?? "", projMeta.projectName ?? "", projMeta.projectIconUrl ?? ""]);
+      }
     }
-    return map;
+    sigRows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    return {
+      threadProjectMeta: map,
+      threadProjectMetaSignature: sigRows.length > 0 ? JSON.stringify(sigRows) : "",
+    };
   }, [threadShells, projectMetaById]);
 
   const baseContext = {
@@ -3464,6 +3519,7 @@ export function ComposerWidgetSlot({
     projectIcons,
     projectIconsSignature,
     threadProjectMeta,
+    threadProjectMetaSignature,
     scope,
     theme,
     voiceDockActive,
@@ -3548,6 +3604,7 @@ export function ComposerWidgetSlot({
     threadTitle,
     threadTitlesSignature,
     projectIconsSignature,
+    threadProjectMetaSignature,
     scope,
     theme,
     voiceDockActive,

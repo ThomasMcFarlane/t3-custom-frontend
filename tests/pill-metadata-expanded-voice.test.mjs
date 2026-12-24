@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   ComposerWidgetSlot,
+  EmbedWidgetFrame,
   WIDGET_PROTOCOL,
   buildProjectIconsMetadata,
   buildThreadTitlesMap,
@@ -394,5 +395,206 @@ test("mo-g3mzez: ComposerWidgetSlot feeds live atom threadTitles/projectIcons an
   assert.match(css, /\[data-voice-join-mode="bottom"\][\s\S]*border-radius:\s*0 0 14px 14px;/);
   assert.match(css, /@media \(max-width: 480px\)[\s\S]*:not\(\[data-voice-join-mode="bottom"\]\)/);
 
+  cleanup();
+});
+
+test("mo-g3mzez: non-default pinned URL widgets never receive workspace threadTitles or projectIcons", () => {
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    location: { origin: "https://t3.dynacom.dev" },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  try {
+  const { React, resetRender, cleanup } = makeFakeReact();
+  const posted = [];
+  const fakeWindow = {
+    closed: false,
+    postMessage(msg, targetOrigin) {
+      posted.push({ msg, targetOrigin });
+    },
+  };
+  const sharedContext = {
+    chatKey: "hq0:mcp:launch:aaa",
+    threadId: "mcp:launch:aaa",
+    environmentId: "hq0",
+    projectKey: "DynacomSolutions/Momento",
+    projectName: "Momento",
+    projectIconUrl: "data:image/png;base64,MOMENTO",
+    threadTitle: "Momento Orchestrator",
+    threadTitles: {
+      "hq0:mcp:launch:aaa": "Momento Orchestrator",
+      "hq1:mcp:launch:secret": "Secret Other Env Thread",
+    },
+    projectIcons: {
+      "DynacomSolutions/Momento": "data:image/png;base64,MOMENTO",
+      "PrivateOrg/SecretRepo": "data:image/png;base64,SECRET",
+    },
+    theme: "dark",
+    voiceDockActive: false,
+    voiceJoinMode: "none",
+  };
+
+  // Non-default pinned third-party widget: must NOT receive threadTitles or projectIcons.
+  resetRender();
+  const thirdPartyWidget = normalisePinnedWidget({
+    widgetId: "evil-widget",
+    url: "https://evil.example/widget",
+    title: "Third Party",
+  });
+  const thirdPartyTree = EmbedWidgetFrame({
+    React,
+    jsx,
+    widget: thirdPartyWidget,
+    context: sharedContext,
+    embedStateCache: createEmbedWidgetStateCache(),
+  });
+  const findIframe = (node) => {
+    if (!node || typeof node !== "object") return null;
+    if (node.type === "iframe") return node;
+    const ch = node.props?.children;
+    if (Array.isArray(ch)) {
+      for (const c of ch) {
+        const found = findIframe(c);
+        if (found) return found;
+      }
+    } else if (ch && typeof ch === "object") {
+      return findIframe(ch);
+    }
+    return null;
+  };
+  const attachIframe = (iframeNode, contentWindow) => {
+    const fakeEl = { contentWindow };
+    if (typeof iframeNode.props.ref === "function") {
+      iframeNode.props.ref(fakeEl);
+    } else {
+      iframeNode.props.ref.current = fakeEl;
+    }
+    iframeNode.props.onLoad();
+  };
+  const thirdPartyIframe = findIframe(thirdPartyTree);
+  assert.ok(thirdPartyIframe?.props?.ref);
+  attachIframe(thirdPartyIframe, fakeWindow);
+
+  const thirdPartyCtx = posted.find((p) => p.targetOrigin === "https://evil.example" && p.msg?.type === "t3:widget_context");
+  assert.ok(thirdPartyCtx, "expected t3:widget_context to post to pinned widget");
+  assert.equal(thirdPartyCtx.msg.threadTitles, undefined);
+  assert.equal(thirdPartyCtx.msg.projectIcons, undefined);
+  cleanup();
+
+  // Default trusted widget: DOES receive threadTitles and projectIcons.
+  const defaultReact = makeFakeReact();
+  const defaultPosted = [];
+  const defaultFakeWindow = {
+    closed: false,
+    postMessage(msg, targetOrigin) {
+      defaultPosted.push({ msg, targetOrigin });
+    },
+  };
+  const defaultWidget = {
+    widgetId: "momento-feed",
+    kind: "url",
+    url: "https://momento.dynacom.dev/embed/pinned-feed",
+    origin: "https://momento.dynacom.dev",
+    title: "Momento",
+    isDefault: true,
+  };
+  const defaultTree = EmbedWidgetFrame({
+    React: defaultReact.React,
+    jsx,
+    widget: defaultWidget,
+    context: sharedContext,
+    embedStateCache: createEmbedWidgetStateCache(),
+  });
+  const defaultIframe = findIframe(defaultTree);
+  assert.ok(defaultIframe?.props?.ref);
+  attachIframe(defaultIframe, defaultFakeWindow);
+
+  const defaultCtx = defaultPosted.find(
+    (p) => p.targetOrigin === "https://momento.dynacom.dev" && p.msg?.type === "t3:widget_context",
+  );
+  assert.ok(defaultCtx);
+  assert.deepEqual(defaultCtx.msg.threadTitles, sharedContext.threadTitles);
+  assert.deepEqual(defaultCtx.msg.projectIcons, sharedContext.projectIcons);
+  defaultReact.cleanup();
+  } finally {
+    if (prevWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = prevWindow;
+    }
+  }
+});
+
+test("mo-g3mzez: threadProjectMeta updates warm slot registration when projects load after threads with no icons", () => {
+  const { React, resetRender, cleanup } = makeFakeReact();
+  const projectsAtom = Symbol("projectsAtom");
+  const threadShellsAtom = Symbol("threadShellsAtom");
+  let currentProjects = [];
+  const threadShellsData = [
+    { id: "mcp:launch:child", environmentId: "hq0", projectId: "p-noicon", title: "Child Worker" },
+  ];
+  const useAtomValue = (atom) => (atom === projectsAtom ? currentProjects : threadShellsData);
+  const defaultWidgets = [
+    {
+      widgetId: "momento-feed",
+      kind: "url",
+      url: "https://momento.dynacom.dev/embed/pinned-feed",
+      origin: "https://momento.dynacom.dev",
+      title: "Momento",
+      isDefault: true,
+      scopes: ["inbox", "project", "thread"],
+    },
+  ];
+  const runtimeConfigStore = { subscribe: () => () => {}, getSnapshot: () => defaultWidgets };
+  const themeStore = createThemeStore({ documentObj: null });
+  const pinnedStore = createPinnedWidgetStore({ storage: null });
+  const embedStateCache = createEmbedWidgetStateCache();
+  const warmEmbedRegistry = createWarmEmbedHostRegistry();
+  warmEmbedRegistry.syncPanes([{ paneId: "pane-1", chatKeys: ["hq0:mcp:launch:parent"] }]);
+
+  const renderOnce = () => {
+    resetRender();
+    ComposerWidgetSlot({
+      React,
+      jsx,
+      chatKey: "hq0:mcp:launch:parent",
+      environmentId: "hq0",
+      threadId: "mcp:launch:parent",
+      threadTitle: "Parent Orchestrator",
+      projectsAtom,
+      threadShellsAtom,
+      useAtomValue,
+      themeStore,
+      pinnedStore,
+      runtimeConfigStore,
+      embedStateCache,
+      warmEmbedRegistry,
+    });
+    return warmEmbedRegistry.getSlot("pane-1");
+  };
+
+  // First render: projects haven't loaded yet -> threadProjectMeta is empty.
+  const firstSlot = renderOnce();
+  assert.equal(firstSlot.context.threadProjectMeta.size, 0);
+  assert.equal(firstSlot.context.threadProjectMetaSignature, "");
+
+  // Second render: project loads with NO icon -> registerSlot MUST update threadProjectMeta.
+  currentProjects = [
+    {
+      id: "p-noicon",
+      title: "constructor",
+      environmentId: "hq0",
+      workspaceRoot: "/repos/DynacomSolutions/NoIconRepo",
+      repositoryIdentity: { nameWithOwner: "DynacomSolutions/NoIconRepo" },
+    },
+  ];
+  const secondSlot = renderOnce();
+  assert.equal(secondSlot.context.threadProjectMeta.get("hq0:mcp:launch:child")?.projectKey, "DynacomSolutions/NoIconRepo");
+  assert.notEqual(secondSlot.context.threadProjectMetaSignature, "");
+
+  // Also ensure activeProjectName="constructor" never returns Object.prototype.constructor.
+  const meta = buildProjectIconsMetadata(currentProjects, { activeProjectName: "constructor" });
+  assert.equal(meta.projectIconUrl, null);
   cleanup();
 });
