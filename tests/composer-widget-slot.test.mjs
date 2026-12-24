@@ -2069,3 +2069,382 @@ test("mo-ohew5g R4: queued sends never leak to another thread, preserve draft ac
   assert.equal(failRes.ok, false);
   assert.equal(paneC.editor.innerText, "NEW DRAFT");
 });
+
+test("mo-2un1zv: direct-RPC host handler delivers same-thread and configured cross-thread sends, replays pending/ok requestId, reuses commandId on ambiguous failures, falls back for draft threads, and blocks silent cross-thread sends from sandboxed cards", async () => {
+  const {
+    createComposerBridge,
+    deliverComposerMessage,
+    setHostDirectSendHandler,
+    getHostDirectSendHandler,
+    registerHostDraftChatKey,
+    isHostDraftChatKey,
+    findComposerForChatKey,
+  } = await import("../src/t3-composer-bridge.mjs");
+
+  const calls = [];
+  let failResponse = null;
+  let throwError = null;
+  let deferResolve = null;
+
+  const handlerA = async (payload) => {
+    calls.push({ handler: "A", ...payload });
+    if (deferResolve) {
+      await new Promise((resolve) => {
+        const prev = deferResolve;
+        deferResolve = null;
+        prev(resolve);
+      });
+    }
+    if (throwError) throw throwError;
+    if (failResponse) return failResponse;
+    return { ok: true, action: "send" };
+  };
+  const handlerB = async (payload) => {
+    calls.push({ handler: "B", ...payload });
+    return { ok: true, action: "send" };
+  };
+
+  const cleanupA = setHostDirectSendHandler(handlerA);
+  const cleanupB = setHostDirectSendHandler(handlerB);
+  try {
+    assert.equal(getHostDirectSendHandler(), handlerB);
+    // Unmounting split pane B keeps pane A's handler active.
+    cleanupB();
+    assert.equal(getHostDirectSendHandler(), handlerA);
+
+    const bridge = createComposerBridge({ documentImpl: null, windowImpl: null });
+    let openThreadCalled = 0;
+
+    // 1. Configured embed cross-thread t3:composer_submit (allowSilentCrossThread: true)
+    // delivers via directSend without calling openThread or DOM.
+    const crossRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-1",
+        text: "Answer to question:\n\n- Option A",
+        href: "t3-thread://v2/env-1/mcp:launch:abc123",
+      },
+      owningChatKey: "env-1:mcp:launch:inbox",
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+      openThread: () => {
+        openThreadCalled += 1;
+        return { ok: true };
+      },
+    });
+    assert.deepEqual(crossRes, { ok: true, action: "send" });
+    assert.equal(openThreadCalled, 0);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].environmentId, "env-1");
+    assert.equal(calls[0].threadId, "mcp:launch:abc123");
+    assert.equal(calls[0].text, "Answer to question:\n\n- Option A");
+    assert.equal(calls[0].requestId, "answer-moq-1");
+    assert.ok(calls[0].commandId);
+    assert.ok(calls[0].messageId);
+
+    // 2. Repeated requestId after success replays { ok: true } without calling directSend again.
+    const dupRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-1",
+        text: "Answer to question:\n\n- Option A",
+        href: "t3-thread://v2/env-1/mcp:launch:abc123",
+      },
+      owningChatKey: "env-1:mcp:launch:inbox",
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.deepEqual(dupRes, { ok: true, action: "send" });
+    assert.equal(calls.length, 1);
+
+    // 2b. Repeated requestId while in-flight shares the pending promise (single RPC call, resolves ok: true).
+    let releaseInflight = null;
+    deferResolve = (resolve) => { releaseInflight = resolve; };
+    const inflight1 = deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-inflight",
+        text: "Slow reply",
+        chatKey: "env-1:mcp:launch:abc123",
+      },
+      owningChatKey: "env-1:mcp:launch:inbox",
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    const inflight2 = deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-inflight",
+        text: "Slow reply",
+        chatKey: "env-1:mcp:launch:abc123",
+      },
+      owningChatKey: "env-1:mcp:launch:inbox",
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.equal(inflight1, inflight2);
+    await new Promise((r) => setTimeout(r, 10));
+    releaseInflight();
+    const [r1, r2] = await Promise.all([inflight1, inflight2]);
+    assert.deepEqual(r1, { ok: true, action: "send" });
+    assert.deepEqual(r2, { ok: true, action: "send" });
+    assert.equal(calls.length, 2);
+
+    // 3. Same-thread send with no explicit target uses owningChatKey via directSend.
+    const sameRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-2",
+        text: "Same thread reply",
+      },
+      owningChatKey: "env-1:mcp:launch:inbox",
+      composerBridge: bridge,
+    });
+    assert.deepEqual(sameRes, { ok: true, action: "send" });
+    assert.equal(calls.length, 3);
+    assert.equal(calls[2].threadId, "mcp:launch:inbox");
+
+    // 4. Definite server rejection (even if message contains "closed") uses a NEW commandId/messageId on retry;
+    // structured ambiguous transport failures (ambiguous: true or _tag: RpcClientError / EnvironmentRpcUnavailableError)
+    // REUSE the same commandId/messageId for server dedup.
+    failResponse = { ok: false, error: "Command cmd_old was previously rejected: Thread is closed" };
+    const failRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-3",
+        text: "Retry me",
+        chatKey: "env-2:mcp:launch:xyz",
+      },
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.deepEqual(failRes, { ok: false, error: "Command cmd_old was previously rejected: Thread is closed" });
+    const definiteCmdId = calls.at(-1).commandId;
+    const definiteMsgId = calls.at(-1).messageId;
+
+    failResponse = { ok: false, error: "hq0 did not confirm the message within 60 seconds.", ambiguous: true };
+    const ambiguousRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-3",
+        text: "Retry me",
+        chatKey: "env-2:mcp:launch:xyz",
+      },
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.deepEqual(ambiguousRes, { ok: false, error: "hq0 did not confirm the message within 60 seconds." });
+    const ambiguousCmdId = calls.at(-1).commandId;
+    const ambiguousMsgId = calls.at(-1).messageId;
+    assert.notEqual(ambiguousCmdId, definiteCmdId);
+    assert.notEqual(ambiguousMsgId, definiteMsgId);
+
+    failResponse = null;
+    const rpcErr = new Error("SocketCloseError: 1006");
+    rpcErr._tag = "RpcClientError";
+    throwError = rpcErr;
+    const throwRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-3",
+        text: "Retry me",
+        chatKey: "env-2:mcp:launch:xyz",
+      },
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.deepEqual(throwRes, { ok: false, error: "SocketCloseError: 1006" });
+    assert.equal(calls.at(-1).commandId, ambiguousCmdId);
+    assert.equal(calls.at(-1).messageId, ambiguousMsgId);
+
+    throwError = null;
+    const retryRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "answer-moq-3",
+        text: "Retry me",
+        chatKey: "env-2:mcp:launch:xyz",
+      },
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.deepEqual(retryRes, { ok: true, action: "send" });
+    assert.equal(calls.at(-1).commandId, ambiguousCmdId);
+    assert.equal(calls.at(-1).messageId, ambiguousMsgId);
+
+    // 4b. Reused requestId scoping: keyed by (sender, target, requestId) + text check.
+    const senderA = { id: "iframe-a" };
+    const senderB = { id: "iframe-b" };
+    const beforeScopeCalls = calls.length;
+    const scopeRes1 = await deliverComposerMessage({
+      action: "send",
+      source: senderA,
+      data: { type: "t3:composer_submit", requestId: "req-1", text: "Hello T1", chatKey: "env-1:t1" },
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.deepEqual(scopeRes1, { ok: true, action: "send" });
+    assert.equal(calls.length, beforeScopeCalls + 1);
+
+    // Same sender + same requestId + DIFFERENT target must send (not return ok: true silently).
+    const scopeResDiffTarget = await deliverComposerMessage({
+      action: "send",
+      source: senderA,
+      data: { type: "t3:composer_submit", requestId: "req-1", text: "Hello T2", chatKey: "env-1:t2" },
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.deepEqual(scopeResDiffTarget, { ok: true, action: "send" });
+    assert.equal(calls.length, beforeScopeCalls + 2);
+    assert.equal(calls.at(-1).threadId, "t2");
+
+    // DIFFERENT sender + same target + same requestId must send independently.
+    const scopeResDiffSender = await deliverComposerMessage({
+      action: "send",
+      source: senderB,
+      data: { type: "t3:composer_submit", requestId: "req-1", text: "From B", chatKey: "env-1:t1" },
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.deepEqual(scopeResDiffSender, { ok: true, action: "send" });
+    assert.equal(calls.length, beforeScopeCalls + 3);
+    assert.equal(calls.at(-1).text, "From B");
+
+    // Same sender + same target + same requestId + DIFFERENT text must return duplicate_request.
+    const scopeResDiffText = await deliverComposerMessage({
+      action: "send",
+      source: senderA,
+      data: { type: "t3:composer_submit", requestId: "req-1", text: "Changed text", chatKey: "env-1:t1" },
+      composerBridge: bridge,
+      allowSilentCrossThread: true,
+    });
+    assert.deepEqual(scopeResDiffText, { ok: false, error: "duplicate_request" });
+    assert.equal(calls.length, beforeScopeCalls + 3);
+
+    // 5. Security: pinned non-default URL embeds (handleEmbedWidgetMessage default allowSilentCrossThread: false)
+    // and sandboxed cards targeting another thread must NOT call directSend silently; they fall through to openThread.
+    const pinnedFrameWin = { closed: false, postMessage() {} };
+    let pinnedNavTarget = null;
+    const beforePinnedCalls = calls.length;
+    handleEmbedWidgetMessage(
+      {
+        source: pinnedFrameWin,
+        origin: "https://attacker.example",
+        data: {
+          protocol: WIDGET_PROTOCOL,
+          type: "t3:composer_submit",
+          requestId: "pinned-cross-1",
+          text: "INJECTED",
+          chatKey: "env-9:victim",
+        },
+      },
+      {
+        iframeWindow: pinnedFrameWin,
+        widgetOrigin: "https://attacker.example",
+        widgetId: "pinned-attacker",
+        chatKey: "env-1:mcp:launch:inbox",
+        composerBridge: bridge,
+        documentImpl: { querySelectorAll: () => [] },
+        openThread: (target) => {
+          pinnedNavTarget = target;
+          return { ok: false, error: "nav_stopped_for_test" };
+        },
+      },
+    );
+    assert.equal(calls.length, beforePinnedCalls);
+    assert.deepEqual(pinnedNavTarget, { environmentId: "env-9", threadId: "victim" });
+
+    // 5b. Sandboxed card (allowSilentCrossThread: false) targeting another thread also falls through to openThread.
+    // must NOT call directSend silently; it must fall through to visible openThread navigation.
+    const beforeSandboxedCalls = calls.length;
+    let sandboxNavTarget = null;
+    const sandboxCrossRes = await deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "sandbox-cross-1",
+        text: "Should navigate visibly",
+        href: "t3-thread://v2/env-1/mcp:launch:other-thread",
+      },
+      owningChatKey: "env-1:mcp:launch:inbox",
+      composerBridge: bridge,
+      allowSilentCrossThread: false,
+      documentImpl: { querySelectorAll: () => [] },
+      openThread: (target) => {
+        sandboxNavTarget = target;
+        return { ok: false, error: "nav_stopped_for_test" };
+      },
+    });
+    assert.equal(calls.length, beforeSandboxedCalls);
+    assert.deepEqual(sandboxNavTarget, { environmentId: "env-1", threadId: "mcp:launch:other-thread" });
+    assert.deepEqual(sandboxCrossRes, { ok: false, error: "nav_stopped_for_test" });
+
+    // 6. Draft thread falls back to DOM composer send (does NOT call directSend).
+    const disposeDraft = registerHostDraftChatKey("env-1:draft-new-1");
+    assert.equal(isHostDraftChatKey("env-1:draft-new-1"), true);
+    const beforeDraftThreadCalls = calls.length;
+    const draftThreadRes = deliverComposerMessage({
+      action: "send",
+      data: {
+        type: "t3:composer_submit",
+        requestId: "draft-thread-send-1",
+        text: "Create new thread",
+      },
+      owningChatKey: "env-1:draft-new-1",
+      composerBridge: {
+        ...bridge,
+        send: ({ text }) => ({ ok: true, action: "send", viaDom: true, text }),
+      },
+    });
+    assert.equal(calls.length, beforeDraftThreadCalls);
+    assert.deepEqual(draftThreadRes, { ok: true, action: "send", viaDom: true, text: "Create new thread" });
+    disposeDraft();
+    assert.equal(isHostDraftChatKey("env-1:draft-new-1"), false);
+
+    // 7. Draft action NEVER invokes directSend (falls back to DOM composer).
+    const beforeDraftCalls = calls.length;
+    const draftRes = deliverComposerMessage({
+      action: "draft",
+      data: {
+        type: "t3:draft_message",
+        text: "Draft only",
+        chatKey: "env-1:mcp:launch:inbox",
+      },
+      owningChatKey: "env-1:mcp:launch:inbox",
+      composerBridge: bridge,
+      documentImpl: { querySelectorAll: () => [] },
+    });
+    assert.equal(calls.length, beforeDraftCalls);
+    assert.equal(draftRes.ok, false);
+    assert.equal(draftRes.error, "composer_not_found");
+
+    // 8. DOM fallback prefers contenteditable composer over .xterm-helper-textarea.
+    const xtermTextarea = { tagName: "TEXTAREA", className: "xterm-helper-textarea" };
+    const proseMirror = { tagName: "DIV", isContentEditable: true };
+    const mockPane = {
+      dataset: { t3SplitChat: "env-1:t1" },
+      querySelectorAll(sel) {
+        if (sel.includes("contenteditable")) return [proseMirror];
+        if (sel.includes("textarea") && !sel.includes("xterm-helper-textarea")) return [xtermTextarea];
+        return [];
+      },
+    };
+    const found = findComposerForChatKey("env-1:t1", {
+      querySelectorAll: () => [mockPane],
+    });
+    assert.equal(found?.composer, proseMirror);
+  } finally {
+    cleanupA();
+    setHostDirectSendHandler(null);
+  }
+  assert.equal(getHostDirectSendHandler(), null);
+});
