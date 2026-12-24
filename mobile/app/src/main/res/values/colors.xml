@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <color name="ic_launcher_background">#000000</color>
-    <color name="t3_background">#000000</color>
-    <color name="t3_surface">#111114</color>
-    <color name="t3_foreground">#F4F4F5</color>
-    <color name="t3_muted">#A1A1AA</color>
-    <color name="t3_accent">#60A5FA</color>
-</resources>
