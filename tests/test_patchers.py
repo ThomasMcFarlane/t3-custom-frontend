@@ -134,6 +134,7 @@ class PatcherTests(unittest.TestCase):
                 "right-panel-slot.css",
                 "momento-bridge.mjs",
                 "t3-composer-bridge.mjs",
+                "voice-dock.mjs",
             ):
                 self.assertTrue((assets / name).is_file(), f"Missing copied asset {name}")
 
@@ -1021,16 +1022,21 @@ class PatcherTests(unittest.TestCase):
             patched_main,
         )
 
-        # 2. patch_right_panel_store registers custom-panel kind, persistence, and openCustomPanel.
+        # 2. patch_right_panel_store registers custom-panel kind, persistence, openCustomPanel, and voice routing.
         sample_store = (
             'const Lg=[`diff`,`files`,`file`,`preview`,`device`,`terminal`,`pull-request`,`pull-requests`,`subagents`,`issue`,`thread`,`linked-thread`,`workflow-run`];'
             'function S_(e){if(e.kind!==`terminal`)return[e];return[]}'
             'const st={openThread:(t,n)=>e(e=>m_(t).threadId===n?e:h_(e,W(t),e=>s_(e,Rg(n)))),};'
+            'async function finish(){let u=s.trim()?this.dependencies.waitForDraft?.(a):void 0;if(u&&(await u,!this.isCurrent(n)))return;this.setState(vI)}'
+            'const cfg={onText:e=>{this.disposed||this.publishActivity({...this.activity,preview:e})}};'
         )
         patched_store = chat_splits.patch_right_panel_store(sample_store)
         self.assertIn('`custom-panel`', patched_store)
         self.assertIn('openCustomPanel:(t,n)=>', patched_store)
         self.assertIn('if(e.kind===`custom-panel`){', patched_store)
+        self.assertIn('import {routeActiveVoiceTranscript} from "./voice-dock.mjs";', patched_store)
+        self.assertIn('if(s.trim()&&routeActiveVoiceTranscript(s,{final:!0})){this.setState(vI);return}', patched_store)
+        self.assertIn('routeActiveVoiceTranscript(e,{final:!1})', patched_store)
 
         # 3. patch_right_panel_tabs uses unique menuKey, guards Browser profile menu, and omits empty aria-keyshortcuts.
         sample_tabs = (
@@ -1115,10 +1121,21 @@ class PatcherTests(unittest.TestCase):
             'let p0=ia?(0,$.jsx)(Tw,{surface:$a,x:1}):null;'
             'onAddSideChat:u_?x_:void 0,'
             'case`subagents`:{let e;t[96]===r?e=t[97]:(e=xo(r),t[96]=r,t[97]=e);}'
+            'var vM=(0,Z.memo)(function(e){let t=(0,Q.c)(1445),n=mu();'
+            'let Su=xu,Cu=Gl.state.phase===`idle`?Gl.download??null:null,wu=Gl.available||Cu||Gl.busyElsewhere,Tu;'
+            't[514]!==Ll||t[515]!==fu||t[516]!==wu||t[517]!==Cu||t[518]!==Gl?'
+            '(Tu=wu||Gl.state.phase===`error`?(0,$.jsxs)($.Fragment,{children:['
+            '(0,$.jsx)(fx,{state:Gl.state,download:Cu,disabled:Ll||!Gl.available&&Gl.state.errorAction!==`settings`,'
+            'onStart:()=>void Gl.start(),onCancel:()=>Gl.cancel(),onCancelDownload:()=>void Gl.setup.cancelDownload(),'
+            'onSkipPostProcessing:()=>Gl.skipPostProcessing()}),null]}):null,'
+            't[514]=Ll,t[515]=fu,t[516]=wu,t[517]=Cu,t[518]=Gl,t[519]=Tu):Tu=t[519];'
+            'let Xm;t[1142]!==cu||t[1143]!==Su||t[1144]!==_u?(Xm=Su===null||cu?null:_u?(0,CE.createPortal)(Su,_u):(0,$.jsx)(`div`,{className:`relative`,children:Su}),t[1142]=cu,t[1143]=Su,t[1144]=_u,t[1145]=Xm):Xm=t[1145];'
+            'return Xm});'
             't[101]=we):we=t[101],we});function nP(e){}'
         )
         patched = chat_splits.patch_chat(sample_chat)
         self.assertIn('import {setHostDirectSendHandler,registerHostDraftChatKey} from "./t3-composer-bridge.mjs";', patched)
+        self.assertIn('import {getVoiceDockStore,isVoiceDockPhase} from "./voice-dock.mjs";', patched)
         self.assertIn('setHostDirectSendHandler(async({environmentId:envId,threadId:tid,text,commandId:cid,messageId:mid})=>{', patched)
         self.assertIn('registerHostDraftChatKey(O)', patched)
         self.assertIn('fallbackToDom:!0', patched)
@@ -1126,6 +1143,50 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('RpcClientError', patched)
         self.assertIn('EnvironmentRpcUnavailableError', patched)
         self.assertIn('ambiguous:!0', patched)
+        # Voice docking in vM
+        self.assertIn('var vM=(0,Z.memo)(function(e){let t=(0,Q.c)(1447),', patched)
+        self.assertIn('trialVoiceStore.setVoiceDockActive(trialVoiceChatKey,trialVoiceDockActive)', patched)
+        self.assertIn('trialVoiceStore.registerVoiceController(trialVoiceChatKey,', patched)
+        self.assertIn('"data-t3-voice-status-docked":`true`', patched)
+        self.assertIn('trialVoiceDockHost?(0,CE.createPortal)(Su,trialVoiceDockHost):_u?', patched)
+
+    def test_mo_xaky5p_voice_dock_css_and_strict_anchors(self):
+        chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_voice_dock")
+        css = (SRC / "composer-widget-slot.css").read_text()
+        for selector in [
+            '.t3-composer-widget-slot[data-voice-dock-active="true"]',
+            '.t3-composer-widget-slot[data-voice-dock-active="true"][data-has-widgets="false"]',
+            ".t3-composer-pill-widgets",
+            '.t3-composer-pill-widgets[data-has-widgets="false"]',
+            ".t3-composer-voice-dock",
+            '[data-chat-composer-dictation-pill="true"]',
+            '[data-t3-voice-status-docked="true"]',
+            "min-width: 0;",
+            "overflow-x: clip;",
+        ]:
+            self.assertIn(selector, css)
+
+        # Missing voice routing anchors in PierreEntryIcon must fail loudly
+        incomplete_store = (
+            'const Lg=[`diff`,`files`,`file`,`preview`,`device`,`terminal`,`pull-request`,`pull-requests`,`subagents`,`issue`,`thread`,`linked-thread`,`workflow-run`];'
+            'function S_(e){if(e.kind!==`terminal`)return[e];return[]}'
+            'const st={openThread:(t,n)=>e(e=>m_(t).threadId===n?e:h_(e,W(t),e=>s_(e,Rg(n)))),};'
+        )
+        with self.assertRaises(ValueError):
+            chat_splits.patch_right_panel_store(incomplete_store)
+
+        # Verify patched PierreEntryIcon voice snippet parses with node --check
+        sample_store = (
+            incomplete_store
+            + 'class C{async finish(s,a,n){let u=s.trim()?this.dependencies.waitForDraft?.(a):void 0;if(u&&(await u,!this.isCurrent(n)))return;this.setState(vI)}'
+            + 'make(){return{onText:e=>{this.disposed||this.publishActivity({...this.activity,preview:e})}}}}'
+        )
+        patched_store = chat_splits.patch_right_panel_store(sample_store)
+        with tempfile.TemporaryDirectory() as tmp:
+            mjs = Path(tmp) / "pierre-voice-check.mjs"
+            mjs.write_text(patched_store)
+            res = subprocess.run(["node", "--check", str(mjs)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
 
 
 if __name__ == "__main__":

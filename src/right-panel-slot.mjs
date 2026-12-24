@@ -23,6 +23,7 @@ import {
   parseAllowedWidgetUrl,
   readHostThemeCssVars,
 } from "./composer-widget-slot.mjs";
+import { getVoiceDockStore } from "./voice-dock.mjs";
 
 export {
   ALLOWED_WIDGET_SCOPES,
@@ -152,6 +153,7 @@ export async function handleRightPanelMessage(event, {
   onState = null,
   openThreadHandler = undefined,
   resolveThreadId = null,
+  voiceDockStore = null,
   composerBridge = null,
   composerDeliver = deliverComposerMessage,
   documentImpl = globalThis.document ?? null,
@@ -223,6 +225,31 @@ export async function handleRightPanelMessage(event, {
       }),
     );
     return true;
+  }
+
+  if (type === "t3:voice_target") {
+    const store = voiceDockStore ?? getVoiceDockStore();
+    return Boolean(store?.handleVoiceTargetMessage?.(event.data, {
+      iframeWindow: sourceWindow,
+      origin: targetOrigin,
+      chatKey,
+      panelId: widgetId,
+      widgetId,
+      surface: "right-panel",
+    }));
+  }
+
+  if (type === "t3:voice_request") {
+    const store = voiceDockStore ?? getVoiceDockStore();
+    const res = store?.handleVoiceRequestMessage?.(event.data, {
+      iframeWindow: sourceWindow,
+      origin: targetOrigin,
+      chatKey,
+      panelId: widgetId,
+      widgetId,
+      surface: "right-panel",
+    });
+    return Boolean(res?.handled);
   }
 
   return false;
@@ -355,6 +382,7 @@ export function RightPanelSurfaceFrame({
   threadTitle = null,
   theme = null,
   themeStore = getThemeStore(),
+  voiceDockStore = getVoiceDockStore(),
   panels = null,
   panelsLoaded = false,
 } = {}) {
@@ -437,13 +465,18 @@ export function RightPanelSurfaceFrame({
         chatKey,
         getContext: () => currentContext,
         resolveThreadId: getHostThreadIdResolver(),
+        voiceDockStore,
       });
     };
     globalThis.window?.addEventListener("message", onMessage);
     return () => {
       globalThis.window?.removeEventListener("message", onMessage);
     };
-  }, [activePanel?.id, resolvedPanel?.origin, chatKey, currentContext]);
+  }, [activePanel?.id, resolvedPanel?.origin, chatKey, currentContext, voiceDockStore]);
+
+  React.useEffect(() => () => {
+    voiceDockStore?.clearTargetForIframe?.(iframeRef.current?.contentWindow ?? null, { reason: "unmount" });
+  }, [voiceDockStore]);
 
   if (!activePanel || !resolvedPanel) {
     const emptyText = panelsLoaded

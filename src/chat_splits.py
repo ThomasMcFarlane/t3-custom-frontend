@@ -75,7 +75,8 @@ def patch_routes(code: str) -> str:
 
 
 def patch_right_panel_store(code: str) -> str:
-    """Register `custom-panel` surfaces in T3's native right-panel Zustand store."""
+    """Register `custom-panel` surfaces in T3's native right-panel Zustand store and voice transcript routing."""
+    code = 'import {routeActiveVoiceTranscript} from "./voice-dock.mjs";\n' + code
     code = replace_once(
         code,
         'Lg=[`diff`,`files`,`file`,`preview`,`device`,`terminal`,`pull-request`,`pull-requests`,`subagents`,`issue`,`thread`,`linked-thread`,`workflow-run`]',
@@ -95,6 +96,19 @@ def patch_right_panel_store(code: str) -> str:
         'openThread:(t,n)=>e(e=>m_(t).threadId===n?e:h_(e,W(t),e=>s_(e,Rg(n)))),'
         'openCustomPanel:(t,n)=>e(e=>!n||typeof n.id!=`string`||!n.id?e:'
         'h_(e,W(t),e=>s_(e,{id:`custom-panel:${n.id}`,kind:`custom-panel`,panelId:n.id,title:n.title||n.id}))),',
+    )
+    # Route voice dictation transcripts to an active verified iframe voice target
+    # (t3.widget.v1 t3:voice_transcript) instead of mutating the main chat composer draft.
+    code = replace_once(
+        code,
+        'let u=s.trim()?this.dependencies.waitForDraft?.(a):void 0;if(u&&(await u,!this.isCurrent(n)))return;',
+        'if(s.trim()&&routeActiveVoiceTranscript(s,{final:!0})){this.setState(vI);return}'
+        'let u=s.trim()?this.dependencies.waitForDraft?.(a):void 0;if(u&&(await u,!this.isCurrent(n)))return;',
+    )
+    code = replace_once(
+        code,
+        'onText:e=>{this.disposed||this.publishActivity({...this.activity,preview:e})}',
+        'onText:e=>{this.disposed||(routeActiveVoiceTranscript(e,{final:!1}),this.publishActivity({...this.activity,preview:e}))}',
     )
     return code
 
@@ -327,6 +341,62 @@ def patch_chat(code: str) -> str:
         'case`custom-panel`:return(0,$.jsx)(RightPanelSurfaceFrame,{React:Z,jsx:$.jsx,surface:n,visible:i,...e.customPanelContext},n.id);'
         'case`subagents`:{let e;t[96]===r?e=t[97]:(e=xo(r),t[96]=r,t[97]=e);',
     )
+    # Dock voice dictation pill and voice status/error pill into the right side of
+    # the shared bottom pill container (ComposerWidgetSlot) and expose the voice
+    # controller so verified widget embeds can toggle/start/stop dictation.
+    code = replace_once(
+        code,
+        'var vM=(0,Z.memo)(function(e){let t=(0,Q.c)(1445),',
+        'var vM=(0,Z.memo)(function(e){let t=(0,Q.c)(1447),',
+    )
+    code = replace_once(
+        code,
+        'let Su=xu,Cu=Gl.state.phase===`idle`?Gl.download??null:null,wu=Gl.available||Cu||Gl.busyElsewhere,Tu;',
+        'let Su=xu,Cu=Gl.state.phase===`idle`?Gl.download??null:null,wu=Gl.available||Cu||Gl.busyElsewhere;'
+        'const trialVoiceStore=getVoiceDockStore(),'
+        'trialVoiceChatKey=m?xo(m):b?`${o}:${b}`:vt,'
+        'trialVoiceDockActive=isVoiceDockPhase(Gl.state.phase,Cu!==null)&&!cu,'
+        'trialVoiceGlRef=(0,Z.useRef)(Gl);'
+        'trialVoiceGlRef.current=Gl;'
+        'const trialVoiceDockHost=(0,Z.useSyncExternalStore)('
+        'trialVoiceStore.subscribe,()=>trialVoiceStore.getDockHost(trialVoiceChatKey),()=>null);'
+        '(0,Z.useLayoutEffect)(()=>{if(!trialVoiceChatKey)return;'
+        'trialVoiceStore.setVoiceDockActive(trialVoiceChatKey,trialVoiceDockActive);'
+        'return()=>{trialVoiceStore.setVoiceDockActive(trialVoiceChatKey,!1)}},'
+        '[trialVoiceStore,trialVoiceChatKey,trialVoiceDockActive]);'
+        '(0,Z.useEffect)(()=>{if(!trialVoiceChatKey)return;'
+        'return trialVoiceStore.registerVoiceController(trialVoiceChatKey,{'
+        'getPhase:()=>trialVoiceGlRef.current.state.phase,'
+        'start:()=>trialVoiceGlRef.current.start(),'
+        'stop:()=>trialVoiceGlRef.current.stop(),'
+        'cancel:()=>trialVoiceGlRef.current.cancel()})},'
+        '[trialVoiceStore,trialVoiceChatKey]);'
+        'let Tu;',
+    )
+    code = replace_once(
+        code,
+        't[514]!==Ll||t[515]!==fu||t[516]!==wu||t[517]!==Cu||t[518]!==Gl?'
+        '(Tu=wu||Gl.state.phase===`error`?(0,$.jsxs)($.Fragment,{children:['
+        '(0,$.jsx)(fx,{state:Gl.state,download:Cu,disabled:Ll||!Gl.available&&Gl.state.errorAction!==`settings`,'
+        'onStart:()=>void Gl.start(),onCancel:()=>Gl.cancel(),onCancelDownload:()=>void Gl.setup.cancelDownload(),'
+        'onSkipPostProcessing:()=>Gl.skipPostProcessing()}),',
+        't[514]!==Ll||t[515]!==fu||t[516]!==wu||t[517]!==Cu||t[518]!==Gl||t[1445]!==trialVoiceDockHost?'
+        '(Tu=wu||Gl.state.phase===`error`?(0,$.jsxs)($.Fragment,{children:['
+        '(trialVoiceStatusEl=>trialVoiceDockHost?(0,CE.createPortal)((0,$.jsx)(`div`,{"data-t3-voice-status-docked":`true`,children:trialVoiceStatusEl}),trialVoiceDockHost):trialVoiceStatusEl)('
+        '(0,$.jsx)(fx,{state:Gl.state,download:Cu,disabled:Ll||!Gl.available&&Gl.state.errorAction!==`settings`,'
+        'onStart:()=>void Gl.start(),onCancel:()=>Gl.cancel(),onCancelDownload:()=>void Gl.setup.cancelDownload(),'
+        'onSkipPostProcessing:()=>Gl.skipPostProcessing()})),',
+    )
+    code = replace_once(
+        code,
+        't[514]=Ll,t[515]=fu,t[516]=wu,t[517]=Cu,t[518]=Gl,t[519]=Tu):Tu=t[519];',
+        't[514]=Ll,t[515]=fu,t[516]=wu,t[517]=Cu,t[518]=Gl,t[1445]=trialVoiceDockHost,t[519]=Tu):Tu=t[519];',
+    )
+    code = replace_once(
+        code,
+        'let Xm;t[1142]!==cu||t[1143]!==Su||t[1144]!==_u?(Xm=Su===null||cu?null:_u?(0,CE.createPortal)(Su,_u):(0,$.jsx)(`div`,{className:`relative`,children:Su}),t[1142]=cu,t[1143]=Su,t[1144]=_u,t[1145]=Xm):Xm=t[1145];',
+        'let Xm;t[1142]!==cu||t[1143]!==Su||t[1144]!==_u||t[1446]!==trialVoiceDockHost?(Xm=Su===null||cu?null:trialVoiceDockHost?(0,CE.createPortal)(Su,trialVoiceDockHost):_u?(0,CE.createPortal)(Su,_u):(0,$.jsx)(`div`,{className:`relative`,children:Su}),t[1142]=cu,t[1143]=Su,t[1144]=_u,t[1446]=trialVoiceDockHost,t[1145]=Xm):Xm=t[1145];',
+    )
     # tP is the thread breadcrumb. n and r are the environment and thread ids,
     # o marks a server thread and Z is React. The pane controls sit left of the project icon.
     code = replace_once(
@@ -338,6 +408,7 @@ def patch_chat(code: str) -> str:
         'import {ComposerWidgetSlot} from "./composer-widget-slot.mjs";\n'
         'import {RightPanelSurfaceFrame,useConfiguredRightPanels} from "./right-panel-slot.mjs";\n'
         'import {setHostDirectSendHandler,registerHostDraftChatKey} from "./t3-composer-bridge.mjs";\n'
+        'import {getVoiceDockStore,isVoiceDockPhase} from "./voice-dock.mjs";\n'
         + code
     )
 
@@ -364,6 +435,7 @@ def apply_splits(dist: Path, write_changed) -> None:
         "momento-bridge.mjs",
         "t3-composer-bridge.mjs",
         "widget-attention.mjs",
+        "voice-dock.mjs",
     ):
         shutil.copyfile(Path(__file__).with_name(name), assets / name)
     index = dist / "index.html"

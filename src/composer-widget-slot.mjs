@@ -23,6 +23,7 @@ import {
   getHostThreadIdResolver,
   getWidgetAttentionStore,
 } from "./widget-attention.mjs";
+import { getVoiceDockStore } from "./voice-dock.mjs";
 
 export {
   ALLOWED_WIDGET_SCOPES,
@@ -1307,6 +1308,7 @@ export function handleEmbedWidgetMessage(event, {
   onState = null,
   attentionStore = null,
   attentionFeedRegistry = null,
+  voiceDockStore = null,
   resolveThreadId = null,
   composerBridge = null,
   documentImpl = globalThis.document ?? null,
@@ -1408,6 +1410,29 @@ export function handleEmbedWidgetMessage(event, {
     return true;
   }
 
+  if (data.type === "t3:voice_target") {
+    const store = voiceDockStore ?? getVoiceDockStore();
+    return Boolean(store?.handleVoiceTargetMessage?.(data, {
+      iframeWindow,
+      origin: widgetOrigin,
+      chatKey,
+      widgetId,
+      surface: "composer-embed",
+    }));
+  }
+
+  if (data.type === "t3:voice_request") {
+    const store = voiceDockStore ?? getVoiceDockStore();
+    const res = store?.handleVoiceRequestMessage?.(data, {
+      iframeWindow,
+      origin: widgetOrigin,
+      chatKey,
+      widgetId,
+      surface: "composer-embed",
+    });
+    return Boolean(res?.handled);
+  }
+
   return false;
 }
 
@@ -1457,6 +1482,7 @@ function EmbedWidgetFrame({
   onUnpin,
   openThread,
   embedStateCache = getEmbedWidgetStateCache(),
+  voiceDockStore = getVoiceDockStore(),
   forceHidden = false,
   suspendContext = false,
   now = () => Date.now(),
@@ -1542,6 +1568,19 @@ function EmbedWidgetFrame({
   useEffect(() => () => {
     clearPendingUntagged();
   }, [context.chatKey]);
+
+  const voiceTargetChatKeyRef = useRef(context.chatKey ?? null);
+  useEffect(() => {
+    const prevChatKey = voiceTargetChatKeyRef.current;
+    voiceTargetChatKeyRef.current = context.chatKey ?? null;
+    if (prevChatKey && context.chatKey && prevChatKey !== context.chatKey) {
+      voiceDockStore?.clearBottomPillTargetForThreadSwitch?.(context.chatKey, iframeRef.current?.contentWindow ?? null);
+    }
+  }, [context.chatKey, voiceDockStore]);
+
+  useEffect(() => () => {
+    voiceDockStore?.clearTargetForIframe?.(iframeRef.current?.contentWindow ?? null, { reason: "unmount" });
+  }, [voiceDockStore]);
 
   const hostCssVars = readHostThemeCssVars();
   const explicitUrlScope = resolveExplicitUrlScope(widget);
@@ -1703,13 +1742,14 @@ function EmbedWidgetFrame({
         },
         openThread: openThreadRef.current,
         allowSilentCrossThread: Boolean(activeWidget.isDefault),
+        voiceDockStore,
       });
     };
     window.addEventListener("message", onMessage);
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [widget.origin, widget.widgetId, postContext]);
+  }, [widget.origin, widget.widgetId, postContext, voiceDockStore]);
 
   const effectiveVisible = !forceHidden && state.visible;
   const accessibleTitle = state.title ?? widget.title ?? widget.widgetId;
@@ -1788,6 +1828,7 @@ function WarmEmbedOverlayItem({
   suspendContext,
   openThread,
   embedStateCache,
+  voiceDockStore,
   now,
   untaggedStateGraceMs,
   box,
@@ -1951,6 +1992,7 @@ function WarmEmbedOverlayItem({
       onUnpin: null,
       openThread,
       embedStateCache,
+      voiceDockStore,
       forceHidden,
       suspendContext,
       now,
@@ -1971,6 +2013,7 @@ export function WarmComposerEmbedLayer({
   runtimeConfigStore = getRuntimeConfigStore(),
   themeStore = getThemeStore(),
   embedStateCache = getEmbedWidgetStateCache(),
+  voiceDockStore = getVoiceDockStore(),
   now = () => Date.now(),
   untaggedStateGraceMs = DEFAULT_UNTAGGED_STATE_GRACE_MS,
 }) {
@@ -2004,6 +2047,21 @@ export function WarmComposerEmbedLayer({
     [embedStateCache],
   );
   useSyncExternalStore(subscribeCache, getCacheVersion, getCacheVersion);
+
+  const subscribeVoiceDock = useCallback(
+    (listener) => (voiceDockStore?.subscribe ? voiceDockStore.subscribe(listener) : () => {}),
+    [voiceDockStore],
+  );
+  const getVoiceDockVersion = useCallback(
+    () => (voiceDockStore?.getVersion ? voiceDockStore.getVersion() : 0),
+    [voiceDockStore],
+  );
+  useSyncExternalStore(subscribeVoiceDock, getVoiceDockVersion, getVoiceDockVersion);
+  const voiceDockActive = Boolean(voiceDockStore?.isVoiceDockActive?.(chatKey));
+  const voiceDockRef = useCallback((el) => {
+    if (!chatKey || !voiceDockStore?.registerDockHost) return;
+    voiceDockStore.registerDockHost(chatKey, el);
+  }, [chatKey, voiceDockStore]);
 
   if (!Array.isArray(defaultWidgets) || defaultWidgets.length === 0) {
     return null;
@@ -2067,6 +2125,7 @@ export function WarmComposerEmbedLayer({
         suspendContext,
         openThread: slot?.openThread,
         embedStateCache,
+        voiceDockStore,
         now,
         untaggedStateGraceMs,
         box,
@@ -2166,6 +2225,7 @@ export function ComposerWidgetSlot({
   runtimeConfigStore = getRuntimeConfigStore(),
   embedStateCache = getEmbedWidgetStateCache(),
   warmEmbedRegistry = getWarmEmbedHostRegistry(),
+  voiceDockStore = getVoiceDockStore(),
   openThread = undefined,
   now = () => Date.now(),
   untaggedStateGraceMs = DEFAULT_UNTAGGED_STATE_GRACE_MS,
@@ -2194,6 +2254,21 @@ export function ComposerWidgetSlot({
     [embedStateCache],
   );
   useSyncExternalStore(subscribeCache, getCacheVersion, getCacheVersion);
+
+  const subscribeVoiceDock = useCallback(
+    (listener) => (voiceDockStore?.subscribe ? voiceDockStore.subscribe(listener) : () => {}),
+    [voiceDockStore],
+  );
+  const getVoiceDockVersion = useCallback(
+    () => (voiceDockStore?.getVersion ? voiceDockStore.getVersion() : 0),
+    [voiceDockStore],
+  );
+  useSyncExternalStore(subscribeVoiceDock, getVoiceDockVersion, getVoiceDockVersion);
+  const voiceDockActive = Boolean(voiceDockStore?.isVoiceDockActive?.(chatKey));
+  const voiceDockRef = useCallback((el) => {
+    if (!chatKey || !voiceDockStore?.registerDockHost) return;
+    voiceDockStore.registerDockHost(chatKey, el);
+  }, [chatKey, voiceDockStore]);
 
   const [embedVisibility, setEmbedVisibility] = useState(() => ({}));
   const handleVisibilityChange = useCallback((widgetId, visible, targetChatKey = chatKey) => {
@@ -2270,11 +2345,11 @@ export function ComposerWidgetSlot({
     hostedWidgetSignature,
   ]);
 
-  if (slotWidgets.length === 0) {
+  if (slotWidgets.length === 0 && !voiceDockActive) {
     return null;
   }
 
-  const hasVisible = slotWidgets.some((widget) => {
+  const hasVisibleWidgets = slotWidgets.some((widget) => {
     if (widget.kind === "html") return true;
     const visKey = `${chatKey ?? ""}\0${widget.widgetId}`;
     if (widget.isDefault) {
@@ -2284,56 +2359,84 @@ export function ComposerWidgetSlot({
     }
     return embedVisibility[visKey] !== false;
   });
+  const hasVisible = hasVisibleWidgets || voiceDockActive;
+
+  const widgetChildren = slotWidgets.map((widget) => {
+    if (widget.kind === "url" && widget.isDefault && hostedPaneId) {
+      const cached = embedStateCache?.get?.(chatKey, widget.widgetId) ?? null;
+      const isVisible = Boolean(cached?.visible);
+      const reservedHeight = isVisible ? Math.max(MIN_WIDGET_HEIGHT, cached.height) : 0;
+      return jsx("div", {
+        ref: (el) => {
+          if (el) {
+            placeholderRefs.current.set(widget.widgetId, el);
+          } else {
+            placeholderRefs.current.delete(widget.widgetId);
+          }
+          warmEmbedRegistry?.setPlaceholder?.(hostedPaneId, chatKey, widget.widgetId, el);
+        },
+        className: "t3-composer-embed-placeholder",
+        "data-t3-composer-embed-placeholder": widget.widgetId,
+        "data-t3-composer-embed-id": widget.widgetId,
+        "data-visible": isVisible ? "true" : "false",
+        "aria-hidden": true,
+        style: {
+          height: `${reservedHeight}px`,
+        },
+      }, `embed-placeholder:${widget.widgetId}`);
+    }
+    if (widget.kind === "url") {
+      return jsx(EmbedWidgetFrame, {
+        React,
+        jsx,
+        widget,
+        context,
+        onVisibilityChange: handleVisibilityChange,
+        onUnpin: widget.isDefault ? null : () => pinnedStore.unpin(chatKey, widget.widgetId),
+        openThread,
+        embedStateCache,
+        voiceDockStore,
+        now,
+        untaggedStateGraceMs,
+      }, widget.isDefault ? `embed:default:${widget.widgetId}` : `embed:${chatKey}:${widget.widgetId}`);
+    }
+    return jsx(PinnedWidgetCard, {
+      jsx,
+      widget,
+      theme,
+      onToggle: () => pinnedStore.toggleCollapsed(chatKey, widget.widgetId),
+      onUnpin: () => pinnedStore.unpin(chatKey, widget.widgetId),
+    }, `pinned:${widget.widgetId}`);
+  });
+
+  if (!voiceDockActive) {
+    return jsx("div", {
+      className: "t3-composer-widget-slot",
+      "data-t3-composer-widget-slot": "true",
+      "data-has-visible": hasVisible ? "true" : "false",
+      "data-has-widgets": hasVisibleWidgets ? "true" : "false",
+      "data-voice-dock-active": "false",
+      children: widgetChildren,
+    });
+  }
 
   return jsx("div", {
     className: "t3-composer-widget-slot",
     "data-t3-composer-widget-slot": "true",
-    "data-has-visible": hasVisible ? "true" : "false",
-    children: slotWidgets.map((widget) => {
-      if (widget.kind === "url" && widget.isDefault && hostedPaneId) {
-        const cached = embedStateCache?.get?.(chatKey, widget.widgetId) ?? null;
-        const isVisible = Boolean(cached?.visible);
-        const reservedHeight = isVisible ? Math.max(MIN_WIDGET_HEIGHT, cached.height) : 0;
-        return jsx("div", {
-          ref: (el) => {
-            if (el) {
-              placeholderRefs.current.set(widget.widgetId, el);
-            } else {
-              placeholderRefs.current.delete(widget.widgetId);
-            }
-            warmEmbedRegistry?.setPlaceholder?.(hostedPaneId, chatKey, widget.widgetId, el);
-          },
-          className: "t3-composer-embed-placeholder",
-          "data-t3-composer-embed-placeholder": widget.widgetId,
-          "data-t3-composer-embed-id": widget.widgetId,
-          "data-visible": isVisible ? "true" : "false",
-          "aria-hidden": true,
-          style: {
-            height: `${reservedHeight}px`,
-          },
-        }, `embed-placeholder:${widget.widgetId}`);
-      }
-      if (widget.kind === "url") {
-        return jsx(EmbedWidgetFrame, {
-          React,
-          jsx,
-          widget,
-          context,
-          onVisibilityChange: handleVisibilityChange,
-          onUnpin: widget.isDefault ? null : () => pinnedStore.unpin(chatKey, widget.widgetId),
-          openThread,
-          embedStateCache,
-          now,
-          untaggedStateGraceMs,
-        }, widget.isDefault ? `embed:default:${widget.widgetId}` : `embed:${chatKey}:${widget.widgetId}`);
-      }
-      return jsx(PinnedWidgetCard, {
-        jsx,
-        widget,
-        theme,
-        onToggle: () => pinnedStore.toggleCollapsed(chatKey, widget.widgetId),
-        onUnpin: () => pinnedStore.unpin(chatKey, widget.widgetId),
-      }, `pinned:${widget.widgetId}`);
-    }),
+    "data-has-visible": "true",
+    "data-has-widgets": hasVisibleWidgets ? "true" : "false",
+    "data-voice-dock-active": "true",
+    children: [
+      jsx("div", {
+        className: "t3-composer-pill-widgets",
+        "data-has-widgets": hasVisibleWidgets ? "true" : "false",
+        children: widgetChildren,
+      }, "pill-widgets"),
+      jsx("div", {
+        ref: voiceDockRef,
+        className: "t3-composer-voice-dock",
+        "data-t3-voice-dock-slot": chatKey ?? "",
+      }, "voice-dock"),
+    ],
   });
 }
