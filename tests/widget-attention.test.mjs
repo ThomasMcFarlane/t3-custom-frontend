@@ -1700,8 +1700,31 @@ test("mo-f9jzfi: backedByGlobalFeed blocks stale EmbedWidgetFrame needs_input re
     ["env-1:t-aftermath", "env-1:t-border"],
   );
 
-  // 4) Border Break embed answers its question and emits chatKey-tagged empty replace:
-  // clears Border Break immediately without touching Aftermath.
+  // 4) Invalid mode (e.g. "bogus") with state:"none" is rejected and does NOT clear Border Break.
+  handleEmbedWidgetMessage({
+    source: threadEmbedWin,
+    origin: "https://momento.dynacom.dev",
+    data: {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "bogus",
+      items: [{ chatKey: "env-1:t-border", state: "none", count: 0 }],
+    },
+  }, {
+    iframeWindow: threadEmbedWin,
+    widgetOrigin: "https://momento.dynacom.dev",
+    widgetId: "momento-dock",
+    chatKey: "env-1:t-border",
+    attentionStore: store,
+    attentionFeedRegistry: feedRegistry,
+  });
+  assert.deepEqual(
+    store.getSnapshot().map((e) => e.chatKey).sort(),
+    ["env-1:t-aftermath", "env-1:t-border"],
+  );
+
+  // 5) Empty replace snapshot (even with chatKey set) never clears Border Break or Aftermath
+  // because scoped embeds may emit empty replace on mount or when unauthenticated.
   handleEmbedWidgetMessage({
     source: threadEmbedWin,
     origin: "https://momento.dynacom.dev",
@@ -1722,24 +1745,24 @@ test("mo-f9jzfi: backedByGlobalFeed blocks stale EmbedWidgetFrame needs_input re
   });
   assert.deepEqual(
     store.getSnapshot().map((e) => e.chatKey).sort(),
-    ["env-1:t-aftermath"],
+    ["env-1:t-aftermath", "env-1:t-border"],
   );
 
-  // 5) Untagged empty replace on Aftermath (e.g. during thread switch before load) does NOT clear Aftermath.
+  // 6) Explicit batch state:"none" clears Border Break immediately without touching Aftermath.
   handleEmbedWidgetMessage({
     source: threadEmbedWin,
     origin: "https://momento.dynacom.dev",
     data: {
       protocol: WIDGET_PROTOCOL,
       type: "t3:widget_attention",
-      mode: "replace",
-      items: [],
+      mode: "patch",
+      items: [{ chatKey: "env-1:t-border", state: "none", count: 0 }],
     },
   }, {
     iframeWindow: threadEmbedWin,
     widgetOrigin: "https://momento.dynacom.dev",
     widgetId: "momento-dock",
-    chatKey: "env-1:t-aftermath",
+    chatKey: "env-1:t-border",
     attentionStore: store,
     attentionFeedRegistry: feedRegistry,
   });
@@ -1748,7 +1771,7 @@ test("mo-f9jzfi: backedByGlobalFeed blocks stale EmbedWidgetFrame needs_input re
     ["env-1:t-aftermath"],
   );
 
-  // 6) Explicit single state:"none" on Aftermath clears Aftermath immediately.
+  // 7) Explicit single state:"none" on Aftermath clears Aftermath immediately.
   handleEmbedWidgetMessage({
     source: threadEmbedWin,
     origin: "https://momento.dynacom.dev",
