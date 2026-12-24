@@ -27,6 +27,7 @@ function makeAsyncComposerEnv({ initialDraft = "", clearDelayMs = 45, chatKey = 
     },
   };
 
+  let clearTimer = null;
   const button = {
     tagName: "BUTTON",
     disabled: false,
@@ -36,18 +37,23 @@ function makeAsyncComposerEnv({ initialDraft = "", clearDelayMs = 45, chatKey = 
     },
     click() {
       sentMessages.push(composer.textContent);
-      setTimeout(() => {
+      if (clearTimer !== null) clearTimeout(clearTimer);
+      clearTimer = setTimeout(() => {
+        clearTimer = null;
         composer.textContent = "";
         composer.innerText = "";
       }, clearDelayMs);
     },
   };
 
+  let currentChatKey = chatKey;
   const pane = {
     isConnected: true,
-    dataset: { t3SplitChat: chatKey },
+    get dataset() {
+      return { t3SplitChat: currentChatKey };
+    },
     getAttribute(name) {
-      if (name === "data-t3-split-chat") return chatKey;
+      if (name === "data-t3-split-chat") return currentChatKey;
       if (name === "aria-hidden") return hidden ? "true" : null;
       return null;
     },
@@ -122,6 +128,9 @@ function makeAsyncComposerEnv({ initialDraft = "", clearDelayMs = 45, chatKey = 
     setHidden(v) {
       hidden = Boolean(v);
     },
+    setChatKey(nextKey) {
+      currentChatKey = nextKey;
+    },
   };
 }
 
@@ -140,10 +149,11 @@ test("mo-ewlmz8 A: mid-send draft() is preserved in queueState.originalDraft acr
   assert.equal(d.ok, true);
 
   const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.ok, false);
+  assert.equal(r1.error, "composer_update_failed");
   assert.equal(r2.ok, true);
   await sleep(120);
   assert.equal(env.composer.textContent, "mid-send draft");
-  void r1;
 });
 
 test("mo-ewlmz8 B: append send clears originalDraft so subsequent replace send does not re-insert sent draft", async () => {
@@ -196,4 +206,77 @@ test("mo-ewlmz8 D: restores draft if a queued send fails because the pane hid be
 
   await sleep(120);
   assert.equal(env.composer.textContent, "keep me");
+});
+
+test("mo-ewlmz8 R1 F1: replace then append (queued and rapid after ack) preserves unsent originalDraft", async () => {
+  // Queued replace -> append
+  const env1 = makeAsyncComposerEnv({ initialDraft: "DRAFT", clearDelayMs: 30 });
+  const bridge1 = createComposerBridge({ documentImpl: env1.doc, windowImpl: env1.win });
+  const [q1, q2] = await Promise.all([
+    bridge1.send({ targetChatKey: "hq0:t1", text: "m1", mode: "replace", requestId: "f1-q1" }),
+    bridge1.send({ targetChatKey: "hq0:t1", text: "m2", mode: "append", requestId: "f1-q2" }),
+  ]);
+  assert.equal(q1.ok, true);
+  assert.equal(q2.ok, true);
+  assert.deepEqual(env1.sentMessages, ["m1", "m2"]);
+  await sleep(120);
+  assert.equal(env1.composer.textContent, "DRAFT");
+
+  // Rapid append right after replace ack while delayed restore is pending
+  const env2 = makeAsyncComposerEnv({ initialDraft: "DRAFT2", clearDelayMs: 60 });
+  const bridge2 = createComposerBridge({ documentImpl: env2.doc, windowImpl: env2.win });
+  const a1 = await bridge2.send({ targetChatKey: "hq0:t1", text: "m1", mode: "replace", requestId: "f1-a1" });
+  assert.equal(a1.ok, true);
+  const a2 = await bridge2.send({ targetChatKey: "hq0:t1", text: "m2", mode: "append", requestId: "f1-a2" });
+  assert.equal(a2.ok, true);
+  await sleep(160);
+  assert.equal(env2.composer.textContent, "DRAFT2");
+});
+
+test("mo-ewlmz8 R1 F2: pending restore never leaks draft across threads when composer element is reused", async () => {
+  const env = makeAsyncComposerEnv({ initialDraft: "SECRET_T1", clearDelayMs: 60, chatKey: "hq0:t1" });
+  const bridge = createComposerBridge({ documentImpl: env.doc, windowImpl: env.win });
+
+  const r1 = await bridge.send({ targetChatKey: "hq0:t1", text: "msg-t1", mode: "replace", requestId: "f2-1" });
+  assert.equal(r1.ok, true);
+
+  // Switch the same pane/composer element to thread t2 before the 20ms restore poll fires
+  env.setChatKey("hq0:t2");
+  env.composer.textContent = "";
+  env.composer.innerText = "";
+
+  const r2 = await bridge.send({ targetChatKey: "hq0:t2", text: "msg-t2", mode: "replace", requestId: "f2-2" });
+  assert.equal(r2.ok, true);
+  await sleep(160);
+  assert.equal(env.composer.textContent, "");
+});
+
+test("mo-ewlmz8 R1 C-typed: typing a new draft during pending restore preserves the typed draft", async () => {
+  const env = makeAsyncComposerEnv({ initialDraft: "OLD_DRAFT", clearDelayMs: 60 });
+  const bridge = createComposerBridge({ documentImpl: env.doc, windowImpl: env.win });
+
+  const r1 = await bridge.send({ targetChatKey: "hq0:t1", text: "msg1", mode: "replace", requestId: "ct-1" });
+  assert.equal(r1.ok, true);
+
+  // User types a new draft before the old restore fires
+  env.composer.textContent = "NEW_TYPED_DRAFT";
+  env.composer.innerText = "NEW_TYPED_DRAFT";
+
+  const r2 = await bridge.send({ targetChatKey: "hq0:t1", text: "msg2", mode: "replace", requestId: "ct-2" });
+  assert.equal(r2.ok, true);
+  await sleep(160);
+  assert.equal(env.composer.textContent, "NEW_TYPED_DRAFT");
+});
+
+test("mo-ewlmz8 R1 F3: draft(append) while lastSentText is still in composer appends to originalDraft, not sent text", async () => {
+  const env = makeAsyncComposerEnv({ initialDraft: "orig", clearDelayMs: 60 });
+  const bridge = createComposerBridge({ documentImpl: env.doc, windowImpl: env.win });
+
+  const r1 = await bridge.send({ targetChatKey: "hq0:t1", text: "sent-msg", mode: "replace", requestId: "f3-1" });
+  assert.equal(r1.ok, true);
+  assert.equal(env.composer.textContent, "sent-msg");
+
+  const d = bridge.draft({ targetChatKey: "hq0:t1", text: "extra note", mode: "append" });
+  assert.equal(d.ok, true);
+  assert.equal(env.composer.textContent, "orig\nextra note");
 });

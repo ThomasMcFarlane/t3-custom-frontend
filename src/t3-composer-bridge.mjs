@@ -1387,7 +1387,19 @@ export function createComposerBridge({
 
     const existingQueue = composerQueues.get(located.composer);
     bumpComposerGeneration(located.composer);
-    const nextDraft = applyComposerText(located.composer, valid.value.text, valid.value.mode, windowImpl);
+    let nextDraft;
+    if (
+      existingQueue &&
+      valid.value.mode === "append" &&
+      String(existingQueue.lastSentText ?? "").trim() &&
+      normaliseComparableText(readComposerText(located.composer)) ===
+        normaliseComparableText(existingQueue.lastSentText)
+    ) {
+      const combined = combineText(existingQueue.originalDraft || "", valid.value.text, "append");
+      nextDraft = applyComposerText(located.composer, combined, "replace", windowImpl);
+    } else {
+      nextDraft = applyComposerText(located.composer, valid.value.text, valid.value.mode, windowImpl);
+    }
     if (existingQueue) {
       existingQueue.draftOverwritten = true;
       existingQueue.originalDraft = nextDraft;
@@ -1408,6 +1420,11 @@ export function createComposerBridge({
     }
     const gen = bumpComposerGeneration(located.composer);
     const originalText = queueState ? queueState.originalDraft : readComposerText(located.composer);
+    const preSendText = readComposerText(located.composer);
+    const appendConsumedOriginalDraft =
+      valid.value.mode === "append" &&
+      Boolean(originalText.trim()) &&
+      normaliseComparableText(preSendText) === normaliseComparableText(originalText);
     if (queueState && valid.value.mode === "replace" && originalText.trim()) {
       queueState.shouldRestoreDraft = true;
     }
@@ -1430,7 +1447,7 @@ export function createComposerBridge({
       Boolean(queueState?.draftOverwritten) ||
       composerGenerations.get(located.composer) !== gen;
     const onSendSuccess = () => {
-      if (queueState && valid.value.mode === "append") {
+      if (queueState && appendConsumedOriginalDraft) {
         queueState.originalDraft = "";
         queueState.shouldRestoreDraft = false;
       }
@@ -1540,6 +1557,7 @@ export function createComposerBridge({
       existingQueue &&
       existingQueue.pendingCount === 0 &&
       existingQueue.restorePending &&
+      (existingQueue.pinnedChatKey ?? null) === (pinnedChatKey ?? null) &&
       (() => {
         const currentText = readComposerText(located.composer).trim();
         if (!currentText) return true;
@@ -1590,6 +1608,7 @@ export function createComposerBridge({
     const queueState = {
       pendingCount: 1,
       tail: null,
+      pinnedChatKey,
       originalDraft: readComposerText(located.composer),
       shouldRestoreDraft: false,
       draftOverwritten: false,
