@@ -1455,6 +1455,10 @@ store.reset();
         self.assertNotIn(".t3-hidden-sections-row", css)
         self.assertNotIn(".t3-hidden-sections-btn", css)
         self.assertIn("isOrchestratorThread(thread)||(orchGroup&&orchGroup.children.length>0)", build_assets)
+        self.assertIn(
+            "trialNeedsInput:trialAllPendingKeys.has(i)||Boolean(!trialSuppressSubagentPending&&trialOrchestratorGroupsByKey.get(i)?.hasPendingDescendant),",
+            build_assets,
+        )
 
 
 if __name__ == "__main__":

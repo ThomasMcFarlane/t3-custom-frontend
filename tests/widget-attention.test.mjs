@@ -22,6 +22,8 @@ import {
   createComposerBridge,
   createComposerMessageListener,
   deliverComposerMessage,
+  parseChatKey,
+  parseThreadTarget,
 } from "../src/t3-composer-bridge.mjs";
 import {
   createTrialPendingAtom,
@@ -1487,4 +1489,86 @@ test("moq-e0zqpn8y: createTrialPendingAtom resolves delegated sub-thread attenti
   assert.equal(pending[0].ref.environmentId, "hq1");
   assert.equal(pending[0].ref.threadId, "thread:delegated-task:inix-audit-1");
   pendingAtom.dispose();
+});
+
+test("mo-reba48: parseChatKey rejects bare mcp:/thread: IDs, parseThreadTarget prefers href over threadKey, and deliverComposerMessage re-resolves cross-node subthreads", async () => {
+  assert.equal(parseChatKey("mcp:launch:abc123"), null);
+  assert.equal(parseChatKey("thread:delegated-task:fof%3Asub"), null);
+  assert.deepEqual(parseChatKey("env-hq0:mcp:launch:abc123"), {
+    environmentId: "env-hq0",
+    threadId: "mcp:launch:abc123",
+    chatKey: "env-hq0:mcp:launch:abc123",
+  });
+
+  // href must win over bare threadKey so mcp:launch:* never splits into environmentId="mcp".
+  const parsedFromHref = parseThreadTarget(
+    {
+      threadKey: "mcp:launch:abc123",
+      href: "t3-thread://v2/env-hq0/mcp:launch:abc123",
+    },
+    { allowBareThreadId: true },
+  );
+  assert.equal(parsedFromHref.ok, true);
+  assert.equal(parsedFromHref.environmentId, "env-hq0");
+  assert.equal(parsedFromHref.threadId, "mcp:launch:abc123");
+  assert.equal(parsedFromHref.chatKey, "env-hq0:mcp:launch:abc123");
+
+  // Bare delegated threadKey without href falls back cleanly to bare threadId for resolveThreadId.
+  const parsedBareKey = parseThreadTarget(
+    { threadKey: "thread:delegated-task:fof%3Asub" },
+    { allowBareThreadId: true },
+  );
+  assert.equal(parsedBareKey.ok, true);
+  assert.equal(parsedBareKey.environmentId, null);
+  assert.equal(parsedBareKey.threadId, "thread:delegated-task:fof%3Asub");
+  assert.equal(parsedBareKey.chatKey, null);
+
+  // Attention message carrying bare threadKey + href resolves cleanly.
+  const attn = parseWidgetAttentionMessage(
+    {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_attention",
+      mode: "replace",
+      items: [
+        {
+          threadKey: "mcp:launch:abc123",
+          href: "t3-thread://v2/env-hq0/mcp:launch:abc123",
+          state: "needs_input",
+          count: 1,
+          label: "Favour of Fate question",
+        },
+      ],
+    },
+    {},
+  );
+  assert.equal(attn.items.length, 1);
+  assert.equal(attn.items[0].environmentId, "env-hq0");
+  assert.equal(attn.items[0].threadId, "mcp:launch:abc123");
+
+  // Cross-node deliverComposerMessage re-resolves stale href env (env-hq0) to live subthread env (env-hq1).
+  const directCalls = [];
+  const outcome = await deliverComposerMessage({
+    action: "send",
+    source: {},
+    data: {
+      text: "Answer for FavourOfFate subthread",
+      threadKey: "thread:delegated-task:fof%3Asub",
+      href: "t3-thread://v2/env-hq0/thread:delegated-task:fof%3Asub",
+    },
+    owningChatKey: "env-hq0:mcp:launch:fof-orch",
+    allowSilentCrossThread: true,
+    directSend: async (req) => {
+      directCalls.push(req);
+      return { ok: true, action: "send" };
+    },
+    resolveThreadId: (key) => {
+      if (key === "env-hq1:thread:delegated-task:fof%3Asub") return key;
+      if (key === "thread:delegated-task:fof%3Asub") return "env-hq1:thread:delegated-task:fof%3Asub";
+      return null;
+    },
+  });
+  assert.equal(outcome.ok, true);
+  assert.equal(directCalls.length, 1);
+  assert.equal(directCalls[0].environmentId, "env-hq1");
+  assert.equal(directCalls[0].threadId, "thread:delegated-task:fof%3Asub");
 });

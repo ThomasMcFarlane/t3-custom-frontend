@@ -448,6 +448,11 @@ export function parseT3ThreadHref(href) {
   return { ok: true, environmentId, threadId };
 }
 
+const BARE_THREAD_ID_PREFIXES = new Set([
+  "mcp",
+  "thread",
+]);
+
 export function parseChatKey(key) {
   if (typeof key !== "string" || key.length > 1024) return null;
   const trimmed = key.trim();
@@ -456,6 +461,9 @@ export function parseChatKey(key) {
   const environmentId = validateThreadSegment(trimmed.slice(0, separator), { forbidColon: true });
   const threadId = validateThreadSegment(trimmed.slice(separator + 1));
   if (!environmentId || !threadId) return null;
+  // Bare T3 thread IDs (e.g. "mcp:launch:<hex>", "thread:delegated-task:...")
+  // contain colons and must never be split into environmentId="mcp"/"thread".
+  if (BARE_THREAD_ID_PREFIXES.has(environmentId.toLowerCase())) return null;
   return { environmentId, threadId, chatKey: `${environmentId}:${threadId}` };
 }
 
@@ -479,7 +487,26 @@ export function parseThreadTarget(data, { allowBareThreadId = false } = {}) {
     }
     return { ok: true, environmentId, threadId, chatKey: `${environmentId}:${threadId}` };
   }
+  const rawHref = typeof data.href === "string" && data.href.trim().length > 0
+    ? data.href
+    : typeof data.threadLink === "string" && data.threadLink.trim().length > 0
+      ? data.threadLink
+      : null;
   const hasThreadKey = typeof data.threadKey === "string" && data.threadKey.trim().length > 0;
+  if (rawHref) {
+    const parsedHref = parseT3ThreadHref(rawHref);
+    if (parsedHref.ok) {
+      return {
+        ok: true,
+        environmentId: parsedHref.environmentId,
+        threadId: parsedHref.threadId,
+        chatKey: `${parsedHref.environmentId}:${parsedHref.threadId}`,
+      };
+    }
+    if (!hasThreadKey && !(allowBareThreadId && hasThread && !hasEnv)) {
+      return parsedHref;
+    }
+  }
   if (hasThreadKey) {
     const parsed = parseChatKey(data.threadKey);
     if (parsed) return { ok: true, ...parsed };
@@ -487,21 +514,6 @@ export function parseThreadTarget(data, { allowBareThreadId = false } = {}) {
       const bareThreadId = validateThreadSegment(data.threadKey);
       if (bareThreadId) return { ok: true, environmentId: null, threadId: bareThreadId, chatKey: null };
     }
-  }
-  const rawHref = typeof data.href === "string" && data.href.trim().length > 0
-    ? data.href
-    : typeof data.threadLink === "string" && data.threadLink.trim().length > 0
-      ? data.threadLink
-      : null;
-  if (rawHref) {
-    const parsedHref = parseT3ThreadHref(rawHref);
-    if (!parsedHref.ok) return parsedHref;
-    return {
-      ok: true,
-      environmentId: parsedHref.environmentId,
-      threadId: parsedHref.threadId,
-      chatKey: `${parsedHref.environmentId}:${parsedHref.threadId}`,
-    };
   }
   if (allowBareThreadId && hasThread && !hasEnv) {
     const threadId = validateThreadSegment(data.threadId);
@@ -1699,6 +1711,21 @@ export function deliverComposerMessage({
       environmentId = parsedResolved.environmentId;
       threadId = parsedResolved.threadId;
       targetChatKey = parsedResolved.chatKey;
+    }
+  } else if (environmentId && threadId && typeof resolveThreadId === "function") {
+    const exactMatch = resolveThreadId(`${environmentId}:${threadId}`);
+    if (!exactMatch) {
+      const resolvedByThread = resolveThreadId(threadId);
+      const parsedResolved = typeof resolvedByThread === "string"
+        ? parseChatKey(resolvedByThread)
+        : resolvedByThread && typeof resolvedByThread === "object"
+          ? parseChatKey(`${resolvedByThread.environmentId}:${resolvedByThread.threadId}`)
+          : null;
+      if (parsedResolved) {
+        environmentId = parsedResolved.environmentId;
+        threadId = parsedResolved.threadId;
+        targetChatKey = parsedResolved.chatKey;
+      }
     }
   }
 
