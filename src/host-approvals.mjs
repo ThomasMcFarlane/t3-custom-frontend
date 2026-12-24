@@ -71,6 +71,10 @@ export function serialiseHostApproval(
   const responseCapability = cleanString(approval.responseCapability) ?? "live";
   const canRespond = responseCapability === "live" && Boolean(canOperate);
   const options = normaliseOptions(approval.options);
+  const command = cleanString(approval.command) ?? (requestKind === "command" && detail ? detail : null);
+  const allowSession = Boolean(
+    options ? options.some((opt) => opt.decision === "acceptForSession") : true,
+  );
 
   return Object.freeze({
     requestId,
@@ -82,6 +86,8 @@ export function serialiseHostApproval(
     requestKind,
     title,
     detail,
+    command,
+    allowSession,
     reason,
     appName,
     responseCapability,

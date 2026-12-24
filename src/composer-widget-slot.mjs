@@ -1904,23 +1904,6 @@ function EmbedWidgetFrame({
     );
   }, [widget.origin]);
 
-  useEffect(() => {
-    if (!widget.isDefault || !hostApprovalsSupported || suspendContext || !context.chatKey) return undefined;
-    const pushLatest = () => {
-      const latest = hostApprovalsStore?.getApprovalsForChat?.(context.chatKey) ?? EMPTY_LIST;
-      postHostApprovals(context.chatKey, latest);
-    };
-    pushLatest();
-    return hostApprovalsStore?.subscribeApprovals?.(pushLatest);
-  }, [
-    widget.isDefault,
-    hostApprovalsSupported,
-    suspendContext,
-    context.chatKey,
-    hostApprovalsStore,
-    postHostApprovals,
-  ]);
-
   const hostCssVars = readHostThemeCssVars();
   const hostCssVarsKey = JSON.stringify(hostCssVars);
   const explicitUrlScope = resolveExplicitUrlScope(widget);
@@ -1973,6 +1956,23 @@ function EmbedWidgetFrame({
     context.voiceJoined,
     hostCssVarsKey,
     maxHeight,
+  ]);
+
+  useEffect(() => {
+    if (!widget.isDefault || !hostApprovalsSupported || suspendContext || !context.chatKey) return undefined;
+    const pushLatest = () => {
+      const latest = hostApprovalsStore?.getApprovalsForChat?.(context.chatKey) ?? EMPTY_LIST;
+      postHostApprovals(context.chatKey, latest);
+    };
+    pushLatest();
+    return hostApprovalsStore?.subscribeApprovals?.(pushLatest);
+  }, [
+    widget.isDefault,
+    hostApprovalsSupported,
+    suspendContext,
+    context.chatKey,
+    hostApprovalsStore,
+    postHostApprovals,
   ]);
 
   useEffect(() => {

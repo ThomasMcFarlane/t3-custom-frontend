@@ -52,6 +52,8 @@ test("mo-8ufjw8: serialiseHostApproval normalises active and child approvals and
     requestKind: "command",
     title: "Command approval",
     detail: "rm -rf build/",
+    command: "rm -rf build/",
+    allowSession: true,
     reason: "Clean build artifacts",
     appName: "bash",
     responseCapability: "live",
@@ -399,6 +401,8 @@ test("mo-8ufjw8 R1: offered options gate decisions, double submissions are block
   );
   assert.equal(approvalWithRestrictedOptions.fullAccessOverride, true);
   assert.equal(approvalWithRestrictedOptions.supportsFeedback, true);
+  assert.equal(approvalWithRestrictedOptions.command, "rm -rf build");
+  assert.equal(approvalWithRestrictedOptions.allowSession, false);
 
   store.publishThreadApprovals(
     "hq0:t1",
@@ -678,9 +682,13 @@ test("mo-8ufjw8 R1: hidden pill does not suppress native cards and in-place ifra
     renderFrame("hq0:t-a");
     assert.equal(store.isHostApprovalsReady("hq0:t-a"), true);
 
+    posted.length = 0;
     renderFrame("hq0:t-b");
     assert.equal(store.isHostApprovalsReady("hq0:t-b"), false);
     assert.equal(store.isHostApprovalsReady("hq0:t-a"), false);
+    const ctxIdx = posted.findIndex((p) => p.msg?.type === "t3:widget_context" && p.msg.chatKey === "hq0:t-b");
+    const appIdx = posted.findIndex((p) => p.msg?.type === "t3:host_approvals" && p.msg.chatKey === "hq0:t-b");
+    assert.ok(ctxIdx >= 0 && appIdx > ctxIdx, "t3:widget_context must post before t3:host_approvals on chat switch");
 
     // 5. Switch back to t-a (cached visible: true), then simulate in-place iframe reload
     // (second load event without a new widget_ready) -> readiness MUST reset to false.
@@ -793,7 +801,7 @@ test("mo-8ufjw8 R1: TrialChildApprovalsBridge reactively updates canRespond when
       parentChatKey: "hq0:parent-1",
       entries,
       useCanOperate: () => envAllowed,
-      fallbackCanOperateEnv: () => envAllowed,
+      fallbackCanOperateEnv: () => false,
       respondRpc: async () => ({ _tag: "Success" }),
       store,
     });
