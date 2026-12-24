@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">T3 Infinity</string>
+    <string name="notification_settings_title">Notification Settings</string>
+    <string name="server_setup_title">Connect to T3 Infinity</string>
+    <string name="server_setup_hint">Enter your T3 Infinity server URL (https://…)</string>
+    <string name="server_setup_connect">Connect</string>
+    <string name="server_setup_invalid">Enter a valid https:// server URL (or local http:// for development).</string>
+    <string name="shortcut_settings_short">Settings</string>
+    <string name="shortcut_settings_long">Notification &amp; Server Settings</string>
+    <string name="load_error_title">Could not load T3 Infinity</string>
+    <string name="load_error_retry">Retry</string>
+    <string name="load_error_settings">Settings / Change Server URL</string>
+    <string name="load_error_renderer">The web renderer stopped unexpectedly.</string>
+    <string name="channel_group_groups">Sidebar Groups</string>
+    <string name="channel_group_threads">Threads</string>
+    <string name="channel_alerts_name">Needs Input &amp; Questions</string>
+    <string name="channel_alerts_desc">Threads waiting for your answer or approval</string>
+    <string name="channel_activity_name">Agent Activity</string>
+    <string name="channel_activity_desc">Completed runs and status updates</string>
+</resources>

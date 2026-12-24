@@ -90,6 +90,30 @@ class PatcherTests(unittest.TestCase):
         self.assertEqual(modules, [("provider-order.js", "trial-provider-order.js")])
         self.assertEqual([b[0] for b in bundles], ["_chat.settings.providers", "ProviderModelPicker"])
 
+    def test_patch_mobile_bridge_registers_module_and_wires_main(self):
+        ns = runpy.run_path(str(SRC / "patch-mobile-bridge.py"))
+        modules = []
+        bundles = []
+
+        def fake_patch(name, replacements, *, prefix=""):
+            bundles.append((name, replacements, prefix))
+
+        def fake_add_module(source, target):
+            modules.append((source, target))
+            self.assertTrue((SRC / source).is_file(), f"Missing module {source}")
+
+        ns["patch_mobile_bridge"](fake_patch, fake_add_module)
+        self.assertEqual(modules, [("mobile-bridge.mjs", "mobile-bridge.mjs")])
+        self.assertEqual(len(bundles), 1)
+        name, replacements, prefix = bundles[0]
+        self.assertEqual(name, "main")
+        self.assertIn("mobile-bridge.mjs", prefix)
+        self.assertEqual(len(replacements), 1)
+        old, new = replacements[0]
+        self.assertEqual(old, "let Fs=(Zt||Yt)?")
+        self.assertIn("useAndroidShellBridge", new)
+        self.assertIn("connectedEnvironments:vf($d.connectedEnvironmentIdsAtom)", new)
+
     def test_apply_splits_copies_composer_slot_assets_and_links_stylesheets(self):
         chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_assets")
         with tempfile.TemporaryDirectory() as tmp:
