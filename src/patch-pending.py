@@ -5,6 +5,7 @@ def patch_pending(patch, add_module):
     add_module("pending-requests.js", "trial-pending-requests.js")
     add_module("group-icons.mjs", "group-icons.mjs")
     add_module("sidebar-sections.js", "trial-sidebar-sections.js")
+    add_module("sidebar-search.mjs", "trial-sidebar-search.mjs")
     # The sidebar list renders Pending rows through its native row component.
     # vf is useAtomValue at module scope.
     patch("main", [
@@ -57,7 +58,9 @@ def patch_pending(patch, add_module):
     'getSectionForThread,setNativeThreadDropHandler,setSidebarHoverFrozen,notifySidebarUserAction,'
     'freezeSidebarPendingGroups,buildPendingDisplayGroups,resolveActiveHighlightKey,'
     'getVisibleCustomGroupEntries}'
-    ' from "./trial-sidebar-sections.js";\n')
+    ' from "./trial-sidebar-sections.js";\n'
+    'import {classifySidebarSearchMatches,renderSidebarSearchFooter}'
+    ' from "./trial-sidebar-search.mjs";\n')
 
     patch("ChatView", [
         ("setThreadError:d}=e,f;t[0]", "setThreadError:d}=e,f;"

@@ -155,8 +155,8 @@ def main(argv=None):
                  'trialSuppressSubagentPending:Boolean(trialSuppressSubagentPending),'
                  'trialNeedsInput:trialAllPendingKeys.has(i),')
     replace_once('onThreadClick:ea,onThreadActivate:Ii,onStartRename:Ji,',
-                 'onThreadClick:(...x)=>{if(inTrialShelf!=="inbox"&&isMultiSelectMode()){x[0]?.preventDefault?.();toggleThreadSelected(i);return;}if(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))selectPendingThread(t);return ea(...x);},'
-                 'onThreadActivate:(...x)=>{if(inTrialShelf!=="inbox"&&isMultiSelectMode()){toggleThreadSelected(i);return;}if(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))selectPendingThread(t);return Ii(...x);},'
+                 'onThreadClick:(...x)=>{if(inTrialShelf!=="inbox"&&isMultiSelectMode()){x[0]?.preventDefault?.();toggleThreadSelected(i);return;}if(Yt&&Jt)TJ.getState().add(Jt);if(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))selectPendingThread(t);return ea(...x);},'
+                 'onThreadActivate:(...x)=>{if(inTrialShelf!=="inbox"&&isMultiSelectMode()){toggleThreadSelected(i);return;}if(Yt&&Jt)TJ.getState().add(Jt);if(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))selectPendingThread(t);return Ii(...x);},'
                  'onStartRename:(ref,_title)=>Ji(ref,t.title),')
     replace_once('onSettle:ia,onActionSweepStart:Ka,onUnsettle:ma,onSnooze:Xo,onUnsnooze:ga,onUnpin:Xa,',
                  'onSettle:(...x)=>(notifySidebarUserAction(),ia(...x)),'
@@ -203,6 +203,36 @@ def main(argv=None):
         'let _;return t[23]!==e.children||t[24]!==a||t[25]!==g||t[26]!==d||t[27]!==f?(_=(0,Q.jsx)(`li`,{ref:a,"data-thread-selection-safe":!0,"data-testid":d,className:f,style:g,children:e.children}),t[23]=e.children,t[24]=a,t[25]=g,t[26]=d,t[27]=f,t[28]=_):_=t[28],_',
         'const trialStyle=e.style?{...e.style,...g}:g;return (0,Q.jsx)(`li`,{ref:a,"data-thread-selection-safe":!0,"data-testid":d,className:f,style:trialStyle,"data-t3-section-compact":e["data-t3-section-compact"],"data-t3-section-pinned":e["data-t3-section-pinned"],"data-t3-sticky-kind":e["data-t3-sticky-kind"],children:e.children})',
     )
+    # Left sidebar search overhaul (mo-vjkx3m): keep Fs rendered during search so
+    # search filters the existing left panel sections/groups in place, showing only
+    # top-level active threads by default with a toggle for settled/subthread/archived matches.
+    replace_once(
+        'let Ns=Yt?',
+        '''const trialSearchExtraState=(0,Z.useState)(!1),trialSearchShowExtra=trialSearchExtraState[0],setTrialSearchShowExtra=trialSearchExtraState[1];
+        const trialSearchCollapsedState=(0,Z.useState)(()=>new Set),trialSearchCollapsed=trialSearchCollapsedState[0],setTrialSearchCollapsed=trialSearchCollapsedState[1];
+        (0,Z.useEffect)(()=>{
+          if(!Yt){
+            setTrialSearchShowExtra(!1);
+            setTrialSearchCollapsed(prev=>prev.size===0?prev:new Set);
+          }
+        },[Yt]);
+        const trialSearchState=Yt?classifySidebarSearchMatches({
+          query:Ke,
+          matchedThreads:pi,
+          allThreads:trialAllThreads,
+          settledKeys:Tr,
+          contentMatchKeys:new Set(ui.keys),
+          getKey:RX,
+          getContentKey:e=>S1({environmentId:e.environmentId,threadId:e.id}),
+          getProjectTitle:$r,
+          getEnvironmentLabel:ni,
+        }):null;
+        let Ns=!1&&Yt?''',
+    )
+    replace_once(
+        'cr&&or>0?(0,Q.jsx)',
+        '!Yt&&cr&&or>0?(0,Q.jsx)',
+    )
     # Register the native thread drop handler in an unconditional effect at the component
     # top level so it never mutates module state during render and cleans up on unmount.
     replace_once(
@@ -224,9 +254,14 @@ def main(argv=None):
           });
           return ()=>{setNativeThreadDropHandler(null);setSidebarHoverFrozen(false);};
         });
-        let Fs=Zt?''',
+        let Fs=(Zt||Yt)?''',
     )
     replace_once('},`draft-sessions`)];for(let e of mo)', '''},`draft-sessions`)];
+        const trialSearchActive=Boolean(Yt&&trialSearchState),
+          trialActiveMatchKeys=trialSearchActive?trialSearchState.activeTopLevelKeys:null,
+          trialSearchSecExpanded=id=>!trialSearchCollapsed.has(id),
+          trialToggleSearchSec=id=>setTrialSearchCollapsed(prev=>{const next=new Set(prev);next.has(id)?next.delete(id):next.add(id);return next;});
+        let trialSearchRenderedActive=0;
         const trialHeader=(id,key,label,count,expanded,onToggle)=>(0,Q.jsx)("li",{
           "data-thread-selection-safe":true,"data-t3-section-count":count,className:"relative mx-0.5 h-8 list-none",
           children:sectionDragWrap(Q.jsx,id,(0,Q.jsx)(sz,{"data-sidebar-row":"shelf:"+id,
@@ -234,7 +269,7 @@ def main(argv=None):
             accessory:(0,Q.jsx)("span",{className:"font-normal tabular-nums",children:count}),
             children:sectionHeaderLabel(Q.jsx,id,label)}))
         },key);
-        const trialPendingExpanded=trialSections.expanded.pending!==false,
+        const trialPendingExpanded=trialSearchActive?trialSearchSecExpanded("pending"):trialSections.expanded.pending!==false,
           trialThreadByKey=new Map([...trialAllThreads,...$t].map(e=>[RX(e),e]));
         // A sub-thread is not a sidebar row of its own. Its Pending row starts with its top-level thread.
         const trialPendingThread=thread=>{
@@ -246,7 +281,8 @@ def main(argv=None):
           }
           return root===thread?thread:{...thread,title:root.title+" / "+thread.title};
         };
-        if(trialInboxThread&&trialInboxKey){
+        if(trialInboxThread&&trialInboxKey&&(!trialActiveMatchKeys||trialActiveMatchKeys.has(trialInboxKey))){
+          if(trialSearchActive)trialSearchRenderedActive+=1;
           a.push(inboxTopRow(Q.jsx,trialInboxThread,{
             key:trialInboxKey,
             row:trialBaseRow(trialInboxThread,"active",undefined,"inbox",orchestratorCardLayout),
@@ -258,7 +294,7 @@ def main(argv=None):
           trialOrchestratorGroupsByKey,
           {inboxKey:trialInboxKey,getKey:ref=>lc(Nd(ref.environmentId,ref.threadId)),makeRef:t=>Nd(t.environmentId,t.id)},
         );
-        const trialPendingGroups=freezeSidebarPendingGroups(
+        const trialPendingGroupsAll=freezeSidebarPendingGroups(
           applySectionSortMode(trialPendingDisplayGroups,"pending",{
             sectionSortModes:trialSections.sectionSortModes,
             pinnedThreads:trialSections.pinnedThreads,
@@ -270,41 +306,54 @@ def main(argv=None):
           }),
           g=>lc(Nd(g.ref.environmentId,g.ref.threadId)),
         );
-        a.push(trialHeader("pending","trial-pending-header",
-          r({$_hash:"ad1e0b7a93c4f268",$_tree:"Pending",context:"sidebar section"}),
-          trialPendingGroups.length,trialPendingExpanded,()=>toggleSection("pending")));
-        const trialPendingCompact=isSectionCompact("pending",trialSections.compactSections);
-        const trialPendingLayout=trialPendingCompact?orchestratorCardLayout:void 0;
-        for(const group of trialPendingGroups){
-          const key=lc(Nd(group.ref.environmentId,group.ref.threadId)),thread=trialThreadByKey.get(key),orchGroup=trialOrchestratorGroupsByKey.get(key);
-          if(!trialPendingExpanded&&!shownInView(key,Vt)&&!orchGroup?.hasActiveDescendant)continue;
-          if(thread){
-            const pendingThread=trialPendingThread(thread);
-            if(isOrchestratorThread(pendingThread)||(orchGroup&&orchGroup.children.length>0)){
-              const suppressParentPending=shouldSuppressSubagentPending(orchGroup,trialAllPendingKeys);
-              a.push(orchestratorParentRow(Q.jsx,key,t(pendingThread,"active",undefined,"pending",trialPendingLayout,suppressParentPending),{
-                expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:pendingThread.title,sectionId:"pending",compact:trialPendingCompact,isActive:Boolean(orchGroup?.isActive),hasActiveDescendant:Boolean(orchGroup?.hasActiveDescendant),
-              }));
-              const pendingTree=renderOrchestratorTree(Q.jsx,key,orchGroup,(child,pKey)=>t(child.thread,child.section,undefined,"pending-child:"+pKey,trialPendingCompact?nestedChildCardLayout:void 0,shouldSuppressSubagentPending(child,trialAllPendingKeys)),{compact:trialPendingCompact,pendingKeys:trialAllPendingKeys});
-              if(pendingTree)a.push(pendingTree);
-            }else{
-              a.push(t(pendingThread,"active",undefined,"pending",trialPendingLayout));
+        const trialPendingGroups=trialActiveMatchKeys
+          ?trialPendingGroupsAll.filter(g=>trialActiveMatchKeys.has(lc(Nd(g.ref.environmentId,g.ref.threadId))))
+          :trialPendingGroupsAll;
+        if(!trialSearchActive||trialPendingGroups.length>0){
+          if(trialSearchActive)trialSearchRenderedActive+=trialPendingGroups.length;
+          a.push(trialHeader("pending","trial-pending-header",
+            r({$_hash:"ad1e0b7a93c4f268",$_tree:"Pending",context:"sidebar section"}),
+            trialPendingGroups.length,trialPendingExpanded,
+            trialSearchActive?()=>trialToggleSearchSec("pending"):()=>toggleSection("pending")));
+          const trialPendingCompact=isSectionCompact("pending",trialSections.compactSections);
+          const trialPendingLayout=trialPendingCompact?orchestratorCardLayout:void 0;
+          for(const group of trialPendingGroups){
+            const key=lc(Nd(group.ref.environmentId,group.ref.threadId)),thread=trialThreadByKey.get(key),orchGroup=trialOrchestratorGroupsByKey.get(key);
+            if(!trialPendingExpanded&&!shownInView(key,Vt)&&!orchGroup?.hasActiveDescendant)continue;
+            if(thread){
+              const pendingThread=trialPendingThread(thread);
+              if(isOrchestratorThread(pendingThread)||(orchGroup&&orchGroup.children.length>0)){
+                const suppressParentPending=shouldSuppressSubagentPending(orchGroup,trialAllPendingKeys);
+                a.push(orchestratorParentRow(Q.jsx,key,t(pendingThread,"active",undefined,"pending",trialPendingLayout,suppressParentPending),{
+                  expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:pendingThread.title,sectionId:"pending",compact:trialPendingCompact,isActive:Boolean(orchGroup?.isActive),hasActiveDescendant:Boolean(orchGroup?.hasActiveDescendant),
+                }));
+                const pendingTree=renderOrchestratorTree(Q.jsx,key,orchGroup,(child,pKey)=>t(child.thread,child.section,undefined,"pending-child:"+pKey,trialPendingCompact?nestedChildCardLayout:void 0,shouldSuppressSubagentPending(child,trialAllPendingKeys)),{compact:trialPendingCompact,pendingKeys:trialAllPendingKeys});
+                if(pendingTree)a.push(pendingTree);
+              }else{
+                a.push(t(pendingThread,"active",undefined,"pending",trialPendingLayout));
+              }
+            }else if(!group.requests.every(r=>r.kind==="widget_attention")){
+              a.push(pendingFallbackRow({jsx:Q,group,labelsById:p,navigate:Ii,current:key===Vt}));
             }
-          }else if(!group.requests.every(r=>r.kind==="widget_attention")){
-            a.push(pendingFallbackRow({jsx:Q,group,labelsById:p,navigate:Ii,current:key===Vt}));
           }
         }
         for(const customGroup of trialSections.customGroups.groups){
-          const entries=trialCustomGroupThreads.get(customGroup.id)??[];
-          const expanded=customGroup.expanded!==false;
+          const rawEntries=trialCustomGroupThreads.get(customGroup.id)??[];
+          const entries=trialActiveMatchKeys?rawEntries.filter(entry=>trialActiveMatchKeys.has(entry.key)):rawEntries;
+          if(trialSearchActive&&entries.length===0)continue;
           const customSecId=customSectionId(customGroup.id);
+          const expanded=trialSearchActive?trialSearchSecExpanded(customSecId):customGroup.expanded!==false;
           const customCompact=isSectionCompact(customSecId,trialSections.compactSections);
           const customLayout=customCompact?orchestratorCardLayout:void 0;
+          if(trialSearchActive)trialSearchRenderedActive+=entries.length;
           a.push(trialHeader(customSecId,customHeaderKey(customGroup.id),
-            customGroup.name,entries.length,expanded,()=>toggleCustomGroupExpanded(customGroup.id)));
-          const visibleEntries=getVisibleCustomGroupEntries(entries,customGroup,{
-            routeKey:Vt,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,pendingKeys:trialAllPendingKeys,
-          });
+            customGroup.name,entries.length,expanded,
+            trialSearchActive?()=>trialToggleSearchSec(customSecId):()=>toggleCustomGroupExpanded(customGroup.id)));
+          const visibleEntries=trialSearchActive
+            ?(expanded?entries:[])
+            :getVisibleCustomGroupEntries(entries,customGroup,{
+                routeKey:Vt,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,pendingKeys:trialAllPendingKeys,
+              });
           for(const entry of visibleEntries){
             const {key,thread,section}=entry;
             const orchGroup=trialOrchestratorGroupsByKey.get(key);
@@ -320,13 +369,72 @@ def main(argv=None):
               a.push(customGroupThreadRow(Q.jsx,key,t(thread,section,undefined,customSecId,customLayout),customGroup.id,{compact:customCompact,originalTitle:thread.title,isPending:rowIsPending}));
             }
           }
-          if(expanded&&entries.length===0){
+          if(!trialSearchActive&&expanded&&entries.length===0){
             a.push(customGroupEmptyRow(Q.jsx,customGroup.id));
           }
         }
-        a.push(customGroupCreatorRow(Q.jsx,Z,s6.createPortal));
+        if(!trialSearchActive){
+          a.push(customGroupCreatorRow(Q.jsx,Z,s6.createPortal));
+        }
+        if(trialSearchActive){
+          const trialSearchEverything=[...Gn,...qn].filter(th=>trialActiveMatchKeys.has(RX(th)));
+          if(trialSearchEverything.length>0){
+            trialSearchRenderedActive+=trialSearchEverything.length;
+            const exp=trialSearchSecExpanded("everything");
+            a.push(trialHeader("everything","everything-else-header",
+              r({$_hash:"eb4f2c6e1a9d7035",$_tree:"Everything else",context:"sidebar section"}),
+              trialSearchEverything.length,exp,()=>trialToggleSearchSec("everything")));
+            if(exp){for(const th of trialSearchEverything)a.push(t(th,"active"));}
+          }
+          const trialSearchWorking=Jn.filter(th=>trialActiveMatchKeys.has(RX(th)));
+          if(trialSearchWorking.length>0){
+            trialSearchRenderedActive+=trialSearchWorking.length;
+            const exp=trialSearchSecExpanded("working");
+            a.push(trialHeader("working","working-shelf-header",
+              r({$_hash:"abfca5724188e907",$_tree:"Working",context:"sidebar section"}),
+              trialSearchWorking.length,exp,()=>trialToggleSearchSec("working")));
+            if(exp){for(const th of trialSearchWorking)a.push(t(th,"working"));}
+          }
+          const trialSearchSnoozed=Yn.filter(th=>trialActiveMatchKeys.has(RX(th)));
+          if(trialSearchSnoozed.length>0){
+            trialSearchRenderedActive+=trialSearchSnoozed.length;
+            const exp=trialSearchSecExpanded("snoozed");
+            a.push(trialHeader("snoozed","snoozed-shelf-header",
+              r({$_hash:"738ac7479292dfc6",$_tree:"Snoozed",context:"sidebar section"}),
+              trialSearchSnoozed.length,exp,()=>trialToggleSearchSec("snoozed")));
+            if(exp){for(const th of trialSearchSnoozed)a.push(t(th,"snoozed"));}
+          }
+          a.push(...renderSidebarSearchFooter(Q.jsx,Q.jsxs,{
+            activeCount:trialSearchRenderedActive,
+            settled:trialSearchState.settled,
+            subthreads:trialSearchState.subthreads,
+            archived:trialSearchState.archived,
+            showExtra:trialSearchShowExtra,
+            onToggleShowExtra:()=>setTrialSearchShowExtra(v=>!v),
+            isPending:On.isPending,
+            failed:On.failed,
+            isSectionExpanded:trialSearchSecExpanded,
+            onToggleSection:trialToggleSearchSec,
+            renderHeader:(id,key,label,count,exp,onTog)=>(0,Q.jsx)("li",{
+              "data-t3-search-footer":"true",
+              "data-thread-selection-safe":true,
+              "data-t3-section-count":count,
+              className:"relative mx-0.5 h-8 list-none t3-search-extra-section-header",
+              children:(0,Q.jsx)(sz,{
+                "data-sidebar-row":"shelf:"+id,
+                expanded:exp,
+                onClick:onTog,
+                accessory:(0,Q.jsx)("span",{className:"font-normal tabular-nums",children:count}),
+                children:label,
+              }),
+            },key),
+            renderSettledRow:th=>t(th,"settled",undefined,"search-settled"),
+            renderSubthreadRow:th=>trialBaseRow(trialPendingThread(th),"active",undefined,"search-subthread"),
+            renderArchivedRow:th=>trialBaseRow(th,"settled",undefined,"search-archived"),
+          }));
+        }
         const trialEverythingExpanded=trialSections.expanded.everything!==false;
-        for(let e of pinnedSection(mo,
+        for(let e of trialSearchActive?[]:pinnedSection(mo,
           null,
           true,
           trialHeader("everything","everything-else-header",

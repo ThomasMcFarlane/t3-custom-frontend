@@ -6287,6 +6287,11 @@ export function orderSidebarSections(
       trail.push(element);
       continue;
     }
+    if (element.props?.["data-t3-search-footer"] === "true" || current === "__search_trail__") {
+      current = "__search_trail__";
+      trail.push(element);
+      continue;
+    }
     const id = sectionIdFromHeaderKey(element.key);
     if (id) {
       current = id;
