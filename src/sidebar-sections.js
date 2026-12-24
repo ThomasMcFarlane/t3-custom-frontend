@@ -20,6 +20,7 @@ export const hideOrchestratorSuffixKey = "t3code:sidebar:hide-orchestrator-suffi
 export const orchestratorGroupsKey = "t3code:sidebar:orchestrator-groups:v1";
 export const subagentsExpandedKey = "t3code:sidebar:subagents-expanded:v1";
 export const compactSectionsKey = "t3code:sidebar:compact-sections:v1";
+export const hideWhenEmptyKey = "t3code:sidebar:hide-when-empty:v1";
 export const threadOrderKey = "t3code:sidebar:thread-order:v1";
 export const sectionSortModesKey = "t3code:sidebar:section-sort-modes:v1";
 export const orchestratorsSeededKey = "t3code:sidebar:orchestrators-seeded:v1";
@@ -42,6 +43,14 @@ export const bulkThreadDragType = "application/x-t3-sidebar-threads";
 // can be moved freely into or out of it without being forced back on every render.
 export const LOCKED_TOP_SECTIONS = [];
 export const sectionIds = ["pending", "everything", "working", "snoozed", "settled"];
+export const BUILTIN_SECTION_IDS = Object.freeze([...sectionIds]);
+export const BUILTIN_SECTION_LABELS = Object.freeze({
+  pending: "Pending",
+  everything: "Everything else",
+  working: "Working",
+  snoozed: "Snoozed",
+  settled: "Settled",
+});
 export const ORCHESTRATOR_TITLE_RE = /\bOrchestrator$/i;
 
 const headerSections = new Map([
@@ -116,6 +125,19 @@ export function threadPinIndicator(jsx) {
       className: "t3-thread-pin-svg",
     }),
   }, "pin-indicator");
+}
+
+export function pendingInGroupBadge(jsx) {
+  return jsx("span", {
+    className: "t3-pending-in-group-badge",
+    "data-t3-pending-badge": "true",
+    title: "Pending input",
+    "aria-label": "Pending input",
+    children: [
+      jsx("span", { className: "t3-pending-in-group-dot", "aria-hidden": true }, "dot"),
+      jsx("span", { className: "t3-pending-in-group-label", children: "Pending" }, "label"),
+    ],
+  }, "pending-in-group-badge");
 }
 
 export function customSectionId(groupId) {
@@ -197,6 +219,7 @@ function normaliseCustomGroups(saved) {
         name: item.name.trim(),
         expanded: item.expanded !== false,
         icon: normaliseCustomIconId(item.icon),
+        keepPendingInGroup: item.keepPendingInGroup === true,
       });
     }
   }
@@ -279,6 +302,24 @@ export function normaliseSectionId(id) {
   if (id === "pinned") return "everything";
   if (id === ORCHESTRATORS_GROUP_ID) return ORCHESTRATORS_SECTION_ID;
   return id;
+}
+
+export function isBuiltInSectionId(id) {
+  const key = normaliseSectionId(id);
+  return Boolean(key && !isCustomSectionId(key) && sectionIds.includes(key));
+}
+
+function normaliseHideWhenEmpty(saved) {
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
+  const result = {};
+  for (const [rawKey, value] of Object.entries(saved)) {
+    if (rawKey === "pinned") continue;
+    const key = normaliseSectionId(rawKey);
+    if (key && isBuiltInSectionId(key) && typeof value === "boolean") {
+      result[key] = value;
+    }
+  }
+  return result;
 }
 
 function normaliseCompactSectionId(id) {
@@ -374,6 +415,7 @@ function loadInitialState() {
           name: "Orchestrators",
           expanded: legacyExpanded !== false,
           icon: "network",
+          keepPendingInGroup: false,
         },
         ...customGroups.groups,
       ];
@@ -401,6 +443,7 @@ function loadInitialState() {
     orchestratorExpanded: normaliseOrchestratorExpanded(readJson(orchestratorGroupsKey)),
     subagentsExpanded: normaliseOrchestratorExpanded(readJson(subagentsExpandedKey)),
     compactSections: normaliseCompactSections(readJson(compactSectionsKey)),
+    hideWhenEmpty: normaliseHideWhenEmpty(readJson(hideWhenEmptyKey)),
     threadOrder: normaliseThreadOrder(readJson(threadOrderKey), mergedCustomGroups.groups),
     sectionSortModes: normaliseSectionSortModes(readJson(sectionSortModesKey), mergedCustomGroups.groups),
     openMenu: null,
@@ -512,6 +555,7 @@ function update(next, { userAction = true } = {}) {
   if (next.orchestratorExpanded) writeJson(orchestratorGroupsKey, state.orchestratorExpanded);
   if (next.subagentsExpanded) writeJson(subagentsExpandedKey, state.subagentsExpanded);
   if (next.compactSections) writeJson(compactSectionsKey, state.compactSections);
+  if (next.hideWhenEmpty) writeJson(hideWhenEmptyKey, state.hideWhenEmpty);
   if (next.threadOrder) writeJson(threadOrderKey, state.threadOrder);
   if (next.sectionSortModes) writeJson(sectionSortModesKey, state.sectionSortModes);
   for (const listener of listeners) listener();
@@ -655,6 +699,91 @@ export function toggleHideOrchestratorSuffix(id) {
   return setHideOrchestratorSuffix(key, !shouldHideOrchestratorSuffix(key));
 }
 
+export function shouldKeepPendingInGroup(groupOrSectionId, customGroups = state.customGroups.groups) {
+  const groupId = parseCustomGroupId(groupOrSectionId) ?? (typeof groupOrSectionId === "string" ? groupOrSectionId : null);
+  if (!groupId || !Array.isArray(customGroups)) return false;
+  const found = customGroups.find((g) => g.id === groupId);
+  return Boolean(found?.keepPendingInGroup === true);
+}
+
+export function setKeepPendingInGroup(groupOrSectionId, keepPending) {
+  const groupId = parseCustomGroupId(groupOrSectionId) ?? (typeof groupOrSectionId === "string" ? groupOrSectionId : null);
+  if (!groupId) return false;
+  // Re-read storage before writing so we never clobber groups or assignments created in another window.
+  const rawStoredGroups = readJson(customGroupsKey);
+  const hasStoredGroups = rawStoredGroups !== null && typeof rawStoredGroups === "object" && !Array.isArray(rawStoredGroups);
+  const storedCustomGroups = hasStoredGroups ? normaliseCustomGroups(rawStoredGroups) : null;
+  const baseGroups = storedCustomGroups ? storedCustomGroups.groups : state.customGroups.groups;
+  const baseAssignments = storedCustomGroups
+    ? { ...storedCustomGroups.assignments }
+    : { ...state.customGroups.assignments };
+  if (!baseGroups.some((g) => g.id === groupId)) {
+    return false;
+  }
+  const nextValue = Boolean(keepPending);
+  const storedIcons = normaliseCustomGroupIcons(readJson(customGroupIconsKey), baseGroups);
+  const groups = baseGroups.map((g) => ({
+    ...g,
+    icon: storedIcons[g.id] ?? g.icon ?? DEFAULT_CUSTOM_GROUP_ICON,
+    ...(g.id === groupId ? { keepPendingInGroup: nextValue } : {}),
+  }));
+  update({
+    customGroups: { groups, assignments: baseAssignments },
+    customGroupIcons: storedIcons,
+    order: normaliseOrder(readJson(orderKey) ?? state.order, groups),
+  });
+  return nextValue;
+}
+
+export function toggleKeepPendingInGroup(groupOrSectionId) {
+  const groupId = parseCustomGroupId(groupOrSectionId) ?? (typeof groupOrSectionId === "string" ? groupOrSectionId : null);
+  if (!groupId) return false;
+  const rawStoredGroups = readJson(customGroupsKey);
+  const hasStoredGroups = rawStoredGroups !== null && typeof rawStoredGroups === "object" && !Array.isArray(rawStoredGroups);
+  const storedCustomGroups = hasStoredGroups ? normaliseCustomGroups(rawStoredGroups) : null;
+  const baseGroups = storedCustomGroups ? storedCustomGroups.groups : state.customGroups.groups;
+  if (!baseGroups.some((g) => g.id === groupId)) {
+    return false;
+  }
+  return setKeepPendingInGroup(groupId, !shouldKeepPendingInGroup(groupId, baseGroups));
+}
+
+export function shouldHideSectionWhenEmpty(id, hideMap = state.hideWhenEmpty) {
+  const key = normaliseSectionId(id);
+  if (!key || !isBuiltInSectionId(key)) return false;
+  return Boolean(hideMap && hideMap[key] === true);
+}
+
+export function setHideSectionWhenEmpty(id, hide) {
+  const key = normaliseSectionId(id);
+  if (!key || !isBuiltInSectionId(key)) return false;
+  const next = Boolean(hide);
+  // Re-read storage before writing so we never clobber hidden-section toggles from another window.
+  const rawStored = readJson(hideWhenEmptyKey);
+  const hasStored = rawStored !== null && typeof rawStored === "object" && !Array.isArray(rawStored);
+  const baseHideWhenEmpty = hasStored ? normaliseHideWhenEmpty(rawStored) : state.hideWhenEmpty;
+  update({
+    hideWhenEmpty: {
+      ...baseHideWhenEmpty,
+      [key]: next,
+    },
+  });
+  return next;
+}
+
+export function toggleHideSectionWhenEmpty(id) {
+  const key = normaliseSectionId(id);
+  if (!key || !isBuiltInSectionId(key)) return false;
+  const rawStored = readJson(hideWhenEmptyKey);
+  const hasStored = rawStored !== null && typeof rawStored === "object" && !Array.isArray(rawStored);
+  const baseHideWhenEmpty = hasStored ? normaliseHideWhenEmpty(rawStored) : state.hideWhenEmpty;
+  return setHideSectionWhenEmpty(key, !shouldHideSectionWhenEmpty(key, baseHideWhenEmpty));
+}
+
+export function getHiddenWhenEmptyBuiltInSections(hideMap = state.hideWhenEmpty) {
+  return BUILTIN_SECTION_IDS.filter((id) => shouldHideSectionWhenEmpty(id, hideMap));
+}
+
 export function getGroupIconId(sectionId, customGroups = state.customGroups.groups, customGroupIcons = state.customGroupIcons) {
   const customId = parseCustomGroupId(sectionId);
   if (customId) {
@@ -708,7 +837,7 @@ export function sectionHeaderLabel(jsx, sectionId, label) {
 export function toggleSectionMenu(rawId, rect = null, kind = "options") {
   const id = normaliseSectionId(rawId) ?? (typeof rawId === "string" ? rawId : "");
   if (!id) return false;
-  const normalizedKind = kind === "sort" ? "sort" : "options";
+  const normalizedKind = kind === "sort" ? "sort" : kind === "visibility" ? "visibility" : "options";
   if (state.openMenu?.id === id && (state.openMenu?.kind ?? "options") === normalizedKind) {
     update({ openMenu: null });
     return false;
@@ -727,6 +856,10 @@ export function toggleSectionMenu(rawId, rect = null, kind = "options") {
 
 export function toggleSectionSortMenu(id, rect = null) {
   return toggleSectionMenu(id, rect, "sort");
+}
+
+export function toggleSectionVisibilityMenu(rect = null) {
+  return toggleSectionMenu("__builtin-visibility__", rect, "visibility");
 }
 
 export function closeSectionMenu() {
@@ -1598,7 +1731,8 @@ export function createCustomGroup(name, options = {}) {
   customGroupCounter += 1;
   const id = `grp-${Date.now().toString(36)}-${customGroupCounter}`;
   const icon = normaliseCustomIconId(options?.icon);
-  const group = { id, name: trimmed, expanded: true, icon };
+  const keepPendingInGroup = Boolean(options?.keepPendingInGroup);
+  const group = { id, name: trimmed, expanded: true, icon, keepPendingInGroup };
   const customGroups = {
     groups: [...state.customGroups.groups, group],
     assignments: { ...state.customGroups.assignments },
@@ -2478,7 +2612,9 @@ export function getQualifyingSidebarSections({
   isSettled = false,
   isSnoozed = false,
   isPending = false,
+  hasPendingDescendant = false,
   customGroupId = null,
+  keepPendingInGroup = false,
   isOrchestrator = false,
   isWorking = false,
   isActive = false,
@@ -2490,6 +2626,10 @@ export function getQualifyingSidebarSections({
   }
   if (isSnoozed) {
     sections.add("snoozed");
+    return sections;
+  }
+  if ((isPending || hasPendingDescendant) && keepPendingInGroup && typeof customGroupId === "string" && customGroupId) {
+    sections.add(customSectionId(customGroupId));
     return sections;
   }
   if (isPending) sections.add("pending");
@@ -2504,7 +2644,14 @@ export function getQualifyingSidebarSections({
 function capturePartitionSnapshot(result, getKey) {
   const customGroupKeys = [];
   for (const [groupId, entries] of result.customGroupThreads.entries()) {
-    customGroupKeys.push([groupId, entries.map((e) => ({ key: e.key, section: e.section }))]);
+    customGroupKeys.push([
+      groupId,
+      entries.map((e) => ({
+        key: e.key,
+        section: e.section,
+        ...(e.isPending ? { isPending: true } : {}),
+      })),
+    ]);
   }
   const orchestratorGroupKeys = result.orchestratorGroups.map((g) => ({
     key: g.key,
@@ -2516,6 +2663,7 @@ function capturePartitionSnapshot(result, getKey) {
       orchKey,
       grp.section,
       serializeChildTreeForSnapshot(grp.children),
+      Boolean(grp.isPending),
     ]);
   }
   const pendingPlacedKeys = result.pendingKeys instanceof Set ? [...result.pendingKeys] : [];
@@ -2558,6 +2706,7 @@ function reconstructFrozenPartition(
   subagentsExpandedMap,
   routeKey,
   getKey = (thread) => `${thread.environmentId}:${thread.id}`,
+  rawPendingSet = pendingSet,
 ) {
   const inboxKey = snapshot.inboxKey && liveByKey.has(snapshot.inboxKey) ? snapshot.inboxKey : null;
   const inboxThread = inboxKey ? liveByKey.get(inboxKey) : null;
@@ -2573,7 +2722,12 @@ function reconstructFrozenPartition(
     for (const entry of entries) {
       const liveThread = liveByKey.get(entry.key);
       if (!liveThread) continue;
-      rebuilt.push({ key: entry.key, thread: liveThread, section: entry.section });
+      rebuilt.push({
+        key: entry.key,
+        thread: liveThread,
+        section: entry.section,
+        ...(entry.isPending ? { isPending: true } : {}),
+      });
       customAssignedKeys.add(entry.key);
     }
     customGroupThreads.set(groupId, rebuilt);
@@ -2586,7 +2740,7 @@ function reconstructFrozenPartition(
     if (!liveChild) return null;
     nestedChildKeys.add(c.key);
     const grandChildren = (c.children ?? []).map(rebuildFrozenChildNode).filter(Boolean);
-    const isPending = Boolean(c.isPending || pendingSet?.has?.(c.key));
+    const isPending = Boolean(c.isPending || rawPendingSet?.has?.(c.key) || pendingSet?.has?.(c.key));
     const hasPendingDescendant = grandChildren.some((g) => g.isPending || g.hasPendingDescendant);
     const expanded = orchestratorExpanded[c.key] !== false;
     const vis = buildVisibilityForNode(c.key, grandChildren, {
@@ -2611,10 +2765,12 @@ function reconstructFrozenPartition(
       ...vis,
     };
   }
-  for (const [orchKey, section, childEntries] of snapshot.orchestratorChildrenByKey) {
+  for (const [orchKey, section, childEntries, snapIsPending] of snapshot.orchestratorChildrenByKey) {
     const liveOrch = liveByKey.get(orchKey);
     if (!liveOrch) continue;
     const children = (childEntries ?? []).map(rebuildFrozenChildNode).filter(Boolean);
+    const isPending = Boolean(snapIsPending || rawPendingSet?.has?.(orchKey) || pendingSet?.has?.(orchKey));
+    const hasPendingDescendant = children.some((c) => c.isPending || c.hasPendingDescendant);
     const expanded = orchestratorExpanded[orchKey] === true;
     const vis = buildVisibilityForNode(orchKey, children, {
       parentExpanded: expanded,
@@ -2629,6 +2785,8 @@ function reconstructFrozenPartition(
       key: orchKey,
       thread: liveOrch,
       section,
+      isPending,
+      hasPendingDescendant,
       expanded,
       isActive,
       hasActiveDescendant,
@@ -2915,6 +3073,7 @@ export function partitionSidebarThreads({
     ? customGroups.assignments
     : {};
   const validGroupIds = new Set(groups.map((g) => g.id));
+  const keepPendingGroupIds = new Set(groups.filter((g) => g.keepPendingInGroup === true).map((g) => g.id));
   const effectiveOrder = getEffectiveSectionOrder(
     Array.isArray(sectionOrder) ? sectionOrder : sectionIds,
     Array.isArray(pinnedGroups) ? pinnedGroups : [],
@@ -3030,6 +3189,77 @@ export function partitionSidebarThreads({
     }
   }
 
+  // Identify orchestrators assigned to a keepPendingInGroup custom group that have a pending
+  // descendant so they stay in their assigned custom group regardless of vertical section order
+  // (matching directly pending threads in keepPendingInGroup groups).
+  const keepPendingOrchAncestorKeys = new Set();
+  if (keepPendingGroupIds.size > 0 && rawPendingSet.size > 0) {
+    const preAncestorLookup = new Map();
+    for (const [k, t] of allListByKey.entries()) {
+      preAncestorLookup.set(k, { key: k, thread: t });
+      if (t?.environmentId && t?.id) {
+        preAncestorLookup.set(`${t.environmentId}:${t.id}`, { key: k, thread: t });
+      }
+    }
+    for (const [k, t] of candidateByKey.entries()) {
+      preAncestorLookup.set(k, { key: k, thread: t });
+      if (t?.environmentId && t?.id) {
+        preAncestorLookup.set(`${t.environmentId}:${t.id}`, { key: k, thread: t });
+      }
+    }
+    for (const startKey of rawPendingSet) {
+      if (startKey === inboxKey) continue;
+      const startAssigned = assignments[startKey];
+      if (startAssigned && keepPendingGroupIds.has(startAssigned)) continue;
+      let cursor = candidateByKey.get(startKey) ?? allListByKey.get(startKey);
+      if (!cursor) continue;
+      if (
+        isArchivedThread(cursor) ||
+        isSettledThread(cursor) ||
+        settledByKey.has(startKey) ||
+        isSnoozed(cursor) ||
+        snoozedByKey.has(startKey) ||
+        resolveIsOrchestrator(cursor, startKey)
+      ) {
+        continue;
+      }
+      const visited = new Set([startKey]);
+      for (let depth = 0; depth < 8 && cursor; depth++) {
+        const parentLookupKeys = getDirectParentLookupKeys(cursor);
+        if (!parentLookupKeys.length) break;
+        let parentEntry = null;
+        for (const pk of parentLookupKeys) {
+          const found = preAncestorLookup.get(pk);
+          if (!found || visited.has(found.key)) continue;
+          parentEntry = found;
+          break;
+        }
+        if (!parentEntry) break;
+        const { key: ancKey, thread: ancThread } = parentEntry;
+        visited.add(ancKey);
+        if (ancKey === inboxKey) break;
+        if (connected && !connected.has(ancThread.environmentId)) break;
+        if (
+          isArchivedThread(ancThread) ||
+          isSettledThread(ancThread) ||
+          settledByKey.has(ancKey) ||
+          isSnoozed(ancThread) ||
+          snoozedByKey.has(ancKey)
+        ) {
+          break;
+        }
+        if (resolveIsOrchestrator(ancThread, ancKey)) {
+          const ancAssigned = assignments[ancKey];
+          if (ancAssigned && validGroupIds.has(ancAssigned) && keepPendingGroupIds.has(ancAssigned)) {
+            keepPendingOrchAncestorKeys.add(ancKey);
+          }
+          break;
+        }
+        cursor = ancThread;
+      }
+    }
+  }
+
   for (const [key, thread] of candidateByKey.entries()) {
     const isSettledCandidate = settledByKey.has(key) || isSettledThread(thread);
     const isSnoozedCandidate = !isSettledCandidate && (snoozedByKey.has(key) || Boolean(isSnoozed(thread)));
@@ -3047,7 +3277,9 @@ export function partitionSidebarThreads({
       isSettled: isSettledCandidate,
       isSnoozed: isSnoozedCandidate,
       isPending: isPendingCandidate,
+      hasPendingDescendant: isOrchCandidate && keepPendingOrchAncestorKeys.has(key),
       customGroupId: validCustomGroupId,
+      keepPendingInGroup: Boolean(validCustomGroupId && keepPendingGroupIds.has(validCustomGroupId)),
       isOrchestrator: isOrchCandidate,
       isWorking: isWorkingCandidate,
       isActive: isActiveCandidate,
@@ -3155,6 +3387,8 @@ export function partitionSidebarThreads({
         }
         const ancWinner = winnerSectionByKey.get(ancKey) ?? null;
         if (ancWinner === "settled" || ancWinner === "snoozed") break;
+        const ancCustomId = parseCustomGroupId(ancWinner);
+        if (ancCustomId && keepPendingGroupIds.has(ancCustomId)) break;
         if (ancWinner) {
           const ancRank = effectiveOrder.indexOf(ancWinner);
           if (ancRank >= 0 && ancRank < pendingRank) break;
@@ -3198,7 +3432,7 @@ export function partitionSidebarThreads({
         sectionSortModes,
         pinnedThreads,
         threadOrder,
-        pendingKeys: placedPendingKeys,
+        pendingKeys: rawPendingSet,
         hideOrchestratorSuffix: shouldHideOrchestratorSuffix(secId, hideOrchestratorSuffix),
         getKey: (e) => e.key,
         getThread: (e) => e.thread,
@@ -3316,11 +3550,17 @@ export function partitionSidebarThreads({
     const ownerSec = orchestratorKeySet.has(owner.key)
       ? "orchestrators"
       : normaliseSectionId(owner.section);
-    // Pending threads only nest under a parent/owner that is ALSO placed in Pending so a
-    // pending child is never hidden behind a collapsed parent in another section or pulled
-    // down below Pending.
-    if (entrySec === "pending" && ownerSec !== "pending") {
-      return false;
+    // Pending threads only nest under a parent/owner that is ALSO placed in Pending (or a
+    // custom group with keepPendingInGroup enabled) so a pending child is never hidden
+    // behind a collapsed parent in another section or pulled down below Pending.
+    if (entrySec === "pending") {
+      const ownerCustomId = parseCustomGroupId(ownerSec);
+      if (ownerCustomId && keepPendingGroupIds.has(ownerCustomId)) {
+        return true;
+      }
+      if (ownerSec !== "pending") {
+        return false;
+      }
     }
     const entryRank = effectiveOrder.indexOf(entrySec);
     const ownerRank = effectiveOrder.indexOf(ownerSec);
@@ -3644,6 +3884,8 @@ export function partitionSidebarThreads({
       subagentsExpandedMap: subagentsExpanded,
       routeKey,
     });
+    const isPending = Boolean(rawPendingSet.has(entry.key));
+    const hasPendingDescendant = childNodes.some((c) => c.isPending || c.hasPendingDescendant);
     const isActive = Boolean(routeKey && entry.key === routeKey);
     const hasActiveDescendant = Boolean(
       routeKey && !isActive && childNodes.some((c) => c.isActive || c.hasActiveDescendant),
@@ -3652,6 +3894,8 @@ export function partitionSidebarThreads({
       key: entry.key,
       thread: entry.thread,
       section: entry.section,
+      isPending,
+      hasPendingDescendant,
       expanded,
       isActive,
       hasActiveDescendant,
@@ -3666,6 +3910,35 @@ export function partitionSidebarThreads({
   for (const entry of pendingTreeRootEntries) {
     if (!orchestratorGroupsByKey.has(entry.key)) {
       orchestratorGroupsByKey.set(entry.key, buildOrchestratorGroup(entry));
+    }
+  }
+  // When a custom group has keepPendingInGroup enabled, pin pending items (including
+  // orchestrators with pending descendants) to the very top of that group above normal
+  // and pinned threads, and tag them with isPending for collapsed-group visibility and badge rendering.
+  if (keepPendingGroupIds.size > 0) {
+    for (const groupId of keepPendingGroupIds) {
+      const entries = customGroupThreads.get(groupId);
+      if (!Array.isArray(entries) || entries.length === 0) continue;
+      const pendingEntries = [];
+      const nonPendingEntries = [];
+      for (const entry of entries) {
+        const orchGrp = orchestratorGroupsByKey.get(entry.key);
+        const entryPending = Boolean(
+          rawPendingSet.has(entry.key) ||
+          orchGrp?.isPending ||
+          orchGrp?.hasPendingDescendant ||
+          entry.thread?.hasPendingApprovals ||
+          entry.thread?.hasPendingUserInput,
+        );
+        if (entryPending) {
+          pendingEntries.push({ ...entry, isPending: true });
+        } else {
+          nonPendingEntries.push(entry);
+        }
+      }
+      if (pendingEntries.length > 0) {
+        customGroupThreads.set(groupId, [...pendingEntries, ...nonPendingEntries]);
+      }
     }
   }
   const orchestratorGroups = applySectionSortMode(
@@ -3775,6 +4048,7 @@ export function partitionSidebarThreads({
       subagentsExpanded,
       routeKey,
       getKey,
+      rawPendingSet,
     );
   } else {
     lastPartitionSnapshot = freshSnapshot;
@@ -4086,24 +4360,27 @@ export function threadDragWrap(jsx, threadKey, child, extraProps = {}) {
   const sectionId = extraProps.sectionId ?? null;
   const secId = normaliseCompactSectionId(sectionId);
   const pinnedInGroup = extraProps.pinned ?? (secId ? isThreadPinnedInGroup(secId, threadKey) : false);
+  const pendingInGroup = Boolean(extraProps.pendingInGroup);
   const isInbox = sectionId === "inbox" || (typeof threadKey === "string" && threadKey === lastInboxKey);
   const multiSelect = !isInbox && isMultiSelectMode();
   const selected = multiSelect && isThreadSelected(threadKey);
+  const body = Array.isArray(child) ? child : [child];
+  const trailing = [];
+  if (pendingInGroup) trailing.push(pendingInGroupBadge(jsx));
+  if (pinnedInGroup) trailing.push(threadPinIndicator(jsx));
   let content;
   if (multiSelect) {
     const checkbox = threadSelectionCheckbox(jsx, threadKey, selected);
-    const body = Array.isArray(child) ? child : [child];
-    content = pinnedInGroup
-      ? [checkbox, ...body, threadPinIndicator(jsx)]
-      : [checkbox, ...body];
+    content = [checkbox, ...body, ...trailing];
+  } else if (trailing.length > 0) {
+    content = [...body, ...trailing];
   } else {
-    content = pinnedInGroup
-      ? [child, threadPinIndicator(jsx)]
-      : child;
+    content = child;
   }
   const className = [
     "t3-thread-drag",
     extraProps.className || "",
+    pendingInGroup ? "t3-thread-pending-in-group-wrap" : "",
     multiSelect ? "t3-thread-selectable" : "",
     selected ? "t3-thread-selected" : "",
   ].filter(Boolean).join(" ");
@@ -4112,6 +4389,7 @@ export function threadDragWrap(jsx, threadKey, child, extraProps = {}) {
     "data-t3-thread-key": threadKey,
     ...(secId ? { "data-t3-thread-section": secId } : {}),
     ...(pinnedInGroup ? { "data-t3-thread-pinned": "true" } : {}),
+    ...(pendingInGroup ? { "data-t3-pending-in-group": "true" } : {}),
     ...(multiSelect ? { "data-t3-multi-select": "true", "data-t3-thread-selected": selected ? "true" : "false" } : {}),
     draggable: true,
     onDragStart: (event) => {
@@ -4231,31 +4509,63 @@ function makeRowThreadDropHandlers({ sectionId, rowKey, sectionRowKeys = null })
   };
 }
 
+export function getVisibleCustomGroupEntries(
+  entries,
+  customGroup,
+  {
+    routeKey = null,
+    orchestratorGroupsByKey = null,
+    pendingKeys = null,
+  } = {},
+) {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+  if (customGroup?.expanded !== false) return entries;
+  const keepPending = Boolean(customGroup?.keepPendingInGroup);
+  return entries.filter((entry) => {
+    const key = entry?.key;
+    if (!key) return false;
+    if (shownInView(key, routeKey)) return true;
+    const orchGroup = orchestratorGroupsByKey?.get?.(key);
+    if (orchGroup?.hasActiveDescendant) return true;
+    if (keepPending) {
+      if (entry.isPending) return true;
+      if (pendingKeys?.has?.(key)) return true;
+      if (orchGroup?.isPending || orchGroup?.hasPendingDescendant) return true;
+      if (entry.thread?.hasPendingApprovals || entry.thread?.hasPendingUserInput) return true;
+    }
+    return false;
+  });
+}
+
 export function customGroupThreadRow(jsx, threadKey, child, groupId, {
   compact = false,
   originalTitle = undefined,
   sectionRowKeys = null,
+  isPending = false,
 } = {}) {
   const secId = customSectionId(groupId);
   const pinnedInGroup = isThreadPinnedInGroup(secId, threadKey);
+  const pendingInGroup = Boolean(isPending);
   return jsx("li", {
     className: [
       "list-none",
       "t3-custom-thread-row",
       compact ? "t3-compact-row" : "",
       pinnedInGroup ? "t3-thread-pinned" : "",
+      pendingInGroup ? "t3-thread-pending-in-group" : "",
     ].filter(Boolean).join(" "),
     "data-t3-custom-group-id": groupId,
     "data-t3-thread-key": threadKey,
     "data-t3-thread-section": secId,
     "data-t3-compact": compact ? "true" : "false",
     ...(pinnedInGroup ? { "data-t3-thread-pinned": "true" } : {}),
+    ...(pendingInGroup ? { "data-t3-pending-in-group": "true" } : {}),
     ...makeRowThreadDropHandlers({ sectionId: secId, rowKey: threadKey, sectionRowKeys }),
     children: threadDragWrap(jsx, threadKey, jsx("div", {
       className: "t3-custom-thread-main",
       title: originalTitle || undefined,
       children: child,
-    }, "main"), { sectionId: secId, pinned: pinnedInGroup }),
+    }, "main"), { sectionId: secId, pinned: pinnedInGroup, pendingInGroup }),
   }, `custom-row:${groupId}:${threadKey}`);
 }
 
@@ -4367,9 +4677,11 @@ export function orchestratorParentRow(jsx, orchestratorKey, child, {
   compact = true,
   isActive = false,
   hasActiveDescendant = false,
+  isPending = false,
 } = {}) {
   const effectiveSectionId = normaliseCompactSectionId(sectionId ?? (customGroupId ? customSectionId(customGroupId) : "orchestrators"));
   const pinnedInGroup = isThreadPinnedInGroup(effectiveSectionId, orchestratorKey);
+  const pendingInGroup = Boolean(isPending && customGroupId);
   const count = Number(childCount) > 0 ? Number(childCount) : 0;
   const hasChildren = count > 0;
   const mainNode = jsx("div", {
@@ -4389,6 +4701,7 @@ export function orchestratorParentRow(jsx, orchestratorKey, child, {
     hasChildren ? "t3-orchestrator-has-children" : "",
     customGroupId ? "t3-custom-thread-row" : "",
     pinnedInGroup ? "t3-thread-pinned" : "",
+    pendingInGroup ? "t3-thread-pending-in-group" : "",
     isActive ? "t3-active-row" : "",
     hasActiveDescendant ? "t3-active-ancestor" : "",
   ].filter(Boolean).join(" ");
@@ -4403,9 +4716,10 @@ export function orchestratorParentRow(jsx, orchestratorKey, child, {
     ...(isActive ? { "data-t3-active": "true" } : {}),
     ...(hasActiveDescendant ? { "data-t3-active-ancestor": "true" } : {}),
     ...(pinnedInGroup ? { "data-t3-thread-pinned": "true" } : {}),
+    ...(pendingInGroup ? { "data-t3-pending-in-group": "true" } : {}),
     ...(customGroupId ? { "data-t3-custom-group-id": customGroupId } : {}),
     ...makeRowThreadDropHandlers({ sectionId: effectiveSectionId, rowKey: orchestratorKey, sectionRowKeys }),
-    children: threadDragWrap(jsx, orchestratorKey, content, { sectionId: effectiveSectionId, pinned: pinnedInGroup }),
+    children: threadDragWrap(jsx, orchestratorKey, content, { sectionId: effectiveSectionId, pinned: pinnedInGroup, pendingInGroup }),
   }, customGroupId ? `orch-parent:${customGroupId}:${orchestratorKey}` : `orch-parent:${orchestratorKey}`);
 }
 
@@ -4618,6 +4932,90 @@ export function createFooterNewGroupButton(doc, onClick) {
   return li;
 }
 
+export function createFooterSectionVisibilityButton(doc, onClick, activeCount = 0) {
+  const li = doc.createElement("li");
+  li.className = "list-none shrink-0 t3-footer-visibility-item";
+  li.setAttribute("data-t3-footer-section-visibility", "true");
+
+  const btn = doc.createElement("button");
+  btn.type = "button";
+  btn.className = activeCount > 0
+    ? "t3-footer-new-group-btn t3-footer-visibility-btn t3-footer-visibility-active"
+    : "t3-footer-new-group-btn t3-footer-visibility-btn";
+  btn.title = activeCount > 0
+    ? `Built-in section visibility (${activeCount} hide when empty)`
+    : "Built-in section visibility";
+  btn.setAttribute("aria-label", "Built-in section visibility");
+  btn.setAttribute("aria-haspopup", "menu");
+  btn.setAttribute("data-t3-section-visibility-btn", "true");
+  btn.setAttribute("data-t3-hidden-rule-count", String(activeCount));
+
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "16");
+  svg.setAttribute("height", "16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.8");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  const p1 = doc.createElementNS(SVG_NS, "path");
+  p1.setAttribute("d", "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0");
+  const c1 = doc.createElementNS(SVG_NS, "circle");
+  c1.setAttribute("cx", "12");
+  c1.setAttribute("cy", "12");
+  c1.setAttribute("r", "3");
+  svg.appendChild(p1);
+  svg.appendChild(c1);
+
+  btn.appendChild(svg);
+  btn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const rect = btn.getBoundingClientRect?.() ?? null;
+    btn.blur();
+    onClick(rect);
+  });
+
+  li.appendChild(btn);
+  return li;
+}
+
+export function sectionVisibilityMenuItems(jsx, hideMap = state.hideWhenEmpty) {
+  return [
+    jsx("div", {
+      className: "t3-section-menu-group-label",
+      role: "presentation",
+      children: "Hide built-in sections when empty",
+    }, "visibility-label"),
+    ...BUILTIN_SECTION_IDS.map((secId) => {
+      const hideEmpty = shouldHideSectionWhenEmpty(secId, hideMap);
+      const label = BUILTIN_SECTION_LABELS[secId] ?? secId;
+      return jsx("button", {
+        type: "button",
+        role: "menuitemcheckbox",
+        "aria-checked": hideEmpty,
+        className: hideEmpty ? "t3-section-menu-item t3-section-menu-item-active" : "t3-section-menu-item",
+        "data-t3-menu-action": `hide-when-empty-${secId}`,
+        "data-t3-visibility-section": secId,
+        onClick: (event) => {
+          event.stopPropagation();
+          toggleHideSectionWhenEmpty(secId);
+        },
+        children: [
+          jsx("span", { className: "t3-section-menu-item-label", children: label }, "label"),
+          jsx("span", {
+            className: hideEmpty ? "t3-section-menu-check t3-section-menu-check-on" : "t3-section-menu-check",
+            "aria-hidden": true,
+            children: hideEmpty ? "✓" : "",
+          }, "check"),
+        ],
+      }, `hide-when-empty-${secId}`);
+    }),
+  ];
+}
+
 function sectionSortMenuItems(jsx, id) {
   const sortMode = getSectionSortMode(id);
   const sortOptions = [
@@ -4663,6 +5061,7 @@ function sectionMenuItems(jsx, id) {
   const compact = isSectionCompact(id);
   const hideSuffix = shouldHideOrchestratorSuffix(id);
   const customId = parseCustomGroupId(id);
+  const isBuiltIn = !customId && isBuiltInSectionId(id);
   const items = [
     jsx("button", {
       type: "button",
@@ -4719,8 +5118,54 @@ function sectionMenuItems(jsx, id) {
       ],
     }, "hide-orchestrator-suffix"),
   ];
-  if (customId) {
+  if (isBuiltIn) {
+    const hideEmpty = shouldHideSectionWhenEmpty(id);
     items.push(
+      jsx("button", {
+        type: "button",
+        role: "menuitemcheckbox",
+        "aria-checked": hideEmpty,
+        className: "t3-section-menu-item",
+        "data-t3-menu-action": "hide-when-empty",
+        onClick: (event) => {
+          event.stopPropagation();
+          toggleHideSectionWhenEmpty(id);
+          closeSectionMenu();
+        },
+        children: [
+          jsx("span", { className: "t3-section-menu-item-label", children: "Hide when empty" }, "label"),
+          jsx("span", {
+            className: hideEmpty ? "t3-section-menu-check t3-section-menu-check-on" : "t3-section-menu-check",
+            "aria-hidden": true,
+            children: hideEmpty ? "✓" : "",
+          }, "check"),
+        ],
+      }, "hide-when-empty"),
+    );
+  }
+  if (customId) {
+    const keepPending = shouldKeepPendingInGroup(customId);
+    items.push(
+      jsx("button", {
+        type: "button",
+        role: "menuitemcheckbox",
+        "aria-checked": keepPending,
+        className: "t3-section-menu-item",
+        "data-t3-menu-action": "keep-pending-in-group",
+        onClick: (event) => {
+          event.stopPropagation();
+          toggleKeepPendingInGroup(customId);
+          closeSectionMenu();
+        },
+        children: [
+          jsx("span", { className: "t3-section-menu-item-label", children: "Keep pending in group" }, "label"),
+          jsx("span", {
+            className: keepPending ? "t3-section-menu-check t3-section-menu-check-on" : "t3-section-menu-check",
+            "aria-hidden": true,
+            children: keepPending ? "✓" : "",
+          }, "check"),
+        ],
+      }, "keep-pending-in-group"),
       jsx("div", { className: "t3-section-menu-sep", role: "separator" }, "sep"),
       jsx("button", {
         type: "button",
@@ -4770,8 +5215,8 @@ function sectionMenuItems(jsx, id) {
 export function sectionMenuPopoverStyle(rect, viewport = null, kind = "options") {
   const vw = viewport?.width ?? (typeof window !== "undefined" ? window.innerWidth : 1280);
   const vh = viewport?.height ?? (typeof window !== "undefined" ? window.innerHeight : 800);
-  const menuWidth = kind === "sort" ? 168 : 204;
-  const menuHeight = kind === "sort" ? 124 : 220;
+  const menuWidth = kind === "sort" ? 168 : kind === "visibility" ? 228 : 220;
+  const menuHeight = kind === "sort" ? 124 : kind === "visibility" ? 216 : 260;
   const pad = 8;
   const rawLeft = (rect?.right ?? menuWidth) - menuWidth;
   const left = Math.max(pad, Math.min(rawLeft, vw - menuWidth - pad));
@@ -4901,9 +5346,12 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
     ? sidebarState.customGroups.groups.find((g) => g.id === sidebarState.iconPickerGroupId) ?? null
     : null;
 
+  const hiddenRuleCount = getHiddenWhenEmptyBuiltInSections(sidebarState.hideWhenEmpty).length;
+
   React.useEffect(() => {
     if (typeof document === "undefined") return;
     let mountedEl = null;
+    let mountedVisibilityEl = null;
     let menuObserver = null;
     let bodyObserver = null;
 
@@ -4913,23 +5361,40 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
     };
 
     const ensureAnchoredAtEnd = (menu) => {
-      if (!menu || !mountedEl) return;
-      if (mountedEl.parentNode !== menu || menu.lastElementChild !== mountedEl) {
+      if (!menu) return;
+      if (mountedEl && mountedEl.parentNode !== menu) {
         menu.appendChild(mountedEl);
+      }
+      if (mountedVisibilityEl && (mountedVisibilityEl.parentNode !== menu || menu.lastElementChild !== mountedVisibilityEl)) {
+        menu.appendChild(mountedVisibilityEl);
+      }
+      if (mountedEl && mountedVisibilityEl && mountedEl.nextElementSibling !== mountedVisibilityEl) {
+        menu.insertBefore(mountedEl, mountedVisibilityEl);
       }
     };
 
     const mountButton = () => {
       const menu = findFooterMenu();
       if (!menu) return false;
+      const existingVis = menu.querySelector('[data-t3-footer-section-visibility="true"]');
+      if (existingVis) {
+        mountedVisibilityEl = existingVis;
+      } else {
+        mountedVisibilityEl = createFooterSectionVisibilityButton(
+          document,
+          (rect) => toggleSectionVisibilityMenu(rect),
+          getHiddenWhenEmptyBuiltInSections().length,
+        );
+        menu.appendChild(mountedVisibilityEl);
+      }
       const existing = menu.querySelector('[data-t3-footer-new-group="true"]');
       if (existing) {
         mountedEl = existing;
-        ensureAnchoredAtEnd(menu);
       } else {
         mountedEl = createFooterNewGroupButton(document, () => setCreating(true));
         menu.appendChild(mountedEl);
       }
+      ensureAnchoredAtEnd(menu);
       if (!menuObserver && typeof MutationObserver !== "undefined") {
         menuObserver = new MutationObserver(() => {
           ensureAnchoredAtEnd(menu);
@@ -4952,15 +5417,30 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
     return () => {
       bodyObserver?.disconnect();
       menuObserver?.disconnect();
+      if (mountedVisibilityEl?.parentNode) mountedVisibilityEl.parentNode.removeChild(mountedVisibilityEl);
       if (mountedEl?.parentNode) mountedEl.parentNode.removeChild(mountedEl);
     };
   }, []);
 
   React.useEffect(() => {
+    if (typeof document === "undefined") return;
+    const scope = anchorRef.current?.closest?.('[data-slot="sidebar"], [data-app-sidebar], aside') ?? document;
+    const visBtn = scope.querySelector('[data-t3-section-visibility-btn="true"]');
+    if (!visBtn) return;
+    visBtn.setAttribute("data-t3-hidden-rule-count", String(hiddenRuleCount));
+    visBtn.title = hiddenRuleCount > 0
+      ? `Built-in section visibility (${hiddenRuleCount} hide when empty)`
+      : "Built-in section visibility";
+    visBtn.className = hiddenRuleCount > 0
+      ? "t3-footer-new-group-btn t3-footer-visibility-btn t3-footer-visibility-active"
+      : "t3-footer-new-group-btn t3-footer-visibility-btn";
+  }, [hiddenRuleCount]);
+
+  React.useEffect(() => {
     if (!openMenu || typeof document === "undefined") return;
     const onPointerDown = (event) => {
       if (menuRef.current?.contains?.(event.target)) return;
-      if (event.target?.closest?.("[data-t3-section-menu], [data-t3-section-sort]")) return;
+      if (event.target?.closest?.("[data-t3-section-menu], [data-t3-section-sort], [data-t3-section-visibility-btn], [data-t3-hidden-sections-control]")) return;
       closeSectionMenu();
     };
     const onKeyDown = (event) => {
@@ -5268,21 +5748,29 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
       }, "icon-picker-modal")
     : null;
 
-  const openMenuKind = openMenu?.kind === "sort" ? "sort" : "options";
+  const openMenuKind = openMenu?.kind === "sort"
+    ? "sort"
+    : openMenu?.kind === "visibility"
+      ? "visibility"
+      : "options";
   const menuPopover = openMenu
     ? jsx("div", {
         ref: menuRef,
         role: "menu",
         className: openMenuKind === "sort"
           ? "t3-section-menu-popover t3-section-sort-popover"
-          : "t3-section-menu-popover",
+          : openMenuKind === "visibility"
+            ? "t3-section-menu-popover t3-section-visibility-popover"
+            : "t3-section-menu-popover",
         "data-t3-section-menu-popover": openMenu.id,
         "data-t3-section-menu-kind": openMenuKind,
         style: sectionMenuPopoverStyle(openMenu.rect, null, openMenuKind),
         onClick: (event) => event.stopPropagation(),
         children: openMenuKind === "sort"
           ? sectionSortMenuItems(jsx, openMenu.id)
-          : sectionMenuItems(jsx, openMenu.id),
+          : openMenuKind === "visibility"
+            ? sectionVisibilityMenuItems(jsx, sidebarState.hideWhenEmpty)
+            : sectionMenuItems(jsx, openMenu.id),
       }, "section-menu")
     : null;
 
@@ -5392,6 +5880,8 @@ export function sectionDragWrap(jsx, id, child) {
   const canAcceptThreadDrop = id !== "pending";
   const menuOpen = state.openMenu?.id === id;
   const iconId = getGroupIconId(id);
+  const customId = parseCustomGroupId(id);
+  const isBuiltIn = !customId && isBuiltInSectionId(id);
   return jsx("div", {
     className: "t3-section-drag",
     "data-t3-section": id,
@@ -5399,6 +5889,8 @@ export function sectionDragWrap(jsx, id, child) {
     "data-t3-section-pinned": isGroupPinned(id) ? "true" : "false",
     "data-t3-section-compact": isSectionCompact(id) ? "true" : "false",
     "data-t3-section-hide-orch-suffix": shouldHideOrchestratorSuffix(id) ? "true" : "false",
+    ...(customId ? { "data-t3-section-keep-pending": shouldKeepPendingInGroup(customId) ? "true" : "false" } : {}),
+    ...(isBuiltIn ? { "data-t3-section-hide-when-empty": shouldHideSectionWhenEmpty(id) ? "true" : "false" } : {}),
     "data-menu-open": menuOpen ? "true" : "false",
     draggable: !menuOpen,
     title: "Drag to reorder sections",
@@ -5596,6 +6088,53 @@ function wrapNativeThreadRow(React, element, { compact = false, sectionId = null
   return element;
 }
 
+function extractSectionItemCount(header, rows) {
+  if (typeof header?.props?.count === "number" && Number.isFinite(header.props.count)) {
+    return header.props.count;
+  }
+  if (typeof header?.props?.["data-t3-section-count"] === "number" && Number.isFinite(header.props["data-t3-section-count"])) {
+    return header.props["data-t3-section-count"];
+  }
+  const accessoryChildren = header?.props?.children?.props?.children?.[0]?.props?.accessory?.props?.children;
+  if (typeof accessoryChildren === "number" && Number.isFinite(accessoryChildren)) {
+    return accessoryChildren;
+  }
+  return rows.filter((row) =>
+    row?.props?.marker !== "settled-placeholder" &&
+    row?.key !== "settled-placeholder",
+  ).length;
+}
+
+export function hiddenSectionsControlRow(jsx, hiddenSectionIds) {
+  if (!Array.isArray(hiddenSectionIds) || hiddenSectionIds.length === 0) return null;
+  const count = hiddenSectionIds.length;
+  const label = count === 1 ? "1 hidden section" : `${count} hidden sections`;
+  return jsx("li", {
+    className: "list-none t3-hidden-sections-row",
+    "data-thread-selection-safe": true,
+    "data-t3-hidden-sections-row": "true",
+    "data-t3-hidden-section-ids": hiddenSectionIds.join(","),
+    children: jsx("button", {
+      type: "button",
+      className: "t3-hidden-sections-btn",
+      "data-t3-hidden-sections-control": "true",
+      "aria-haspopup": "menu",
+      "aria-expanded": state.openMenu?.kind === "visibility",
+      title: "Manage built-in sections hidden when empty",
+      onClick: (event) => {
+        event.stopPropagation();
+        const rect = event.currentTarget?.getBoundingClientRect?.() ?? null;
+        event.currentTarget?.blur?.();
+        toggleSectionVisibilityMenu(rect);
+      },
+      children: [
+        jsx("span", { className: "t3-hidden-sections-label", children: label }, "label"),
+        jsx("span", { className: "t3-hidden-sections-action", children: "Manage" }, "action"),
+      ],
+    }, "btn"),
+  }, "t3-hidden-sections-control");
+}
+
 // Arrange the sidebar list by section.
 // Unified group model:
 // - Pinned groups stick at the top in saved relative order with deterministic cumulative
@@ -5603,6 +6142,7 @@ function wrapNativeThreadRow(React, element, { compact = false, sectionId = null
 // - Non-pinned groups stick directly beneath the pinned stack (`--t3-pinned-header-count`)
 //   with lower `z-index` while scrolling through their items.
 // - No group is sticky by default; sticky-at-top requires explicit pinning via the `...` menu.
+// - Built-in sections with `hideWhenEmpty` enabled are hidden when they have 0 items.
 export function orderSidebarSections(
   React,
   children,
@@ -5611,6 +6151,7 @@ export function orderSidebarSections(
   customGroups = state.customGroups.groups,
   compactSections = state.compactSections,
   pinnedThreads = state.pinnedThreads,
+  hideWhenEmpty = state.hideWhenEmpty,
 ) {
   const effectiveOrder = getEffectiveSectionOrder(order, pinnedGroups, customGroups);
   const pinnedSet = new Set(normalisePinnedGroups(pinnedGroups, customGroups));
@@ -5639,10 +6180,26 @@ export function orderSidebarSections(
     else lead.push(element);
   }
 
+  // Determine which built-in sections are currently hidden because hideWhenEmpty is enabled and count === 0.
+  const hiddenBuiltInSet = new Set();
+  const hiddenBuiltInIds = [];
+  for (const id of effectiveOrder) {
+    const items = sections.get(id);
+    if (!items?.length) continue;
+    if (isBuiltInSectionId(id) && shouldHideSectionWhenEmpty(id, hideWhenEmpty)) {
+      const [header, ...rows] = items;
+      if (sectionIdFromHeaderKey(header.key) === id && extractSectionItemCount(header, rows) === 0) {
+        hiddenBuiltInSet.add(id);
+        hiddenBuiltInIds.push(id);
+      }
+    }
+  }
+
   // Count how many pinned headers will actually render so both pinned z-index and
   // non-pinned sticky top offsets are exact.
   let pinnedHeaderCount = 0;
   for (const id of effectiveOrder) {
+    if (hiddenBuiltInSet.has(id)) continue;
     const items = sections.get(id);
     if (!items?.length) continue;
     if (sectionIdFromHeaderKey(items[0].key) === id && pinnedSet.has(id)) {
@@ -5677,6 +6234,10 @@ export function orderSidebarSections(
   let stickyTopIndex = 0;
   let renderedSectionCount = 0;
   for (const id of effectiveOrder) {
+    if (hiddenBuiltInSet.has(id)) {
+      lastSectionThreadKeys.delete(id);
+      continue;
+    }
     const items = sections.get(id);
     if (!items?.length) continue;
     const [header, ...rows] = items;
@@ -5726,6 +6287,10 @@ export function orderSidebarSections(
       ...(isPinned ? { "data-t3-section-pinned": "true" } : {}),
     };
     result.push(React.cloneElement(header, extraProps), ...wrappedRows);
+  }
+  if (hiddenBuiltInIds.length > 0 && jsxHelper) {
+    const hiddenControlEl = hiddenSectionsControlRow(jsxHelper, hiddenBuiltInIds);
+    if (hiddenControlEl) result.push(hiddenControlEl);
   }
   result.push(...trail);
   return result;

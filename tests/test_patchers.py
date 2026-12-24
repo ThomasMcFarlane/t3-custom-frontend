@@ -1,6 +1,7 @@
 """Unit tests for the Python asset patcher scripts."""
 
 import importlib.util
+import json
 import py_compile
 import runpy
 import subprocess
@@ -218,7 +219,7 @@ class PatcherTests(unittest.TestCase):
         self.assertNotIn("orchestrator-shelf-header", build_assets)
         self.assertNotIn("trialExpanded", build_assets)
         self.assertIn(
-            "trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return (g.expanded!==false?entries:entries.filter(({key})=>shownInView(key,trialRouteKey)||Boolean(trialOrchestratorGroupsByKey.get(key)?.hasActiveDescendant))).flatMap(({thread})=>trialExpandOrch(thread));})",
+            "trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return getVisibleCustomGroupEntries(entries,g,{routeKey:trialRouteKey,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,pendingKeys:trialPendingThreadKeys(trialPendingRequests)}).flatMap(({thread})=>trialExpandOrch(thread));})",
             build_assets,
         )
         self.assertIn("routeRowThreadKey:nn,trialRouteThreadKey:Vt,", build_assets)
@@ -1063,6 +1064,158 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('e.menuKey??e.label', patched_tabs)
         self.assertIn('function bn(e){let n=(0,Z.c)(181),', patched_tabs)
 
+    def test_patch_collapsed_links_registers_module_and_transforms_summary_span(self):
+        ns = runpy.run_path(str(SRC / "patch-collapsed-links.py"))
+        modules = []
+        bundles = []
+
+        def fake_patch(name, replacements, *, prefix=""):
+            bundles.append((name, replacements, prefix))
+
+        def fake_add_module(source, target):
+            modules.append((source, target))
+            self.assertTrue((SRC / source).is_file(), f"Missing module {source}")
+
+        ns["patch_collapsed_links"](fake_patch, fake_add_module)
+        self.assertEqual(
+            modules,
+            [("collapsed-snippet-links.mjs", "trial-collapsed-snippet-links.mjs")],
+        )
+        self.assertEqual(len(bundles), 1)
+        bundle_name, replacements, prefix = bundles[0]
+        self.assertEqual(bundle_name, "ReadOnlyThreadTimeline")
+        self.assertIn("renderCollapsedHeaderRow", prefix)
+        self.assertIn("renderCollapsedSummaryChildren", prefix)
+        self.assertIn("./trial-collapsed-snippet-links.mjs", prefix)
+        self.assertEqual(len(replacements), 1)
+
+        transform = ns["transform_collapsed_summary_links"]
+        sample_cy = (
+            'function cy(e){let t=(0,Q.c)(22),n=e.icon,r=e.expanded,i=e.onToggle,a;'
+            't[0]===n?a=t[1]:(a=(0,Z.jsx)(n,{className:`size-4 shrink-0 stroke-2 text-muted-foreground`}),t[0]=n,t[1]=a);'
+            'let o=e.fitLabel!==!0&&`max-w-1/2 truncate`,s;'
+            't[2]===o?s=t[3]:(s=w(`shrink-0 text-muted-foreground`,o),t[2]=o,t[3]=s);'
+            'let c;t[4]!==e.label||t[5]!==s?(c=(0,Z.jsx)(`span`,{className:s,children:e.label}),t[4]=e.label,t[5]=s,t[6]=c):c=t[6];'
+            'let l;t[7]===e.summary?l=t[8]:(l=e.summary.normalize(`NFC`),t[7]=e.summary,t[8]=l);'
+            'let u;t[9]===l?u=t[10]:(u=(0,Z.jsx)(`span`,{className:`min-w-0 flex-1 truncate`,children:l}),t[9]=l,t[10]=u);'
+            'let d=e.expanded&&`rotate-180`,f;'
+            't[11]===d?f=t[12]:(f=w(`size-3.5 shrink-0 text-muted-foreground transition-transform`,d),t[11]=d,t[12]=f);'
+            'let p;t[13]===f?p=t[14]:(p=(0,Z.jsx)(Pe,{className:f}),t[13]=f,t[14]=p);'
+            'let m;return t[15]!==e.expanded||t[16]!==e.onToggle||t[17]!==p||t[18]!==a||t[19]!==c||t[20]!==u?'
+            '(m=(0,Z.jsxs)(`button`,{type:`button`,"aria-expanded":r,"data-scroll-anchor-ignore":!0,onClick:i,'
+            'className:`flex w-full min-w-0 items-center gap-1.5 rounded-2xl px-3 py-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring`,'
+            'children:[a,c,u,p]}),t[15]=e.expanded,t[16]=e.onToggle,t[17]=p,t[18]=a,t[19]=c,t[20]=u,t[21]=m):m=t[21],m}'
+        )
+        patched = transform(sample_cy)
+        self.assertIn(
+            'className:`min-w-0 flex-1 truncate`,children:renderCollapsedSummaryChildren(Z,l)}',
+            patched,
+        )
+        self.assertIn(
+            'renderCollapsedHeaderRow(Z,{expanded:r,onToggle:i,label:e.label,icon:a,labelNode:c,summaryNode:u,chevron:p,'
+            'className:`flex w-full min-w-0 items-center gap-1.5 rounded-2xl px-3 py-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring`})',
+            patched,
+        )
+        self.assertNotIn('(0,Z.jsxs)(`button`,', patched)
+        self.assertNotIn('children:l}', patched)
+
+        # Also works with different minifier variable names and quote styles
+        alt_cy = (
+            'function Header(p){let c=(0,R.c)(22),ic=p.icon,ex=p.expanded,tg=p.onToggle,a;'
+            'let s;c[3]===p.summary?s=c[4]:(s=p.summary.normalize("NFC"),c[3]=p.summary,c[4]=s);'
+            'let sp;c[5]===s?sp=c[6]:(sp=(0,J.jsx)("span",{className:"min-w-0 flex-1 truncate",children:s}),c[5]=s,c[6]=sp);'
+            'let ch=(0,J.jsx)(Chev,{className:"size-3.5"});'
+            'return (0,J.jsxs)("button",{type:"button","aria-expanded":ex,"data-scroll-anchor-ignore":!0,onClick:tg,'
+            'className:"flex w-full min-w-0 items-center gap-1.5",children:[ic,lb,sp,ch]})}'
+        )
+        patched_alt = transform(alt_cy)
+        self.assertIn('children:renderCollapsedSummaryChildren(J,s)}', patched_alt)
+        self.assertIn(
+            'renderCollapsedHeaderRow(J,{expanded:ex,onToggle:tg,label:p.label,icon:ic,labelNode:lb,summaryNode:sp,chevron:ch,'
+            'className:"flex w-full min-w-0 items-center gap-1.5"})',
+            patched_alt,
+        )
+
+        # Execute the patched cy function in Node and verify NO <a> has a <button> ancestor
+        harness = f"""
+import assert from "node:assert/strict";
+import {{ renderCollapsedHeaderRow, renderCollapsedSummaryChildren }} from {json.dumps(str(SRC / "collapsed-snippet-links.mjs"))};
+
+const Q = {{ c: (n) => new Array(n) }};
+const Z = {{
+  jsx: (type, props, key) => ({{ type, props, key }}),
+  jsxs: (type, props, key) => ({{ type, props, key }}),
+}};
+const w = (...parts) => parts.filter(Boolean).join(" ");
+const Pe = "ChevronIcon";
+
+{patched}
+
+let toggles = 0;
+const tree = cy({{
+  icon: "MsgIcon",
+  label: "Worker",
+  fitLabel: true,
+  summary: "Merged [PR #68](https://github.com/ThomasMcFarlane/t3-infinity/pull/68) from [Child](t3-thread://v2/hq1/t-1)",
+  expanded: false,
+  onToggle: () => {{ toggles += 1; }},
+}});
+
+assert.equal(tree.type, "div");
+const anchors = [];
+const buttons = [];
+function walk(node, ancestors) {{
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {{
+    for (const child of node) walk(child, ancestors);
+    return;
+  }}
+  if (node.type === "a") {{
+    assert.equal(ancestors.includes("button"), false, "<a> must never be nested inside <button>");
+    anchors.push(node);
+  }}
+  if (node.type === "button") {{
+    buttons.push(node);
+  }}
+  if (node.props && node.props.children !== undefined) {{
+    walk(node.props.children, [...ancestors, node.type]);
+  }}
+}}
+walk(tree, []);
+assert.equal(anchors.length, 2);
+assert.equal(buttons.length, 1);
+assert.equal(buttons[0].props["aria-expanded"], false);
+assert.equal(buttons[0].props["aria-label"], "Expand Worker");
+
+// Clicking toggle button triggers onToggle once and stops propagation
+let btnStopped = false;
+buttons[0].props.onClick({{ stopPropagation() {{ btnStopped = true; }} }});
+assert.equal(btnStopped, true);
+assert.equal(toggles, 1);
+
+// Clicking row non-link space triggers onToggle
+tree.props.onClick({{ target: {{ closest: () => null }} }});
+assert.equal(toggles, 2);
+
+// Clicking row with target inside <a> does NOT trigger onToggle
+tree.props.onClick({{ target: {{ closest: (sel) => sel.includes("a") ? {{}} : null }} }});
+assert.equal(toggles, 2);
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", harness],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"Patched cy execution failed:\n{proc.stderr}")
+
+        with self.assertRaises(ValueError):
+            transform("function cy(e){return null}")
+        with self.assertRaises(ValueError):
+            transform(sample_cy + sample_cy)
+
+        build_assets = (SRC / "build-assets.py").read_text()
+        self.assertIn('"collapsed-links"', build_assets)
+
     def test_mo_o57gki_multi_select_patchers_and_css(self):
         patch_pending_src = (SRC / "patch-pending.py").read_text()
         self.assertIn("isMultiSelectMode", patch_pending_src)
@@ -1187,6 +1340,26 @@ class PatcherTests(unittest.TestCase):
             mjs.write_text(patched_store)
             res = subprocess.run(["node", "--check", str(mjs)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_mo_hvsm24_and_mo_9w06bw_sidebar_options_patchers_and_css(self):
+        patch_pending = (SRC / "patch-pending.py").read_text()
+        self.assertIn("getVisibleCustomGroupEntries", patch_pending)
+
+        build_assets = (SRC / "build-assets.py").read_text()
+        self.assertIn("getVisibleCustomGroupEntries(entries,customGroup,{", build_assets)
+        self.assertIn("JSON.stringify(trialSections.hideWhenEmpty)", build_assets)
+        self.assertIn("trialSections.pinnedThreads,trialSections.hideWhenEmpty", build_assets)
+        self.assertIn('"data-t3-section-count":count', build_assets)
+        self.assertIn("customGroup.keepPendingInGroup", build_assets)
+        self.assertIn("isPending:rowIsPending", build_assets)
+
+        css = (SRC / "chat-splits.css").read_text()
+        self.assertIn(".t3-thread-pending-in-group", css)
+        self.assertIn(".t3-pending-in-group-badge", css)
+        self.assertIn(".t3-footer-visibility-item", css)
+        self.assertIn(".t3-section-visibility-popover", css)
+        self.assertIn(".t3-hidden-sections-row", css)
+        self.assertIn(".t3-hidden-sections-btn", css)
 
 
 if __name__ == "__main__":
