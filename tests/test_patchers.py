@@ -1447,12 +1447,13 @@ store.reset();
         self.assertIn("isPending:rowIsPending", build_assets)
 
         css = (SRC / "chat-splits.css").read_text()
-        self.assertIn(".t3-thread-pending-in-group", css)
-        self.assertIn(".t3-pending-in-group-badge", css)
+        self.assertNotIn(".t3-thread-pending-in-group", css)
+        self.assertNotIn(".t3-pending-in-group-badge", css)
         self.assertIn(".t3-footer-visibility-item", css)
         self.assertIn(".t3-section-visibility-popover", css)
-        self.assertIn(".t3-hidden-sections-row", css)
-        self.assertIn(".t3-hidden-sections-btn", css)
+        self.assertNotIn(".t3-hidden-sections-row", css)
+        self.assertNotIn(".t3-hidden-sections-btn", css)
+        self.assertIn("isOrchestratorThread(thread)||(orchGroup&&orchGroup.children.length>0)", build_assets)
 
 
 if __name__ == "__main__":

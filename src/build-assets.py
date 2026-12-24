@@ -309,7 +309,7 @@ def main(argv=None):
             const {key,thread,section}=entry;
             const orchGroup=trialOrchestratorGroupsByKey.get(key);
             const rowIsPending=Boolean(customGroup.keepPendingInGroup&&(entry.isPending||trialAllPendingKeys.has(key)||orchGroup?.isPending||orchGroup?.hasPendingDescendant));
-            if(isOrchestratorThread(thread)){
+            if(isOrchestratorThread(thread)||(orchGroup&&orchGroup.children.length>0)){
               const suppressParentPending=shouldSuppressSubagentPending(orchGroup,trialAllPendingKeys);
               a.push(orchestratorParentRow(Q.jsx,key,t(thread,section,undefined,customSecId,customLayout,suppressParentPending),{
                 expanded:Boolean(orchGroup?.expanded),childCount:orchGroup?.children.length??0,originalTitle:thread.title,customGroupId:customGroup.id,compact:customCompact,isActive:Boolean(orchGroup?.isActive),hasActiveDescendant:Boolean(orchGroup?.hasActiveDescendant),isPending:rowIsPending,
