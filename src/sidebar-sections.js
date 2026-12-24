@@ -127,19 +127,6 @@ export function threadPinIndicator(jsx) {
   }, "pin-indicator");
 }
 
-export function pendingInGroupBadge(jsx) {
-  return jsx("span", {
-    className: "t3-pending-in-group-badge",
-    "data-t3-pending-badge": "true",
-    title: "Pending input",
-    "aria-label": "Pending input",
-    children: [
-      jsx("span", { className: "t3-pending-in-group-dot", "aria-hidden": true }, "dot"),
-      jsx("span", { className: "t3-pending-in-group-label", children: "Pending" }, "label"),
-    ],
-  }, "pending-in-group-badge");
-}
-
 export function customSectionId(groupId) {
   return `custom:${groupId}`;
 }
@@ -3192,10 +3179,15 @@ export function partitionSidebarThreads({
   // Identify parent threads (orchestrators AND regular parent threads) assigned to a
   // keepPendingInGroup custom group that have a pending descendant or same-project pending
   // sibling so they stay in their assigned custom group regardless of vertical section order.
+  const projectLookup = buildProjectLookup(projects);
   const keepPendingAncestorKeys = new Set();
+  const keepPendingLinkAncestorKeys = new Set();
   const keepPendingInheritedGroupByKey = new Map();
   if (keepPendingGroupIds.size > 0 && rawPendingSet.size > 0) {
-    const projectLookup = buildProjectLookup(projects);
+    const groupOrderRank = (groupId) => {
+      const idx = effectiveOrder.indexOf(customSectionId(groupId));
+      return idx >= 0 ? idx : Number.MAX_SAFE_INTEGER;
+    };
     const keepPendingOrchKeyByProjectId = new Map();
     const keepPendingGroupByProjectId = new Map();
     for (const [k, t] of candidateByKey.entries()) {
@@ -3206,11 +3198,16 @@ export function partitionSidebarThreads({
       if (proj?.isScratch === true) continue;
       const pid = t?.projectId != null && t.projectId !== "" ? String(t.projectId) : null;
       if (!pid) continue;
-      if (!keepPendingGroupByProjectId.has(pid)) {
-        keepPendingGroupByProjectId.set(pid, assigned);
+      const rank = groupOrderRank(assigned);
+      const prevGroup = keepPendingGroupByProjectId.get(pid);
+      if (!prevGroup || rank < prevGroup.rank) {
+        keepPendingGroupByProjectId.set(pid, { groupId: assigned, rank });
       }
-      if (resolveIsOrchestrator(t, k) && !keepPendingOrchKeyByProjectId.has(pid)) {
-        keepPendingOrchKeyByProjectId.set(pid, { key: k, groupId: assigned });
+      if (resolveIsOrchestrator(t, k)) {
+        const prevOrch = keepPendingOrchKeyByProjectId.get(pid);
+        if (!prevOrch || rank < prevOrch.rank) {
+          keepPendingOrchKeyByProjectId.set(pid, { key: k, groupId: assigned, rank });
+        }
       }
     }
 
@@ -3245,6 +3242,8 @@ export function partitionSidebarThreads({
       }
       const startThread = cursor;
       let matchedLineageAncestor = false;
+      let hasLiveLineageParent = false;
+      const chainAncestors = [];
       const visited = new Set([startKey]);
       for (let depth = 0; depth < 8 && cursor; depth++) {
         const parentLookupKeys = getDirectParentLookupKeys(cursor);
@@ -3270,18 +3269,23 @@ export function partitionSidebarThreads({
         ) {
           break;
         }
+        hasLiveLineageParent = true;
         const ancAssigned = assignments[ancKey];
         if (ancAssigned && validGroupIds.has(ancAssigned) && keepPendingGroupIds.has(ancAssigned)) {
           keepPendingAncestorKeys.add(ancKey);
+          for (const midKey of chainAncestors) {
+            keepPendingLinkAncestorKeys.add(midKey);
+          }
           matchedLineageAncestor = true;
           break;
         }
         if (resolveIsOrchestrator(ancThread, ancKey)) {
           break;
         }
+        chainAncestors.push(ancKey);
         cursor = ancThread;
       }
-      if (!matchedLineageAncestor) {
+      if (!matchedLineageAncestor && !hasLiveLineageParent) {
         const proj = resolveThreadProject(startThread, projectLookup);
         const pid = proj?.isScratch !== true && startThread?.projectId != null && startThread.projectId !== ""
           ? String(startThread.projectId)
@@ -3291,9 +3295,9 @@ export function partitionSidebarThreads({
           if (orchMatch) {
             keepPendingAncestorKeys.add(orchMatch.key);
           } else {
-            const inheritedGroupId = keepPendingGroupByProjectId.get(pid);
-            if (inheritedGroupId) {
-              keepPendingInheritedGroupByKey.set(startKey, inheritedGroupId);
+            const inheritedGroup = keepPendingGroupByProjectId.get(pid);
+            if (inheritedGroup) {
+              keepPendingInheritedGroupByKey.set(startKey, inheritedGroup.groupId);
             }
           }
         }
@@ -3571,7 +3575,9 @@ export function partitionSidebarThreads({
     const sec = normaliseSectionId(entry.section);
     if (sec === "pending") return true;
     const cid = parseCustomGroupId(sec);
-    return Boolean(cid && keepPendingGroupIds.has(cid));
+    if (!cid || !keepPendingGroupIds.has(cid)) return false;
+    const proj = resolveThreadProject(entry.thread, projectLookup);
+    return proj?.isScratch !== true;
   });
   const matchPendingOrchestratorForThread = createOrchestratorProjectMatcher(pendingOrchEntries, projects);
 
@@ -3597,12 +3603,23 @@ export function partitionSidebarThreads({
     const ownerSec = orchestratorKeySet.has(owner.key)
       ? "orchestrators"
       : normaliseSectionId(owner.section);
+    const ownerCustomId = parseCustomGroupId(ownerSec);
+    const ownerIsKeepPendingCustom = Boolean(ownerCustomId && keepPendingGroupIds.has(ownerCustomId));
+    if (ownerIsKeepPendingCustom) {
+      const entryAssigned = assignments[entry.key];
+      if (entryAssigned && validGroupIds.has(entryAssigned) && entryAssigned !== ownerCustomId) {
+        return false;
+      }
+      const ownerIsNonOrchKeepPendingRoot = !allOrchKeySet.has(owner.key) && keepPendingCustomRootByKey.has(owner.key);
+      if (ownerIsNonOrchKeepPendingRoot && entrySec !== "pending" && !keepPendingLinkAncestorKeys.has(entry.key)) {
+        return false;
+      }
+    }
     // Pending threads only nest under a parent/owner that is ALSO placed in Pending (or a
     // custom group with keepPendingInGroup enabled) so a pending child is never hidden
     // behind a collapsed parent in another section or pulled down below Pending.
     if (entrySec === "pending") {
-      const ownerCustomId = parseCustomGroupId(ownerSec);
-      if (ownerCustomId && keepPendingGroupIds.has(ownerCustomId)) {
+      if (ownerIsKeepPendingCustom) {
         return true;
       }
       if (ownerSec !== "pending") {
@@ -3723,7 +3740,15 @@ export function partitionSidebarThreads({
       return lineageOwner;
     }
     if (entry.section === "pending") {
-      return matchPendingOrchestratorForThread(entry.thread);
+      const matched = matchPendingOrchestratorForThread(entry.thread);
+      if (matched) {
+        const matchedCid = parseCustomGroupId(normaliseSectionId(matched.section));
+        if (matchedCid && keepPendingGroupIds.has(matchedCid)) {
+          const proj = resolveThreadProject(entry.thread, projectLookup);
+          if (proj?.isScratch === true) return null;
+        }
+      }
+      return matched;
     }
     return matchOrchestratorForThread(entry.thread);
   }
@@ -3906,6 +3931,8 @@ export function partitionSidebarThreads({
         if (directParent) break;
       }
       if (!directParent) continue;
+      const rootOwner = rootOwnerByNodeKey.get(directParent.key) ?? directParent;
+      if (keepPendingCustomRootByKey.has(rootOwner.key) && !canNestUnderOwner(entry, rootOwner)) continue;
       addDirectChild(directParent.key, entry);
       progressed = true;
     }
@@ -6176,36 +6203,6 @@ function extractSectionItemCount(header, rows) {
   ).length;
 }
 
-export function hiddenSectionsControlRow(jsx, hiddenSectionIds) {
-  if (!Array.isArray(hiddenSectionIds) || hiddenSectionIds.length === 0) return null;
-  const count = hiddenSectionIds.length;
-  const label = count === 1 ? "1 hidden section" : `${count} hidden sections`;
-  return jsx("li", {
-    className: "list-none t3-hidden-sections-row",
-    "data-thread-selection-safe": true,
-    "data-t3-hidden-sections-row": "true",
-    "data-t3-hidden-section-ids": hiddenSectionIds.join(","),
-    children: jsx("button", {
-      type: "button",
-      className: "t3-hidden-sections-btn",
-      "data-t3-hidden-sections-control": "true",
-      "aria-haspopup": "menu",
-      "aria-expanded": state.openMenu?.kind === "visibility",
-      title: "Manage built-in sections hidden when empty",
-      onClick: (event) => {
-        event.stopPropagation();
-        const rect = event.currentTarget?.getBoundingClientRect?.() ?? null;
-        event.currentTarget?.blur?.();
-        toggleSectionVisibilityMenu(rect);
-      },
-      children: [
-        jsx("span", { className: "t3-hidden-sections-label", children: label }, "label"),
-        jsx("span", { className: "t3-hidden-sections-action", children: "Manage" }, "action"),
-      ],
-    }, "btn"),
-  }, "t3-hidden-sections-control");
-}
-
 // Arrange the sidebar list by section.
 // Unified group model:
 // - Pinned groups stick at the top in saved relative order with deterministic cumulative
@@ -6253,7 +6250,6 @@ export function orderSidebarSections(
 
   // Determine which built-in sections are currently hidden because hideWhenEmpty is enabled and count === 0.
   const hiddenBuiltInSet = new Set();
-  const hiddenBuiltInIds = [];
   for (const id of effectiveOrder) {
     const items = sections.get(id);
     if (!items?.length) continue;
@@ -6261,7 +6257,6 @@ export function orderSidebarSections(
       const [header, ...rows] = items;
       if (sectionIdFromHeaderKey(header.key) === id && extractSectionItemCount(header, rows) === 0) {
         hiddenBuiltInSet.add(id);
-        hiddenBuiltInIds.push(id);
       }
     }
   }

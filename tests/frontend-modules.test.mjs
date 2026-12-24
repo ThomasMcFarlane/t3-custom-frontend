@@ -37,10 +37,8 @@ import {
   createFooterSectionVisibilityButton,
   getHiddenWhenEmptyBuiltInSections,
   getVisibleCustomGroupEntries,
-  hiddenSectionsControlRow,
   hideWhenEmptyKey,
   isBuiltInSectionId,
-  pendingInGroupBadge,
   sectionVisibilityMenuItems,
   setHideSectionWhenEmpty,
   setKeepPendingInGroup,
@@ -6803,5 +6801,188 @@ test("mo-8w8tx4: keepPendingInGroup inherits to subthreads of regular and orches
       ? orchRow.props.children.props.children
       : [orchRow.props.children.props.children];
     assert.equal(wrapChildren.some((el) => el?.props?.["data-t3-pending-badge"] === "true"), false);
+  });
+});
+
+test("mo-8w8tx4 R1: keepPendingInGroup respects other custom groups, excludes scratch, preserves real parent lineage, and leaves non-pending forks visible", () => {
+  withMemoryStorage(() => {
+    const games = createCustomGroup("Games", { keepPendingInGroup: true });
+    const work = createCustomGroup("Work");
+    const altGames = createCustomGroup("Alt Games", { keepPendingInGroup: true });
+    moveSection(customSectionId(games.id), "pending", true);
+    moveSection(customSectionId(work.id), customSectionId(games.id), true);
+    moveSection(customSectionId(altGames.id), customSectionId(work.id), true);
+
+    const projects = [
+      { id: "proj-aftermath", environmentId: "hq0", title: "Aftermath", workspaceRoot: "/repos/Aftermath" },
+      { id: "proj-scratch", environmentId: "hq0", title: "Scratch", workspaceRoot: "/repos/Scratch", isScratch: true },
+      { id: "proj-orch-tie", environmentId: "hq0", title: "OrchTie", workspaceRoot: "/repos/OrchTie" },
+      { id: "proj-tie", environmentId: "hq0", title: "Tie", workspaceRoot: "/repos/Tie" },
+    ];
+
+    const mk = (id, title, extra = {}) => ({
+      environmentId: "hq0",
+      id,
+      title,
+      projectId: "proj-aftermath",
+      updatedAt: "2026-12-24T01:00:00Z",
+      ...extra,
+    });
+
+    // 1. Thread explicitly assigned to Work must NOT be pulled into Games (even with Games orchestrator or Games parent).
+    const gamesOrch = mk("games-orch", "Aftermath Orchestrator");
+    const workAssignedPending = mk("work-pend", "Work assigned task");
+    const gamesRegParent = mk("games-reg", "Games regular parent", { projectId: "proj-regular" });
+    const workChildOfGames = mk("work-child", "Work child of Games", {
+      projectId: "proj-regular",
+      lineage: { parentThreadId: "games-reg", parentEnvironmentId: "hq0" },
+    });
+    assignThreadToCustomGroup("hq0:games-orch", games.id);
+    assignThreadToCustomGroup("hq0:work-pend", work.id);
+    assignThreadToCustomGroup("hq0:games-reg", games.id);
+    assignThreadToCustomGroup("hq0:work-child", work.id);
+
+    // 2. Scratch orchestrator in Games must NOT pull unrelated pending scratch threads into Games.
+    const scratchOrch = mk("scratch-orch", "Scratch Orchestrator", { projectId: "proj-scratch" });
+    const scratchPending = mk("scratch-pend", "Unrelated scratch task", { projectId: "proj-scratch" });
+    assignThreadToCustomGroup("hq0:scratch-orch", games.id);
+
+    // 3. Real parent lineage overrides same-project match:
+    //    - child of unassigned orchestrator stays nested under that orchestrator in Pending
+    //    - child of parent in Work stays in Pending (not flat in Games)
+    //    - child of pending sibling parent nests under that sibling parent in Games (not flat)
+    const tieGamesAnchor = mk("tie-games", "Tie anchor in Games", { projectId: "proj-tie" });
+    const tieAltAnchor = mk("tie-alt", "Tie anchor in Alt", { projectId: "proj-tie" });
+    assignThreadToCustomGroup("hq0:tie-games", games.id);
+    assignThreadToCustomGroup("hq0:tie-alt", altGames.id);
+
+    const orchTieGamesAnchor = mk("orch-tie-games", "OrchTie anchor in Games", { projectId: "proj-orch-tie" });
+    assignThreadToCustomGroup("hq0:orch-tie-games", games.id);
+    const unassignedOrch = mk("unassigned-orch", "OrchTie Orchestrator", { projectId: "proj-orch-tie" });
+    const childOfUnassignedOrch = mk("child-unassigned-orch", "Child of unassigned orch", {
+      projectId: "proj-orch-tie",
+      lineage: { parentThreadId: "unassigned-orch", parentEnvironmentId: "hq0" },
+    });
+    const workParent = mk("work-parent", "Tie parent in Work", { projectId: "proj-tie" });
+    assignThreadToCustomGroup("hq0:work-parent", work.id);
+    const childOfWorkParent = mk("child-work-parent", "Child of Work parent", {
+      projectId: "proj-tie",
+      lineage: { parentThreadId: "work-parent", parentEnvironmentId: "hq0" },
+    });
+    const pendingSiblingParent = mk("pend-sib-parent", "Pending sibling parent", { projectId: "proj-tie" });
+    const pendingSiblingChild = mk("pend-sib-child", "Pending sibling child", {
+      projectId: "proj-tie",
+      lineage: { parentThreadId: "pend-sib-parent", parentEnvironmentId: "hq0" },
+    });
+
+    // 4. Non-pending fork of a regular thread in Games stays visible in Everything else.
+    const nonPendingFork = mk("non-pend-fork", "Non-pending fork", {
+      projectId: "proj-regular",
+      lineage: { parentThreadId: "games-reg", parentEnvironmentId: "hq0" },
+    });
+
+    // Put tieAltAnchor BEFORE tieGamesAnchor in input array to verify sidebar group order (Games < Alt Games) wins.
+    const all = [
+      orchTieGamesAnchor,
+      tieAltAnchor,
+      tieGamesAnchor,
+      gamesOrch,
+      workAssignedPending,
+      gamesRegParent,
+      workChildOfGames,
+      scratchOrch,
+      scratchPending,
+      unassignedOrch,
+      childOfUnassignedOrch,
+      workParent,
+      childOfWorkParent,
+      pendingSiblingParent,
+      pendingSiblingChild,
+      nonPendingFork,
+    ];
+    const rawPending = new Set([
+      "hq0:work-pend",
+      "hq0:work-child",
+      "hq0:scratch-pend",
+      "hq0:child-unassigned-orch",
+      "hq0:child-work-parent",
+      "hq0:pend-sib-parent",
+      "hq0:pend-sib-child",
+    ]);
+    const s = getSidebarState();
+    const part = partitionSidebarThreads({
+      active: all,
+      allThreads: all,
+      projects,
+      pendingKeys: rawPending,
+      customGroups: s.customGroups,
+      sectionOrder: s.order,
+      pinnedGroups: s.pinnedGroups,
+      pinnedThreads: s.pinnedThreads,
+      threadOrder: s.threadOrder,
+      sectionSortModes: s.sectionSortModes,
+    });
+
+    // Finding 1: Work-assigned pending threads stay in Pending, NOT nested under Games.
+    assert.equal(part.pendingKeys.has("hq0:work-pend"), true, "Work-assigned pending thread must remain in Pending");
+    assert.equal(part.pendingKeys.has("hq0:work-child"), true, "Work-assigned child of Games parent must remain in Pending");
+    assert.equal(
+      (part.orchestratorGroupsByKey.get("hq0:games-orch")?.children ?? []).some((c) => c.key === "hq0:work-pend"),
+      false,
+    );
+    assert.equal(
+      (part.orchestratorGroupsByKey.get("hq0:games-reg")?.children ?? []).some((c) => c.key === "hq0:work-child"),
+      false,
+    );
+
+    // Finding 2: Unrelated scratch pending thread stays in Pending, NOT nested under scratch orchestrator in Games.
+    assert.equal(part.pendingKeys.has("hq0:scratch-pend"), true, "scratch pending thread must stay in Pending");
+    assert.equal(
+      (part.orchestratorGroupsByKey.get("hq0:scratch-orch")?.children ?? []).some((c) => c.key === "hq0:scratch-pend"),
+      false,
+    );
+
+    // Finding 3: Real parent lineage is preserved.
+    assert.equal(part.pendingKeys.has("hq0:unassigned-orch"), true, "unassigned orchestrator promotes to Pending with its child");
+    assert.equal(
+      (part.orchestratorGroupsByKey.get("hq0:unassigned-orch")?.children ?? []).some((c) => c.key === "hq0:child-unassigned-orch"),
+      true,
+    );
+    assert.equal(part.pendingKeys.has("hq0:work-parent"), true, "Work parent promotes to Pending with its pending child");
+    assert.equal(
+      (part.orchestratorGroupsByKey.get("hq0:work-parent")?.children ?? []).some((c) => c.key === "hq0:child-work-parent"),
+      true,
+      "child of Work parent nests under its parent in Pending, not flat in Games",
+    );
+    assert.equal(
+      (part.customGroupThreads.get(games.id) ?? []).some((e) => e.key === "hq0:child-work-parent"),
+      false,
+    );
+    // Pending sibling parent inherits Games (earlier in sidebar order than Alt Games), and its pending child nests under it.
+    assert.equal(
+      (part.customGroupThreads.get(games.id) ?? []).some((e) => e.key === "hq0:pend-sib-parent"),
+      true,
+      "deterministic sidebar group order picks Games over Alt Games",
+    );
+    assert.equal(
+      (part.customGroupThreads.get(altGames.id) ?? []).some((e) => e.key === "hq0:pend-sib-parent"),
+      false,
+    );
+    assert.equal(
+      (part.customGroupThreads.get(games.id) ?? []).some((e) => e.key === "hq0:pend-sib-child"),
+      false,
+      "pending child of pending sibling parent nests under its parent instead of rendering flat",
+    );
+    assert.equal(
+      (part.orchestratorGroupsByKey.get("hq0:pend-sib-parent")?.children ?? []).some((c) => c.key === "hq0:pend-sib-child"),
+      true,
+    );
+
+    // Finding 4: Non-pending fork stays in Everything else (active), NOT hidden under games-reg.
+    assert.equal(part.active.some((t) => t.id === "non-pend-fork"), true, "non-pending fork must stay visible in Everything else");
+    assert.equal(
+      (part.orchestratorGroupsByKey.get("hq0:games-reg")?.children ?? []).some((c) => c.key === "hq0:non-pend-fork"),
+      false,
+    );
   });
 });
