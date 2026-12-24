@@ -432,6 +432,9 @@ export function parseT3ThreadHref(href) {
   if (!environmentId || !validatedDecodedThread) {
     return { ok: false, error: "invalid t3-thread://v2/ href segments" };
   }
+  if (BARE_THREAD_ID_PREFIXES.has(environmentId.toLowerCase())) {
+    return { ok: false, error: "invalid t3-thread://v2/ href environment" };
+  }
   if (webMatch && RESERVED_WEB_ENV_SEGMENTS.has(environmentId.toLowerCase())) {
     return { ok: false, error: "invalid t3-thread://v2/ href environment" };
   }
@@ -472,39 +475,47 @@ export function parseThreadTarget(data, { allowBareThreadId = false } = {}) {
     return { ok: false, error: "thread target payload must be an object" };
   }
   const hasChatKey = typeof data.chatKey === "string" && data.chatKey.trim().length > 0;
+  const hrefCandidates = [];
+  if (typeof data.href === "string" && data.href.trim().length > 0) {
+    hrefCandidates.push(data.href);
+  }
+  if (typeof data.threadLink === "string" && data.threadLink.trim().length > 0 && data.threadLink !== data.href) {
+    hrefCandidates.push(data.threadLink);
+  }
   if (hasChatKey) {
     const parsed = parseChatKey(data.chatKey);
-    if (!parsed) return { ok: false, error: "invalid chatKey" };
-    return { ok: true, ...parsed };
+    if (parsed) return { ok: true, ...parsed };
+    if (hrefCandidates.length === 0) {
+      return { ok: false, error: "invalid chatKey" };
+    }
   }
   const hasEnv = typeof data.environmentId === "string" && data.environmentId.trim().length > 0;
   const hasThread = typeof data.threadId === "string" && data.threadId.trim().length > 0;
   if (hasEnv && hasThread) {
     const environmentId = validateThreadSegment(data.environmentId, { forbidColon: true });
     const threadId = validateThreadSegment(data.threadId);
-    if (!environmentId || !threadId) {
+    if (!environmentId || !threadId || BARE_THREAD_ID_PREFIXES.has(environmentId.toLowerCase())) {
       return { ok: false, error: "invalid environmentId or threadId" };
     }
     return { ok: true, environmentId, threadId, chatKey: `${environmentId}:${threadId}` };
   }
-  const rawHref = typeof data.href === "string" && data.href.trim().length > 0
-    ? data.href
-    : typeof data.threadLink === "string" && data.threadLink.trim().length > 0
-      ? data.threadLink
-      : null;
   const hasThreadKey = typeof data.threadKey === "string" && data.threadKey.trim().length > 0;
-  if (rawHref) {
-    const parsedHref = parseT3ThreadHref(rawHref);
-    if (parsedHref.ok) {
-      return {
-        ok: true,
-        environmentId: parsedHref.environmentId,
-        threadId: parsedHref.threadId,
-        chatKey: `${parsedHref.environmentId}:${parsedHref.threadId}`,
-      };
+  if (hrefCandidates.length > 0) {
+    let lastHrefResult = null;
+    for (const candidate of hrefCandidates) {
+      const parsedHref = parseT3ThreadHref(candidate);
+      if (parsedHref.ok) {
+        return {
+          ok: true,
+          environmentId: parsedHref.environmentId,
+          threadId: parsedHref.threadId,
+          chatKey: `${parsedHref.environmentId}:${parsedHref.threadId}`,
+        };
+      }
+      lastHrefResult = parsedHref;
     }
     if (!hasThreadKey && !(allowBareThreadId && hasThread && !hasEnv)) {
-      return parsedHref;
+      return lastHrefResult;
     }
   }
   if (hasThreadKey) {

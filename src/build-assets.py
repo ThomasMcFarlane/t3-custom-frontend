@@ -153,7 +153,7 @@ def main(argv=None):
                  'pinningSupported:!1,multiplePullRequestsSupported:d.has(t.environmentId),isPinned:!1,'
                  'trialRowIcon:inTrialShelf==="inbox"?inboxTrayIcon(Q.jsx):isNestedChildShelf(inTrialShelf)?null:void 0,trialHideOrchestratorSuffix:trialHideSuffix,'
                  'trialSuppressSubagentPending:Boolean(trialSuppressSubagentPending),'
-                 'trialNeedsInput:trialAllPendingKeys.has(i)||Boolean(!trialSuppressSubagentPending&&trialOrchestratorGroupsByKey.get(i)?.hasPendingDescendant),')
+                 'trialNeedsInput:trialAllPendingKeys.has(i),')
     replace_once('onThreadClick:ea,onThreadActivate:Ii,onStartRename:Ji,',
                  'onThreadClick:(...x)=>{if(inTrialShelf!=="inbox"&&isMultiSelectMode()){x[0]?.preventDefault?.();toggleThreadSelected(i);return;}if(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))selectPendingThread(t);return ea(...x);},'
                  'onThreadActivate:(...x)=>{if(inTrialShelf!=="inbox"&&isMultiSelectMode()){toggleThreadSelected(i);return;}if(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))selectPendingThread(t);return Ii(...x);},'

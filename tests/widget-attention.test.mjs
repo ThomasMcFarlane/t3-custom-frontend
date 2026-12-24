@@ -1571,4 +1571,24 @@ test("mo-reba48: parseChatKey rejects bare mcp:/thread: IDs, parseThreadTarget p
   assert.equal(directCalls.length, 1);
   assert.equal(directCalls[0].environmentId, "env-hq1");
   assert.equal(directCalls[0].threadId, "thread:delegated-task:fof%3Asub");
+
+  // Low R1 checks: bare chatKey + valid href falls back cleanly, invalid href falls back to threadLink,
+  // and explicit mcp/thread environmentIds are rejected.
+  const bareChatKeyWithHref = parseThreadTarget({
+    chatKey: "mcp:launch:abc123",
+    href: "t3-thread://v2/env-hq0/mcp:launch:abc123",
+  });
+  assert.equal(bareChatKeyWithHref.ok, true);
+  assert.equal(bareChatKeyWithHref.environmentId, "env-hq0");
+  assert.equal(bareChatKeyWithHref.threadId, "mcp:launch:abc123");
+
+  const badHrefGoodLink = parseThreadTarget({
+    href: "https://example.invalid/not-t3",
+    threadLink: "t3-thread://v2/env-hq0/mcp:launch:abc123",
+  });
+  assert.equal(badHrefGoodLink.ok, true);
+  assert.equal(badHrefGoodLink.environmentId, "env-hq0");
+
+  assert.equal(parseThreadTarget({ environmentId: "mcp", threadId: "launch:abc123" }).ok, false);
+  assert.equal(parseThreadTarget({ href: "t3-thread://v2/mcp/launch:abc123" }).ok, false);
 });
