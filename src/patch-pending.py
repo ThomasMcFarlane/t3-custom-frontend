@@ -14,12 +14,20 @@ def patch_pending(patch, add_module):
          "function trialUseThreadShells(){return vf(km.threadShellsAtom);}"
          "function trialUseProjects(){return vf(g_.projectsAtom);}"
          "function Yae(e){"),
+        ("function oF(e){return!e.startsWith(`trial-split:`)&&",
+         "function oF(e){return!e.startsWith(`trial-split:`)&&!e.startsWith(`trial:`)&&"),
         ("o.contextMenu.show(_F({trialSplit:!0,",
          "o.contextMenu.show(appendCustomGroupContextMenu(_F({trialSplit:!0,"),
         ("confirmsDelete:T},i),t,n,{minWidth:176})",
          "confirmsDelete:T},i),c,{isInbox:isInboxThread(u)}),t,n,{minWidth:176})"),
         ("if(x.value?.startsWith(`snooze:`)){",
          "if(x.value?.startsWith(`trial:move-to-group:`)){notifySidebarUserAction();assignThreadToCustomGroup(c,x.value.slice(20));return;}"
+         "if(await executeBulkContextMenuAction(x.value,{threadKey:c,"
+         "resolveRef:key=>{const th=Ci.current.get(key)??tr.find(e=>RX(e)===key)??$t.find(e=>RX(e)===key)??trialAllThreads.find(e=>RX(e)===key);return th?Nd(th.environmentId,th.id):null;},"
+         "resolveSnoozeUntil:async preset=>preset===`custom`?await u6():PU(y,preset,D,u.environmentId,i),"
+         "onSnooze:(ref,until)=>Xo(ref,until),onUnsnooze:ref=>ga(ref),onSettle:ref=>ra(ref),onUnsettle:ref=>ma(ref),"
+         "onArchive:async ref=>{await ee(ref,{onArchived:()=>{}});},"
+         "confirmArchive:E?async count=>{const res=await a(()=>o.dialogs.confirm(count===1?r({$_hash:`4bc62b1c19ddcfc8`,$_tree:[`Archive thread \"`,[`title`],`\"?`]},{title:u.title}):`Archive ${count} selected threads?`));return res._tag!==`Failure`&&Boolean(res.value);}:null}))return;"
          "if(x.value?.startsWith(`snooze:`)){"),
         ("case`ungroup`:jr(CU([u]));return;",
          "case`trial:pin-in-group`:case`trial:unpin-in-group`:notifySidebarUserAction();toggleThreadPinInGroup(getSectionForThread(c),c);return;"
@@ -35,7 +43,8 @@ def patch_pending(patch, add_module):
     'orchestratorCardLayout,nestedChildCardLayout,isNestedChildShelf,orchestratorParentRow,'
     'orchestratorChildrenGroup,orchestratorChildRow,renderOrchestratorTree,shouldSuppressSubagentPending,'
     'appendCustomGroupContextMenu,assignThreadToCustomGroup,unassignThreadFromCustomGroup,'
-    'toggleThreadPinInGroup,autoSeedOrchestratorThreads,'
+    'toggleThreadPinInGroup,autoSeedOrchestratorThreads,isMultiSelectMode,toggleThreadSelected,'
+    'executeBulkContextMenuAction,'
     'getSectionForThread,setNativeThreadDropHandler,setSidebarHoverFrozen,notifySidebarUserAction,'
     'freezeSidebarPendingGroups,buildPendingDisplayGroups,resolveActiveHighlightKey}'
     ' from "./trial-sidebar-sections.js";\n')

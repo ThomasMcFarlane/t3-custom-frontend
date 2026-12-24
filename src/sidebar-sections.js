@@ -35,6 +35,7 @@ const VALID_SORT_MODE_SET = new Set(SORT_MODES);
 
 export const sectionDragType = "application/x-t3-sidebar-section";
 export const threadDragType = "application/x-t3-sidebar-thread";
+export const bulkThreadDragType = "application/x-t3-sidebar-threads";
 
 // Unified group model: no group is locked at the top; any group may be reordered or pinned.
 // Orchestrators is seeded once as a standard custom group (custom:orchestrators) so threads
@@ -406,6 +407,8 @@ function loadInitialState() {
     renamingGroupId: null,
     iconPickerGroupId: null,
     hoverFlushNonce: 0,
+    multiSelectMode: false,
+    selectedThreadKeys: [],
   };
 }
 
@@ -828,6 +831,219 @@ export function toggleThreadPinInGroup(sectionId, threadKey) {
   return pinThreadInGroup(secId, threadKey);
 }
 
+// Multi-select mode state & batch helpers (ephemeral UI state; not persisted to localStorage).
+export function isMultiSelectMode(sidebarState = state) {
+  return Boolean(sidebarState?.multiSelectMode);
+}
+
+export function getSelectedThreadKeys(sidebarState = state) {
+  return Array.isArray(sidebarState?.selectedThreadKeys) ? sidebarState.selectedThreadKeys : [];
+}
+
+export function getSelectedThreadCount(sidebarState = state) {
+  return getSelectedThreadKeys(sidebarState).length;
+}
+
+export function isThreadSelected(threadKey, sidebarState = state) {
+  if (typeof threadKey !== "string" || !threadKey) return false;
+  return getSelectedThreadKeys(sidebarState).includes(threadKey);
+}
+
+export function enterMultiSelectMode(threadKey = null) {
+  const current = getSelectedThreadKeys();
+  const nextKeys = [...current];
+  if (typeof threadKey === "string" && threadKey && threadKey !== lastInboxKey && !nextKeys.includes(threadKey)) {
+    nextKeys.push(threadKey);
+  }
+  update({ multiSelectMode: true, selectedThreadKeys: nextKeys });
+  return true;
+}
+
+export function exitMultiSelectMode() {
+  if (!state.multiSelectMode && (!Array.isArray(state.selectedThreadKeys) || state.selectedThreadKeys.length === 0)) {
+    return false;
+  }
+  update({ multiSelectMode: false, selectedThreadKeys: [] });
+  return true;
+}
+
+export function clearThreadSelection() {
+  return exitMultiSelectMode();
+}
+
+export function selectThreadKey(threadKey) {
+  if (typeof threadKey !== "string" || !threadKey || threadKey === lastInboxKey) return false;
+  const current = getSelectedThreadKeys();
+  if (current.includes(threadKey) && state.multiSelectMode) return true;
+  const nextKeys = current.includes(threadKey) ? current : [...current, threadKey];
+  update({ multiSelectMode: true, selectedThreadKeys: nextKeys });
+  return true;
+}
+
+export function deselectThreadKey(threadKey) {
+  if (typeof threadKey !== "string" || !threadKey) return false;
+  const current = getSelectedThreadKeys();
+  if (!current.includes(threadKey)) {
+    if (current.length === 0 && state.multiSelectMode) {
+      update({ multiSelectMode: false, selectedThreadKeys: [] });
+    }
+    return false;
+  }
+  const nextKeys = current.filter((k) => k !== threadKey);
+  update({
+    multiSelectMode: nextKeys.length > 0,
+    selectedThreadKeys: nextKeys,
+  });
+  return true;
+}
+
+export function toggleThreadSelected(threadKey) {
+  if (typeof threadKey !== "string" || !threadKey || threadKey === lastInboxKey) return false;
+  if (isThreadSelected(threadKey)) {
+    deselectThreadKey(threadKey);
+    return false;
+  }
+  selectThreadKey(threadKey);
+  return true;
+}
+
+export function handleMultiSelectKeyDown(event) {
+  if (!state.multiSelectMode) return false;
+  if (event?.key !== "Escape") return false;
+  const tag = String(event?.target?.tagName ?? "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event?.target?.isContentEditable) {
+    return false;
+  }
+  event.preventDefault?.();
+  event.stopPropagation?.();
+  exitMultiSelectMode();
+  return true;
+}
+
+function normaliseThreadKeyList(threadKeys) {
+  if (!Array.isArray(threadKeys)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const key of threadKeys) {
+    if (typeof key !== "string" || !key || key === lastInboxKey || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  return out;
+}
+
+export function pinThreadsInGroups(threadKeys) {
+  const keys = normaliseThreadKeyList(threadKeys);
+  if (keys.length === 0) return false;
+  const known = new Set(allKnownSectionIds(state.customGroups.groups));
+  const pinnedThreads = { ...state.pinnedThreads };
+  let changed = false;
+  for (const key of keys) {
+    const secId = normaliseSectionId(getSectionForThread(key));
+    if (!secId || !known.has(secId)) continue;
+    const current = Array.isArray(pinnedThreads[secId]) ? pinnedThreads[secId] : [];
+    if (current.includes(key)) continue;
+    pinnedThreads[secId] = [key, ...current];
+    changed = true;
+  }
+  if (!changed) return false;
+  update({ pinnedThreads });
+  return true;
+}
+
+export function unpinThreadsInGroups(threadKeys) {
+  const keys = normaliseThreadKeyList(threadKeys);
+  if (keys.length === 0) return false;
+  const pinnedThreads = { ...state.pinnedThreads };
+  let changed = false;
+  for (const key of keys) {
+    const secId = normaliseSectionId(getSectionForThread(key));
+    if (!secId) continue;
+    const current = Array.isArray(pinnedThreads[secId]) ? pinnedThreads[secId] : [];
+    if (!current.includes(key)) continue;
+    const nextList = current.filter((k) => k !== key);
+    if (nextList.length > 0) pinnedThreads[secId] = nextList;
+    else delete pinnedThreads[secId];
+    changed = true;
+  }
+  if (!changed) return false;
+  update({ pinnedThreads });
+  return true;
+}
+
+export function assignThreadsToCustomGroup(threadKeys, groupId) {
+  const keys = normaliseThreadKeyList(threadKeys);
+  if (keys.length === 0) return false;
+  if (!state.customGroups.groups.some((g) => g.id === groupId)) return false;
+  const assignments = { ...state.customGroups.assignments };
+  const targetSecId = customSectionId(groupId);
+  const next = {};
+  let seenUpdated = null;
+  for (const threadKey of keys) {
+    const prevGroupId = assignments[threadKey];
+    assignments[threadKey] = groupId;
+    if (!state.seenOrchestrators[threadKey]) {
+      if (!seenUpdated) {
+        seenUpdated = {
+          ...normaliseSeenOrchestrators(readJson(seenOrchestratorsKey)),
+          ...state.seenOrchestrators,
+        };
+      }
+      seenUpdated[threadKey] = true;
+    }
+    if (prevGroupId && prevGroupId !== groupId) {
+      pruneThreadFromSectionState(customSectionId(prevGroupId), threadKey, next);
+    } else if (!prevGroupId) {
+      const sourceSecId = normaliseSectionId(getSectionForThread(threadKey));
+      if (sourceSecId && sourceSecId !== targetSecId) {
+        pruneThreadFromSectionState(sourceSecId, threadKey, next);
+      } else {
+        for (const builtInSec of sectionIds) {
+          if (isThreadPinnedInGroup(builtInSec, threadKey, next.pinnedThreads ?? state.pinnedThreads)) {
+            pruneThreadFromSectionState(builtInSec, threadKey, next);
+          }
+        }
+      }
+    }
+  }
+  next.customGroups = { ...state.customGroups, assignments };
+  if (seenUpdated) next.seenOrchestrators = seenUpdated;
+  update(next);
+  return true;
+}
+
+export function unassignThreadsFromCustomGroup(threadKeys) {
+  const keys = normaliseThreadKeyList(threadKeys);
+  if (keys.length === 0) return false;
+  const assignments = { ...state.customGroups.assignments };
+  const next = {};
+  let seenUpdated = null;
+  let changed = false;
+  for (const threadKey of keys) {
+    if (!(threadKey in assignments)) continue;
+    const prevGroupId = assignments[threadKey];
+    delete assignments[threadKey];
+    changed = true;
+    if (!state.seenOrchestrators[threadKey]) {
+      if (!seenUpdated) {
+        seenUpdated = {
+          ...normaliseSeenOrchestrators(readJson(seenOrchestratorsKey)),
+          ...state.seenOrchestrators,
+        };
+      }
+      seenUpdated[threadKey] = true;
+    }
+    if (prevGroupId) {
+      pruneThreadFromSectionState(customSectionId(prevGroupId), threadKey, next);
+    }
+  }
+  if (!changed) return false;
+  next.customGroups = { ...state.customGroups, assignments };
+  if (seenUpdated) next.seenOrchestrators = seenUpdated;
+  update(next);
+  return true;
+}
+
 function pruneThreadFromSectionState(secId, threadKey, next) {
   if (!secId) return;
   const orderSource = next.threadOrder ?? state.threadOrder;
@@ -877,13 +1093,138 @@ function filterUpstreamContextMenuItems(items) {
   return out;
 }
 
+function findMenuItemById(items, id) {
+  if (!Array.isArray(items)) return null;
+  for (const item of items) {
+    if (!item) continue;
+    if (item.id === id) return item;
+    if (Array.isArray(item.children)) {
+      const found = findMenuItemById(item.children, id);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 export function appendCustomGroupContextMenu(items, threadKey, options = {}) {
   if (!Array.isArray(items)) return items;
   // Remove upstream global Pin/Unpin and folder-group items (including nested inside Organize)
   // so custom groups & per-group pinning are the sole model.
   const filtered = filterUpstreamContextMenuItems(items);
-  const isInbox = Boolean(options?.isInbox) || (typeof threadKey === "string" && threadKey === lastInboxKey);
+  const isInbox = Boolean(options?.isInbox) || options?.sectionId === "inbox" || (typeof threadKey === "string" && threadKey === lastInboxKey);
+  const inMultiSelect = !isInbox && isMultiSelectMode();
+  const selectedKeys = inMultiSelect ? getSelectedThreadKeys() : [];
+  const targetIsSelected = inMultiSelect && typeof threadKey === "string" && selectedKeys.includes(threadKey);
+
+  // When right-clicking a selected thread in multi-select mode, present bulk actions for all selected threads.
+  if (targetIsSelected && selectedKeys.length > 0) {
+    const count = selectedKeys.length;
+    const bulkResult = [
+      { id: "trial:deselect", label: "Deselect" },
+      { id: "trial:clear-selection", label: "Clear selection" },
+    ];
+
+    const allPinned = selectedKeys.every((key) => {
+      const secId = normaliseSectionId(getSectionForThread(key));
+      return Boolean(secId && isThreadPinnedInGroup(secId, key));
+    });
+    bulkResult.push({
+      id: allPinned ? "trial:bulk-unpin-in-group" : "trial:bulk-pin-in-group",
+      label: allPinned ? `Unpin in group (${count})` : `Pin in group (${count})`,
+      separatorBefore: true,
+    });
+
+    if (state.customGroups.groups.length > 0) {
+      const anyAssigned = selectedKeys.some((key) => Boolean(getCustomGroupForThread(key)));
+      const moveChildren = state.customGroups.groups.map((g) => {
+        const allInThisGroup = selectedKeys.every((key) => state.customGroups.assignments[key] === g.id);
+        return {
+          id: `trial:bulk-move-to-group:${g.id}`,
+          label: allInThisGroup ? `✓ ${g.name}` : g.name,
+          disabled: allInThisGroup,
+        };
+      });
+      if (anyAssigned) {
+        moveChildren.push({
+          id: "trial:bulk-unassign-custom-group",
+          label: "Everything else (remove from group)",
+          separatorBefore: true,
+        });
+      }
+      bulkResult.push({
+        id: "trial:bulk-move-to-group",
+        label: `Move to group (${count})`,
+        children: moveChildren,
+      });
+    }
+
+    const snoozeItem = findMenuItemById(filtered, "snooze");
+    const unsnoozeItem = findMenuItemById(filtered, "unsnooze");
+    let addedLifecycleSep = false;
+    if (snoozeItem && Array.isArray(snoozeItem.children) && snoozeItem.children.length > 0) {
+      bulkResult.push({
+        id: "trial:bulk-snooze",
+        label: `Snooze (${count})`,
+        disabled: Boolean(snoozeItem.disabled),
+        separatorBefore: true,
+        children: snoozeItem.children.map((child) => ({
+          ...child,
+          id: typeof child.id === "string" && child.id.startsWith("snooze:")
+            ? `trial:bulk-${child.id}`
+            : child.id,
+        })),
+      });
+      addedLifecycleSep = true;
+    } else if (unsnoozeItem) {
+      bulkResult.push({
+        id: "trial:bulk-unsnooze",
+        label: `Wake (${count})`,
+        separatorBefore: true,
+      });
+      addedLifecycleSep = true;
+    }
+
+    const settleItem = findMenuItemById(filtered, "settle");
+    const unsettleItem = findMenuItemById(filtered, "unsettle");
+    if (settleItem) {
+      bulkResult.push({
+        id: "trial:bulk-settle",
+        label: `Settle (${count})`,
+        ...(!addedLifecycleSep ? { separatorBefore: true } : {}),
+      });
+      addedLifecycleSep = true;
+    } else if (unsettleItem) {
+      bulkResult.push({
+        id: "trial:bulk-unsettle",
+        label: `Un-settle (${count})`,
+        ...(!addedLifecycleSep ? { separatorBefore: true } : {}),
+      });
+      addedLifecycleSep = true;
+    }
+
+    const archiveItem = findMenuItemById(filtered, "archive");
+    if (archiveItem) {
+      bulkResult.push({
+        id: "trial:bulk-archive",
+        label: `Archive (${count})`,
+        destructive: true,
+        separatorBefore: true,
+      });
+    }
+
+    return bulkResult;
+  }
+
   const result = [];
+  if (inMultiSelect && typeof threadKey === "string" && threadKey) {
+    result.push({ id: "trial:select", label: "Select" });
+    if (selectedKeys.length > 0) {
+      result.push({
+        id: "trial:clear-selection",
+        label: `Clear selection (${selectedKeys.length})`,
+      });
+    }
+  }
   if (!isInbox && typeof threadKey === "string" && threadKey) {
     const sectionId = normaliseSectionId(options?.sectionId ?? getSectionForThread(threadKey));
     if (sectionId) {
@@ -891,6 +1232,7 @@ export function appendCustomGroupContextMenu(items, threadKey, options = {}) {
       result.push({
         id: pinnedInGroup ? "trial:unpin-in-group" : "trial:pin-in-group",
         label: pinnedInGroup ? "Unpin in group" : "Pin in group",
+        ...(inMultiSelect ? { separatorBefore: true } : {}),
       });
     }
   }
@@ -920,7 +1262,142 @@ export function appendCustomGroupContextMenu(items, threadKey, options = {}) {
       label: `Remove from ${group.name}`,
     });
   }
+  if (!isInbox && !inMultiSelect && typeof threadKey === "string" && threadKey) {
+    result.push({
+      id: "trial:select",
+      label: "Select",
+      separatorBefore: true,
+    });
+  }
   return result;
+}
+
+export async function executeBulkContextMenuAction(actionId, {
+  threadKey = null,
+  selectedKeys = null,
+  resolveRef = null,
+  resolveSnoozeUntil = null,
+  onSnooze = null,
+  onUnsnooze = null,
+  onSettle = null,
+  onUnsettle = null,
+  onArchive = null,
+  confirmArchive = null,
+} = {}) {
+  if (typeof actionId !== "string" || !actionId.startsWith("trial:")) return false;
+  const keys = normaliseThreadKeyList(
+    Array.isArray(selectedKeys) ? selectedKeys : getSelectedThreadKeys(),
+  );
+
+  if (actionId === "trial:select") {
+    notifySidebarUserAction();
+    enterMultiSelectMode(threadKey);
+    return true;
+  }
+  if (actionId === "trial:deselect") {
+    notifySidebarUserAction();
+    deselectThreadKey(threadKey);
+    return true;
+  }
+  if (actionId === "trial:clear-selection") {
+    notifySidebarUserAction();
+    exitMultiSelectMode();
+    return true;
+  }
+  if (actionId.startsWith("trial:bulk-move-to-group:")) {
+    const groupId = actionId.slice("trial:bulk-move-to-group:".length);
+    if (keys.length > 0 && groupId) {
+      notifySidebarUserAction();
+      assignThreadsToCustomGroup(keys, groupId);
+    }
+    return true;
+  }
+  if (actionId === "trial:bulk-unassign-custom-group") {
+    if (keys.length > 0) {
+      notifySidebarUserAction();
+      unassignThreadsFromCustomGroup(keys);
+    }
+    return true;
+  }
+  if (actionId === "trial:bulk-pin-in-group") {
+    if (keys.length > 0) {
+      notifySidebarUserAction();
+      pinThreadsInGroups(keys);
+    }
+    return true;
+  }
+  if (actionId === "trial:bulk-unpin-in-group") {
+    if (keys.length > 0) {
+      notifySidebarUserAction();
+      unpinThreadsInGroups(keys);
+    }
+    return true;
+  }
+  if (actionId.startsWith("trial:bulk-snooze:")) {
+    if (keys.length === 0) return true;
+    const preset = actionId.slice("trial:bulk-snooze:".length);
+    const snoozeUntil = typeof resolveSnoozeUntil === "function" ? await resolveSnoozeUntil(preset) : null;
+    if (!snoozeUntil) return true;
+    notifySidebarUserAction();
+    if (typeof onSnooze === "function") {
+      for (const key of keys) {
+        const ref = typeof resolveRef === "function" ? resolveRef(key) : key;
+        if (ref) onSnooze(ref, snoozeUntil);
+      }
+    }
+    exitMultiSelectMode();
+    return true;
+  }
+  if (actionId === "trial:bulk-unsnooze") {
+    if (keys.length > 0 && typeof onUnsnooze === "function") {
+      notifySidebarUserAction();
+      for (const key of keys) {
+        const ref = typeof resolveRef === "function" ? resolveRef(key) : key;
+        if (ref) onUnsnooze(ref);
+      }
+    }
+    exitMultiSelectMode();
+    return true;
+  }
+  if (actionId === "trial:bulk-settle") {
+    if (keys.length > 0 && typeof onSettle === "function") {
+      notifySidebarUserAction();
+      for (const key of keys) {
+        const ref = typeof resolveRef === "function" ? resolveRef(key) : key;
+        if (ref) onSettle(ref);
+      }
+    }
+    exitMultiSelectMode();
+    return true;
+  }
+  if (actionId === "trial:bulk-unsettle") {
+    if (keys.length > 0 && typeof onUnsettle === "function") {
+      notifySidebarUserAction();
+      for (const key of keys) {
+        const ref = typeof resolveRef === "function" ? resolveRef(key) : key;
+        if (ref) onUnsettle(ref);
+      }
+    }
+    exitMultiSelectMode();
+    return true;
+  }
+  if (actionId === "trial:bulk-archive") {
+    if (keys.length === 0) return true;
+    if (typeof confirmArchive === "function") {
+      const confirmed = await confirmArchive(keys.length);
+      if (!confirmed) return true;
+    }
+    notifySidebarUserAction();
+    if (typeof onArchive === "function") {
+      for (const key of keys) {
+        const ref = typeof resolveRef === "function" ? resolveRef(key) : key;
+        if (ref) await onArchive(ref);
+      }
+    }
+    exitMultiSelectMode();
+    return true;
+  }
+  return false;
 }
 
 // Auto-seed orchestrator threads into the standard "Orchestrators" group ONCE when first seen.
@@ -3203,7 +3680,7 @@ export function partitionSidebarThreads({
 // Keep in-memory drag state alongside DataTransfer MIME types so Electron/Chromium
 // dragover works reliably even when getData() is restricted during dragover.
 let draggedSection = null;
-let draggedThread = null; // { key: string, sectionId: string | null }
+let draggedThread = null; // { key: string, keys: string[], sectionId: string | null }
 
 function clearDropMarks() {
   if (typeof document === "undefined") return;
@@ -3212,6 +3689,7 @@ function clearDropMarks() {
   }
   for (const node of document.querySelectorAll("[data-t3-thread-drop]")) {
     node.removeAttribute("data-t3-thread-drop");
+    node.removeAttribute("data-t3-thread-drop-count");
   }
 }
 
@@ -3228,17 +3706,35 @@ function hasDragType(event, type) {
 }
 
 function isSectionDrag(event) {
-  if (draggedThread || hasDragType(event, threadDragType)) return false;
+  if (draggedThread || hasDragType(event, threadDragType) || hasDragType(event, bulkThreadDragType)) return false;
   return Boolean(draggedSection) && hasDragType(event, sectionDragType);
 }
 
 function isThreadDrag(event) {
   if (draggedSection || hasDragType(event, sectionDragType)) return false;
-  return Boolean(draggedThread) || hasDragType(event, threadDragType);
+  return Boolean(draggedThread) || hasDragType(event, threadDragType) || hasDragType(event, bulkThreadDragType);
 }
 
 function getDraggedThreadKey(event) {
   return event?.dataTransfer?.getData?.(threadDragType) || draggedThread?.key || null;
+}
+
+function getDraggedThreadKeys(event) {
+  if (Array.isArray(draggedThread?.keys) && draggedThread.keys.length > 0) {
+    return draggedThread.keys;
+  }
+  const rawBulk = event?.dataTransfer?.getData?.(bulkThreadDragType);
+  if (rawBulk) {
+    try {
+      const parsed = JSON.parse(rawBulk);
+      const valid = normaliseThreadKeyList(parsed);
+      if (valid.length > 0) return valid;
+    } catch {
+      // Fall back to single thread key.
+    }
+  }
+  const single = getDraggedThreadKey(event);
+  return single ? [single] : [];
 }
 
 function getDraggedThreadSection() {
@@ -3247,9 +3743,33 @@ function getDraggedThreadSection() {
 
 function startThreadDrag(event, threadKey, sectionId = null) {
   const secId = normaliseCompactSectionId(sectionId);
-  draggedThread = { key: threadKey, sectionId: secId };
+  const selected = isMultiSelectMode() && isThreadSelected(threadKey)
+    ? normaliseThreadKeyList(getSelectedThreadKeys())
+    : [];
+  const keys = selected.length > 1 ? selected : [threadKey];
+  draggedThread = { key: threadKey, keys, sectionId: secId };
   draggedSection = null;
   event?.dataTransfer?.setData?.(threadDragType, threadKey);
+  if (keys.length > 1) {
+    event?.dataTransfer?.setData?.(bulkThreadDragType, JSON.stringify(keys));
+    if (typeof document !== "undefined" && typeof event?.dataTransfer?.setDragImage === "function") {
+      try {
+        const badge = document.createElement("div");
+        badge.className = "t3-multi-drag-badge";
+        badge.textContent = `${keys.length} threads`;
+        badge.style.position = "fixed";
+        badge.style.top = "-9999px";
+        badge.style.left = "-9999px";
+        document.body?.appendChild?.(badge);
+        event.dataTransfer.setDragImage(badge, 12, 12);
+        const cleanup = () => badge.remove?.();
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(cleanup);
+        else setTimeout(cleanup, 0);
+      } catch {
+        // Drag preview is best-effort only.
+      }
+    }
+  }
   if (event?.dataTransfer) event.dataTransfer.effectAllowed = "move";
 }
 
@@ -3278,6 +3798,39 @@ function performThreadDropIntoSection(threadKey, targetSectionId, sourceSectionI
   if (sourceSec !== targetSec) {
     notifySidebarUserAction();
     invokeNativeThreadDrop(threadKey, targetSec, sourceSec);
+  }
+  return true;
+}
+
+export function performBulkThreadDropIntoSection(threadKeys, targetSectionId, sourceSectionId = null) {
+  const keys = normaliseThreadKeyList(threadKeys);
+  const targetSec = normaliseCompactSectionId(targetSectionId);
+  if (keys.length === 0 || !targetSec || targetSec === "pending") return false;
+  if (keys.length === 1) {
+    return performThreadDropIntoSection(keys[0], targetSec, sourceSectionId);
+  }
+  const targetCustomId = parseCustomGroupId(targetSec);
+  if (targetCustomId) {
+    assignThreadsToCustomGroup(keys, targetCustomId);
+    return true;
+  }
+  const sourceByKey = new Map(
+    keys.map((key) => [key, normaliseCompactSectionId(getSectionForThread(key) ?? sourceSectionId)]),
+  );
+  const pinnedToClear = keys.filter((key) => {
+    const src = sourceByKey.get(key);
+    return Boolean(src && src !== targetSec && isThreadPinnedInGroup(src, key));
+  });
+  if (pinnedToClear.length > 0) {
+    unpinThreadsInGroups(pinnedToClear);
+  }
+  unassignThreadsFromCustomGroup(keys);
+  notifySidebarUserAction();
+  for (const key of keys) {
+    const src = sourceByKey.get(key);
+    if (src !== targetSec) {
+      invokeNativeThreadDrop(key, targetSec, src);
+    }
   }
   return true;
 }
@@ -3314,18 +3867,113 @@ export function revealStuckHeader(event) {
   scroller.scrollBy({ top: offset, behavior: "smooth" });
 }
 
+export function threadSelectionCheckbox(jsx, threadKey, selected) {
+  return jsx("button", {
+    type: "button",
+    role: "checkbox",
+    "aria-checked": selected,
+    "aria-label": selected ? "Deselect thread" : "Select thread",
+    className: selected
+      ? "t3-thread-select-checkbox t3-thread-select-checkbox-checked"
+      : "t3-thread-select-checkbox",
+    "data-t3-thread-select-checkbox": threadKey,
+    "data-t3-thread-selected": selected ? "true" : "false",
+    draggable: false,
+    onPointerDown: (event) => {
+      event.stopPropagation?.();
+    },
+    onMouseDown: (event) => {
+      event.stopPropagation?.();
+    },
+    onClick: (event) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      toggleThreadSelected(threadKey);
+    },
+    children: selected
+      ? jsx("svg", {
+          className: "t3-thread-select-check-svg",
+          viewBox: "0 0 16 16",
+          width: 11,
+          height: 11,
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: 2.25,
+          strokeLinecap: "round",
+          strokeLinejoin: "round",
+          "aria-hidden": true,
+          children: jsx("path", { d: "M3.5 8.5l3 3 6-6.5" }, "check"),
+        }, "svg")
+      : null,
+  }, "select-checkbox");
+}
+
+export function multiSelectToolbarRow(jsx, selectedCount, { hasInbox = false, pinnedHeaderCount = 0 } = {}) {
+  const count = Number(selectedCount) > 0 ? Number(selectedCount) : 0;
+  return jsx("li", {
+    className: "list-none t3-multi-select-toolbar",
+    "data-t3-multi-select-toolbar": "true",
+    "data-thread-selection-safe": true,
+    role: "toolbar",
+    "aria-label": "Thread multi-select",
+    style: {
+      "--t3-inbox-offset": hasInbox ? "var(--t3-inbox-height, 2.25rem)" : "0px",
+      "--t3-pinned-header-count": pinnedHeaderCount,
+    },
+    children: [
+      jsx("span", {
+        className: "t3-multi-select-count",
+        "data-t3-multi-select-count": String(count),
+        children: `${count} selected`,
+      }, "count"),
+      jsx("button", {
+        type: "button",
+        className: "t3-multi-select-clear-btn",
+        "data-t3-multi-select-clear": "true",
+        title: "Clear selection and exit (Esc)",
+        "aria-label": "Clear selection",
+        onClick: (event) => {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          exitMultiSelectMode();
+        },
+        children: "Clear",
+      }, "clear"),
+    ],
+  }, "t3-multi-select-toolbar");
+}
+
 export function threadDragWrap(jsx, threadKey, child, extraProps = {}) {
   const sectionId = extraProps.sectionId ?? null;
   const secId = normaliseCompactSectionId(sectionId);
   const pinnedInGroup = extraProps.pinned ?? (secId ? isThreadPinnedInGroup(secId, threadKey) : false);
-  const content = pinnedInGroup
-    ? [child, threadPinIndicator(jsx)]
-    : child;
+  const isInbox = sectionId === "inbox" || (typeof threadKey === "string" && threadKey === lastInboxKey);
+  const multiSelect = !isInbox && isMultiSelectMode();
+  const selected = multiSelect && isThreadSelected(threadKey);
+  let content;
+  if (multiSelect) {
+    const checkbox = threadSelectionCheckbox(jsx, threadKey, selected);
+    const body = Array.isArray(child) ? child : [child];
+    content = pinnedInGroup
+      ? [checkbox, ...body, threadPinIndicator(jsx)]
+      : [checkbox, ...body];
+  } else {
+    content = pinnedInGroup
+      ? [child, threadPinIndicator(jsx)]
+      : child;
+  }
+  const className = [
+    "t3-thread-drag",
+    extraProps.className || "",
+    multiSelect ? "t3-thread-selectable" : "",
+    selected ? "t3-thread-selected" : "",
+  ].filter(Boolean).join(" ");
   return jsx("div", {
-    className: extraProps.className ? `t3-thread-drag ${extraProps.className}` : "t3-thread-drag",
+    className,
     "data-t3-thread-key": threadKey,
     ...(secId ? { "data-t3-thread-section": secId } : {}),
     ...(pinnedInGroup ? { "data-t3-thread-pinned": "true" } : {}),
+    ...(multiSelect ? { "data-t3-multi-select": "true", "data-t3-thread-selected": selected ? "true" : "false" } : {}),
     draggable: true,
     onDragStart: (event) => {
       startThreadDrag(event, threadKey, secId);
@@ -3347,22 +3995,28 @@ function makeThreadDropHandlers(groupId) {
       if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
       if (event.currentTarget?.dataset?.t3ThreadDrop !== "into") {
         clearDropMarks();
-        if (event.currentTarget?.dataset) event.currentTarget.dataset.t3ThreadDrop = "into";
+        if (event.currentTarget?.dataset) {
+          event.currentTarget.dataset.t3ThreadDrop = "into";
+          if (draggedThread?.keys?.length > 1) {
+            event.currentTarget.dataset.t3ThreadDropCount = String(draggedThread.keys.length);
+          }
+        }
       }
     },
     onDragLeave: (event) => {
       if (!event.currentTarget?.contains?.(event.relatedTarget)) {
         event.currentTarget?.removeAttribute?.("data-t3-thread-drop");
+        event.currentTarget?.removeAttribute?.("data-t3-thread-drop-count");
       }
     },
     onDrop: (event) => {
       if (!isThreadDrag(event)) return;
-      const key = getDraggedThreadKey(event);
+      const keys = getDraggedThreadKeys(event);
       const sourceSec = getDraggedThreadSection();
-      if (key) {
+      if (keys.length > 0) {
         event.preventDefault();
         event.stopPropagation?.();
-        performThreadDropIntoSection(key, targetSectionId, sourceSec);
+        performBulkThreadDropIntoSection(keys, targetSectionId, sourceSec);
       }
       endThreadDrag();
     },
@@ -3375,8 +4029,9 @@ function makeRowThreadDropHandlers({ sectionId, rowKey, sectionRowKeys = null })
   return {
     onDragOver: (event) => {
       if (!isThreadDrag(event)) return;
-      if (draggedThread?.key === rowKey) return;
-      if (draggedThread?.sectionId === targetSec) {
+      if (draggedThread?.key === rowKey || draggedThread?.keys?.includes?.(rowKey)) return;
+      const isBulkDrag = (draggedThread?.keys?.length ?? 0) > 1;
+      if (!isBulkDrag && draggedThread?.sectionId === targetSec) {
         const srcPinned = isThreadPinnedInGroup(targetSec, draggedThread.key);
         const dstPinned = isThreadPinnedInGroup(targetSec, rowKey);
         if (srcPinned !== dstPinned) return;
@@ -3387,18 +4042,34 @@ function makeRowThreadDropHandlers({ sectionId, rowKey, sectionRowKeys = null })
       const side = dropsAfter(event) ? "after" : "before";
       if (event.currentTarget?.dataset?.t3ThreadDrop !== side) {
         clearDropMarks();
-        if (event.currentTarget?.dataset) event.currentTarget.dataset.t3ThreadDrop = side;
+        if (event.currentTarget?.dataset) {
+          event.currentTarget.dataset.t3ThreadDrop = side;
+          if (isBulkDrag) {
+            event.currentTarget.dataset.t3ThreadDropCount = String(draggedThread.keys.length);
+          }
+        }
       }
     },
     onDragLeave: (event) => {
       if (!event.currentTarget?.contains?.(event.relatedTarget)) {
         event.currentTarget?.removeAttribute?.("data-t3-thread-drop");
+        event.currentTarget?.removeAttribute?.("data-t3-thread-drop-count");
       }
     },
     onDrop: (event) => {
       if (!isThreadDrag(event)) return;
-      const key = getDraggedThreadKey(event);
+      const keys = getDraggedThreadKeys(event);
       const sourceSec = getDraggedThreadSection();
+      if (keys.length > 1) {
+        if (!keys.includes(rowKey)) {
+          event.preventDefault();
+          event.stopPropagation?.();
+          performBulkThreadDropIntoSection(keys, targetSec, sourceSec);
+        }
+        endThreadDrag();
+        return;
+      }
+      const key = keys[0] ?? null;
       if (key && key !== rowKey) {
         event.preventDefault();
         event.stopPropagation?.();
@@ -4205,24 +4876,30 @@ export function CustomGroupCreator({ React, jsx, createPortal = null }) {
   };
 
   React.useEffect(() => {
-    if ((!creating && !renamingGroup && !iconPickerGroup) || typeof document === "undefined") return;
+    if ((!creating && !renamingGroup && !iconPickerGroup && !sidebarState.multiSelectMode) || typeof document === "undefined") return;
     const onKeyDown = (event) => {
       if (event.key !== "Escape") return;
-      event.preventDefault?.();
-      event.stopPropagation?.();
       if (iconPickerGroup) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
         closeIconPicker();
       } else if (renamingGroup) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
         closeRename();
       } else if (creating) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
         close();
+      } else if (!openMenu && sidebarState.multiSelectMode) {
+        handleMultiSelectKeyDown(event);
       }
     };
     document.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [creating, renamingGroup?.id ?? null, iconPickerGroup?.id ?? null]);
+  }, [creating, renamingGroup?.id ?? null, iconPickerGroup?.id ?? null, openMenu?.id ?? null, Boolean(sidebarState.multiSelectMode)]);
 
   const iconPickerProps = {
     query: iconQuery,
@@ -4591,7 +5268,12 @@ export function sectionDragWrap(jsx, id, child) {
         if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
         if (event.currentTarget?.dataset?.t3ThreadDrop !== "into") {
           clearDropMarks();
-          if (event.currentTarget?.dataset) event.currentTarget.dataset.t3ThreadDrop = "into";
+          if (event.currentTarget?.dataset) {
+            event.currentTarget.dataset.t3ThreadDrop = "into";
+            if (draggedThread?.keys?.length > 1) {
+              event.currentTarget.dataset.t3ThreadDropCount = String(draggedThread.keys.length);
+            }
+          }
         }
         return;
       }
@@ -4610,16 +5292,17 @@ export function sectionDragWrap(jsx, id, child) {
       if (!event.currentTarget?.contains?.(event.relatedTarget)) {
         event.currentTarget?.removeAttribute?.("data-t3-section-drop");
         event.currentTarget?.removeAttribute?.("data-t3-thread-drop");
+        event.currentTarget?.removeAttribute?.("data-t3-thread-drop-count");
       }
     },
     onDrop: (event) => {
       if (canAcceptThreadDrop && isThreadDrag(event)) {
-        const key = getDraggedThreadKey(event);
+        const keys = getDraggedThreadKeys(event);
         const sourceSec = getDraggedThreadSection();
-        if (key) {
+        if (keys.length > 0) {
           event.preventDefault();
           event.stopPropagation?.();
-          performThreadDropIntoSection(key, id, sourceSec);
+          performBulkThreadDropIntoSection(keys, id, sourceSec);
         }
         endThreadDrag();
         return;
@@ -4703,13 +5386,26 @@ function wrapNativeThreadRow(React, element, { compact = false, sectionId = null
       : undefined;
     const secId = normaliseCompactSectionId(sectionId);
     const pinnedInGroup = secId ? isThreadPinnedInGroup(secId, nativeKey, pinnedThreads) : false;
+    const isInbox = sectionId === "inbox" || (typeof threadKey === "string" && threadKey === lastInboxKey);
+  const multiSelect = !isInbox && isMultiSelectMode();
+    const selected = multiSelect && isThreadSelected(nativeKey);
     const jsx = (type, props, key) => React.createElement(type, key !== undefined ? { ...props, key } : props);
-    const content = pinnedInGroup
-      ? [
-          React.createElement("div", { key: "main", className: "t3-native-thread-main" }, element),
-          threadPinIndicator(jsx),
-        ]
-      : element;
+    let content;
+    if (multiSelect) {
+      const parts = [
+        threadSelectionCheckbox(jsx, nativeKey, selected),
+        React.createElement("div", { key: "main", className: "t3-native-thread-main" }, element),
+      ];
+      if (pinnedInGroup) parts.push(threadPinIndicator(jsx));
+      content = parts;
+    } else {
+      content = pinnedInGroup
+        ? [
+            React.createElement("div", { key: "main", className: "t3-native-thread-main" }, element),
+            threadPinIndicator(jsx),
+          ]
+        : element;
+    }
     return React.createElement(
       "li",
       {
@@ -4719,11 +5415,14 @@ function wrapNativeThreadRow(React, element, { compact = false, sectionId = null
           "t3-thread-drag-host",
           compact ? "t3-compact-row" : "",
           pinnedInGroup ? "t3-thread-pinned" : "",
+          multiSelect ? "t3-thread-selectable" : "",
+          selected ? "t3-thread-selected" : "",
         ].filter(Boolean).join(" "),
         "data-t3-thread-key": nativeKey,
         ...(secId ? { "data-t3-thread-section": secId } : {}),
         "data-t3-compact": compact ? "true" : "false",
         ...(pinnedInGroup ? { "data-t3-thread-pinned": "true" } : {}),
+        ...(multiSelect ? { "data-t3-multi-select": "true", "data-t3-thread-selected": selected ? "true" : "false" } : {}),
         ...(compact && title ? { title } : {}),
         draggable: true,
         onDragStart: (event) => {
@@ -4812,7 +5511,21 @@ export function orderSidebarSections(
       })
     : inboxEl;
 
-  const result = styledInboxEl ? [styledInboxEl, ...lead] : [...lead];
+  const multiSelectActive = isMultiSelectMode();
+  const jsxHelper = typeof React?.createElement === "function"
+    ? (type, props, key) => React.createElement(type, key !== undefined ? { ...props, key } : props)
+    : null;
+  const toolbarEl = multiSelectActive && jsxHelper
+    ? multiSelectToolbarRow(jsxHelper, getSelectedThreadCount(), {
+        hasInbox: Boolean(styledInboxEl),
+        pinnedHeaderCount,
+      })
+    : null;
+
+  const result = [];
+  if (styledInboxEl) result.push(styledInboxEl);
+  if (toolbarEl) result.push(toolbarEl);
+  result.push(...lead);
   let stickyTopIndex = 0;
   let renderedSectionCount = 0;
   for (const id of effectiveOrder) {
@@ -4849,6 +5562,7 @@ export function orderSidebarSections(
       ...(header.props.style ?? {}),
       "--t3-pinned-header-count": pinnedHeaderCount,
       "--t3-inbox-offset": styledInboxEl ? "var(--t3-inbox-height, 2.25rem)" : "0px",
+      "--t3-multiselect-offset": toolbarEl ? "var(--t3-multiselect-height, 2rem)" : "0px",
     };
     if (isPinned) {
       nextStyle["--t3-sticky-top-index"] = stickyTopIndex;
