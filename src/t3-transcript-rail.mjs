@@ -870,6 +870,10 @@ export function T3TranscriptRail({
   const modelRef = useRef({ turns: [], intervals: 0, srcTurns: [], naturalHeight: 0 });
   const activeIndexRef = useRef(-1);
   const rafRef = useRef(0);
+  const onBeforeJumpRef = useRef(onBeforeJump);
+  const onWheelRef = useRef(onWheel);
+  onBeforeJumpRef.current = onBeforeJump;
+  onWheelRef.current = onWheel;
 
   const isInbox = useMemo(
     () => detectInboxThread(threadKey, threadShells),
@@ -1037,7 +1041,7 @@ export function T3TranscriptRail({
       const target = turn ?? modelRef.current.turns[turnIndex];
       if (!target) return;
       userMovedRef.current = true;
-      onBeforeJump?.();
+      onBeforeJumpRef.current?.();
       const list = listRef?.current;
       if (!list || typeof list.scrollToIndex !== "function") return;
       const scrollParams = {
@@ -1065,8 +1069,10 @@ export function T3TranscriptRail({
         }
       });
     },
-    [listRef, onBeforeJump],
+    [listRef],
   );
+  const jumpToTurnRef = useRef(jumpToTurn);
+  jumpToTurnRef.current = jumpToTurn;
 
   // Preserve upstream ReadOnlyThreadTimeline imperative handle API (turnNavigationRef / Fi).
   useImperativeHandle(
@@ -1099,10 +1105,10 @@ export function T3TranscriptRail({
     const view = createTranscriptRailView({
       container: targetContainer,
       minPaneWidth: MIN_RAIL_PANE_WIDTH,
-      onJump: (index, turn) => jumpToTurn(index, turn),
+      onJump: (index, turn) => jumpToTurnRef.current(index, turn),
       onWheel: (event) => {
-        if (typeof onWheel === "function") {
-          onWheel(event);
+        if (typeof onWheelRef.current === "function") {
+          onWheelRef.current(event);
           return;
         }
         const scrollNode = listRef?.current?.getScrollableNode?.();
@@ -1126,7 +1132,7 @@ export function T3TranscriptRail({
       view.destroy();
       viewRef.current = null;
     };
-  }, [containerRef, listRef, jumpToTurn, onWheel]);
+  }, [containerRef, listRef]);
 
   // Reset userMoved when switching threads.
   useEffect(() => {

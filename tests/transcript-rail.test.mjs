@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
   SRC_STEP,
@@ -1088,6 +1089,179 @@ test("mo-z2zyvl: createTranscriptRailView sets initial percentage top on .tl-src
   view.placeSrcIcons();
   assert.equal(icons[0].style.top, "0px");
   assert.equal(icons[1].style.top, "200px");
+
+  view.destroy();
+});
+
+test("mo-asfpqn: setModel reconciles .tl-src DOM nodes in place, skips identical models, preserves band state, and CSS omits top transition", () => {
+  const css = readFileSync(new URL("../src/transcript-rail.css", import.meta.url), "utf8");
+  const srcRule = css.match(/\.tl-src\s*\{[^}]*\}/s)?.[0] ?? "";
+  assert.ok(srcRule.length > 0, "expected .tl-src CSS rule");
+  assert.doesNotMatch(srcRule, /transition:[^;]*\btop\b/, ".tl-src must not animate top to avoid icon jump/swim");
+
+  function createFakeElement(tag) {
+    const attrs = new Map();
+    const classes = new Set();
+    const props = new Map();
+    const topWrites = [];
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: "",
+      hidden: false,
+      tabIndex: 0,
+      textContent: "",
+      innerHTML: "",
+      dataset: {},
+      children: [],
+      parentElement: null,
+      _topWrites: topWrites,
+      style: {
+        _top: "",
+        get top() {
+          return this._top;
+        },
+        set top(val) {
+          this._top = String(val);
+          topWrites.push(String(val));
+        },
+        setProperty(k, v) {
+          props.set(k, v);
+        },
+        getPropertyValue(k) {
+          return props.get(k) ?? "";
+        },
+      },
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        toggle(c, force) { if (force) classes.add(c); else classes.delete(c); },
+        contains(c) { return classes.has(c); },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      removeAttribute(k) { attrs.delete(k); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      append(...nodes) {
+        for (const node of nodes) {
+          if (!node) continue;
+          node.parentElement = el;
+          el.children.push(node);
+        }
+      },
+      insertBefore(node, refNode) {
+        if (!node) return node;
+        node.parentElement = el;
+        const idx = el.children.indexOf(refNode);
+        if (idx >= 0) el.children.splice(idx, 0, node);
+        else el.children.push(node);
+        return node;
+      },
+      replaceWith(replacement) {
+        if (!el.parentElement) return;
+        const siblings = el.parentElement.children;
+        const idx = siblings.indexOf(el);
+        if (idx >= 0) {
+          replacement.parentElement = el.parentElement;
+          siblings[idx] = replacement;
+          el.parentElement = null;
+        }
+      },
+      querySelector(sel) {
+        if (sel === ".tl-src") {
+          return el.children.find((c) => c.className === "tl-src") ?? null;
+        }
+        return null;
+      },
+      contains(target) {
+        return target === el || el.children.some((c) => c.contains?.(target));
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      remove() {
+        if (!el.parentElement) return;
+        const idx = el.parentElement.children.indexOf(el);
+        if (idx >= 0) el.parentElement.children.splice(idx, 1);
+        el.parentElement = null;
+      },
+      getBoundingClientRect() {
+        return { width: el._width ?? 0, height: el._height ?? 0, top: 0, bottom: el._height ?? 0 };
+      },
+      get firstElementChild() {
+        return el.children[0] ?? null;
+      },
+    };
+    return el;
+  }
+
+  const fakeDoc = {
+    activeElement: null,
+    defaultView: {},
+    createElement: (tag) => createFakeElement(tag),
+  };
+  const container = createFakeElement("div");
+  container._width = 960;
+  container.ownerDocument = fakeDoc;
+
+  let renderIconCalls = 0;
+  const view = createTranscriptRailView({
+    container,
+    documentImpl: fakeDoc,
+    windowImpl: {},
+    renderIcon: () => {
+      renderIconCalls += 1;
+      return createFakeElement("svg");
+    },
+  });
+  view.marks._height = 200;
+
+  const baseEntries = [
+    {
+      id: "r0",
+      rowIndex: 0,
+      role: "anchor",
+      source: { sourceId: "alpha", label: "Alpha", state: "seen", summary: "First" },
+    },
+    { id: "r1", rowIndex: 1, role: "user", text: "Middle" },
+    {
+      id: "r2",
+      rowIndex: 2,
+      role: "anchor",
+      source: { sourceId: "beta", label: "Beta", state: "needs", summary: "Latest" },
+    },
+  ];
+  view.setModel(buildRailModel(baseEntries));
+
+  const initialIcons = view.marks.children.filter((c) => c.className === "tl-src");
+  assert.equal(initialIcons.length, 2);
+  assert.equal(renderIconCalls, 2);
+  // Placed directly in px (never wrote % then px).
+  assert.deepEqual(initialIcons[0]._topWrites, ["0px"]);
+  assert.deepEqual(initialIcons[1]._topWrites, ["200px"]);
+
+  view.updateBand({ bandStart: 0, bandEnd: 1, activeIndex: 1 });
+  assert.equal(view.getActiveIndex(), 1);
+
+  // 1. Semantically identical rebuild (e.g. unrelated threadShells update) -> complete no-op.
+  view.setModel(buildRailModel(baseEntries));
+  assert.equal(renderIconCalls, 2);
+  assert.equal(view.getActiveIndex(), 1);
+  assert.deepEqual(initialIcons[0]._topWrites, ["0px"]);
+  assert.deepEqual(initialIcons[1]._topWrites, ["200px"]);
+
+  // 2. Streaming update appends a new turn -> existing .tl-src DOM nodes are reused, never recreated, and never flash %.
+  const streamedEntries = [
+    ...baseEntries,
+    { id: "r3", rowIndex: 3, role: "user", text: "Streaming turn" },
+  ];
+  view.setModel(buildRailModel(streamedEntries));
+  const afterStreamIcons = view.marks.children.filter((c) => c.className === "tl-src");
+  assert.equal(afterStreamIcons.length, 2);
+  assert.equal(afterStreamIcons[0], initialIcons[0], "alpha icon DOM node must be reused");
+  assert.equal(afterStreamIcons[1], initialIcons[1], "beta icon DOM node must be reused");
+  assert.equal(renderIconCalls, 2, "unchanged icons must not re-render graphics");
+  assert.ok(
+    afterStreamIcons[1]._topWrites.every((v) => v.endsWith("px")),
+    `expected only px top writes, got ${JSON.stringify(afterStreamIcons[1]._topWrites)}`,
+  );
 
   view.destroy();
 });
