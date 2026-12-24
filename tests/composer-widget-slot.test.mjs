@@ -4973,6 +4973,8 @@ test("mo-tinmpa: t3-warm-embed-host, pane, and unmeasured/collapsed warm overlay
   assert.match(css, /\.t3-warm-embed-host\s*\{[^}]*position:\s*static;[^}]*width:\s*0;[^}]*height:\s*0;[^}]*pointer-events:\s*none\s*!important;/s);
   assert.match(css, /\.t3-warm-embed-pane\s*\{[^}]*position:\s*static;[^}]*width:\s*0;[^}]*height:\s*0;[^}]*pointer-events:\s*none\s*!important;/s);
   assert.match(css, /\.t3-warm-embed-item\s*\{[^}]*pointer-events:\s*none;/s);
+  assert.match(css, /\.t3-warm-embed-item\s*\{[^}]*transition:\s*none;/s);
+  assert.doesNotMatch(css, /\.t3-warm-embed-item\s*\{[^}]*transition:\s*height/s);
   assert.match(css, /\.t3-warm-embed-item\[data-visible="true"\]\s*\{[^}]*pointer-events:\s*auto;/s);
   assert.match(css, /\.t3-warm-embed-item\[data-visible="false"\]\s*\{[^}]*height:\s*0;[^}]*visibility:\s*hidden;[^}]*pointer-events:\s*none\s*!important;/s);
   assert.match(css, /\.t3-warm-embed-pane\[data-pane-visible="false"\]\s+\.t3-warm-embed-item\s*\{[^}]*pointer-events:\s*none\s*!important;/s);
