@@ -3,6 +3,7 @@
 
 def patch_pending(patch, add_module):
     add_module("pending-requests.js", "trial-pending-requests.js")
+    add_module("host-approvals.mjs", "host-approvals.mjs")
     add_module("group-icons.mjs", "group-icons.mjs")
     add_module("sidebar-sections.js", "trial-sidebar-sections.js")
     add_module("sidebar-search.mjs", "trial-sidebar-search.mjs")
@@ -79,19 +80,47 @@ def patch_pending(patch, add_module):
          "focusTrialQuestion(Z,trialQuestion,n.requestId);let f=mu(),p=n.responseCapability"),
         ('"data-pending-user-input-options":K,onOpenChange:te',
          '"data-pending-user-input-options":K,"data-trial-question":trialQuestionKey(i,n.requestId),onOpenChange:te'),
+        ("let fe=Y(de),pe;return t[81]!==z||t[82]!==R||t[83]!==N",
+         "let fe=Y(de),pe;"
+         "const trialCanOperate=Ni(r,Xi);"
+         "usePublishThreadApprovals(Z,{chatKey:i&&r?`${r}:${i}`:null,environmentId:r,threadId:i,"
+         "approvals:F,respondingRequestIds:T,canOperate:Boolean(r&&trialCanOperate),onRespond:V});"
+         "return t[81]!==z||t[82]!==R||t[83]!==N"),
+        ("function j5(e){let t=(0,Q.c)(6),{threadRef:n}=e,r;t[0]===n?r=t[1]:(r=ah(n),t[0]=n,t[1]=r);let i=hu(r);if(i.length===0)return null;",
+         "const TRIAL_CHILD_APPROVAL_RPC_OPTS={reportFailure:!1};"
+         "const trialUseChildOperate=envId=>Ni(envId,Xi);"
+         "const trialFallbackChildOperate=envId=>Boolean(envId&&He(envId,`orchestration:operate`));"
+         "function j5(e){let t=(0,Q.c)(6),{threadRef:n}=e,r;t[0]===n?r=t[1]:(r=ah(n),t[0]=n,t[1]=r);let i=hu(r);"
+         "const trialParentKey=n?`${n.environmentId}:${n.threadId}`:null;"
+         "const trialChildRespond=vl(Ig.respondToApproval,TRIAL_CHILD_APPROVAL_RPC_OPTS);"
+         "const trialPillHandlesApprovals=useHostApprovalsReady(Z,trialParentKey);"
+         "if(i.length===0)return null;"
+         "const trialChildBridge=(0,$.jsx)(TrialChildApprovalsBridge,{React:Z,jsx:$.jsx,parentChatKey:trialParentKey,entries:i,"
+         "useCanOperate:trialUseChildOperate,fallbackCanOperateEnv:trialFallbackChildOperate,respondRpc:trialChildRespond});"),
+        ("return t[4]===a?o=t[5]:(o=(0,$.jsx)(`div`,{className:`mb-2 flex max-h-80 flex-col gap-2 overflow-auto`,children:a}),t[4]=a,t[5]=o),o}",
+         "return t[4]===a?o=t[5]:(o=(0,$.jsx)(`div`,{className:`mb-2 flex max-h-80 flex-col gap-2 overflow-auto`,children:a}),t[4]=a,t[5]=o),"
+         "(0,$.jsx)($.Fragment,{children:[trialChildBridge,trialPillHandlesApprovals?null:o]})}"),
     ], prefix='import {useTrialPendingTarget,watchTrialOpenCards,prioritizeTrialQuestion,'
-    'focusTrialQuestion,trialQuestionKey} from "./trial-pending-requests.js";\n')
+    'focusTrialQuestion,trialQuestionKey} from "./trial-pending-requests.js";\n'
+    'import {useHostApprovalsReady,usePublishThreadApprovals,TrialChildApprovalsBridge}'
+    ' from "./host-approvals.mjs";\n')
 
     patch("ReadOnlyThreadTimeline", [
         ("let Wr=Ur,Gr=Xt&&or.length>0,Kr;",
          "const trialTarget=useTrialPendingTarget($,K);"
+         "const trialPillHandlesApprovals=useHostApprovalsReady($,K);"
          "revealTrialTimelineRequest($,trialTarget,K,or,"
          "Cr.some(approval=>approval.requestId===trialTarget?.id),N,Br,On);"
          "let Wr=Ur,Gr=Xt&&or.length>0,Kr;"),
+        ("let hs=Cr.length>0?",
+         "let hs=!trialPillHandlesApprovals&&Cr.length>0?"),
         ("e=(0,Z.jsx)(Jm,{approval:te})", "e=_6(te)"),
         ("e=(0,Z.jsx)(Jm,{approval:p})", "e=_6(p)"),
         ("function _6(e){return(0,Z.jsx)(Jm,{approval:e},e.requestId)}",
-         'function _6(e){return(0,Z.jsx)("div",{"data-trial-approval":e.requestId,'
-         'children:(0,Z.jsx)(Jm,{approval:e})},e.requestId)}'),
+         'function TrialApprovalCard({approval:e}){const {routeThreadKey}=($.use)($u);'
+         'if(useHostApprovalsReady($,routeThreadKey))return null;'
+         'return(0,Z.jsx)("div",{"data-trial-approval":e.requestId,children:(0,Z.jsx)(Jm,{approval:e})});}'
+         'function _6(e){return(0,Z.jsx)(TrialApprovalCard,{approval:e},e.requestId)}'),
     ], prefix='import {useTrialPendingTarget,revealTrialTimelineRequest}'
-    ' from "./trial-pending-requests.js";\n')
+    ' from "./trial-pending-requests.js";\n'
+    'import {useHostApprovalsReady} from "./host-approvals.mjs";\n')

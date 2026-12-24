@@ -26,6 +26,12 @@ import {
   getWidgetAttentionStore,
 } from "./widget-attention.mjs";
 import { getVoiceDockStore } from "./voice-dock.mjs";
+import {
+  buildApprovalResultMessage,
+  buildHostApprovalsMessage,
+  getHostApprovalsStore,
+  isHostApprovalsReadyMessage,
+} from "./host-approvals.mjs";
 
 export {
   ALLOWED_WIDGET_SCOPES,
@@ -1480,6 +1486,7 @@ export function handleEmbedWidgetMessage(event, {
   attentionStore = null,
   attentionFeedRegistry = null,
   voiceDockStore = null,
+  hostApprovalsStore = null,
   resolveThreadId = null,
   composerBridge = null,
   documentImpl = globalThis.document ?? null,
@@ -1487,6 +1494,7 @@ export function handleEmbedWidgetMessage(event, {
   openThread = undefined,
   allowSilentCrossThread = false,
   allowVoice = false,
+  allowHostApprovals = false,
 } = {}) {
   if (!iframeWindow || event?.source !== iframeWindow) return false;
   if (event.origin !== widgetOrigin) return false;
@@ -1494,7 +1502,7 @@ export function handleEmbedWidgetMessage(event, {
   if (!data || typeof data !== "object" || data.protocol !== WIDGET_PROTOCOL) return false;
 
   if (data.type === "t3:widget_ready") {
-    onReady?.();
+    onReady?.(data);
     return true;
   }
 
@@ -1632,6 +1640,33 @@ export function handleEmbedWidgetMessage(event, {
     return Boolean(res?.handled);
   }
 
+  if (data.type === "t3:approval_decision") {
+    if (!allowHostApprovals) return false;
+    const store = hostApprovalsStore ?? getHostApprovalsStore();
+    const sendResult = (result) => {
+      safePostToEmbed(iframeWindow, widgetOrigin, result);
+    };
+    const outcome = store?.submitApprovalDecision?.({
+      owningChatKey: chatKey,
+      targetChatKey: data.chatKey,
+      requestId: data.requestId,
+      decision: data.decision,
+      feedback: data.feedback,
+    });
+    if (outcome && typeof outcome.then === "function") {
+      outcome.then(sendResult).catch((err) => {
+        sendResult(buildApprovalResultMessage({
+          requestId: data.requestId,
+          ok: false,
+          error: err?.message || "Failed to submit approval decision.",
+        }));
+      });
+    } else if (outcome) {
+      sendResult(outcome);
+    }
+    return true;
+  }
+
   return false;
 }
 
@@ -1685,6 +1720,7 @@ function EmbedWidgetFrame({
   openThread,
   embedStateCache = getEmbedWidgetStateCache(),
   voiceDockStore = getVoiceDockStore(),
+  hostApprovalsStore = getHostApprovalsStore(),
   forceHidden = false,
   suspendContext = false,
   maxHeight = null,
@@ -1830,6 +1866,70 @@ function EmbedWidgetFrame({
     voiceDockStore?.clearTargetForIframe?.(win, { reason: "unmount" });
   }, [voiceDockStore]);
 
+  const approvalFrameIdRef = useRef(null);
+  if (!approvalFrameIdRef.current) {
+    approvalFrameIdRef.current = Symbol(`embed-approval-frame:${widget.widgetId}`);
+  }
+  const [hostApprovalsSupport, setHostApprovalsSupport] = useState(() => ({
+    src: frameSrc.src,
+    supported: false,
+  }));
+  const hostApprovalsSupported = Boolean(
+    widget.isDefault && hostApprovalsSupport.src === frameSrc.src && hostApprovalsSupport.supported,
+  );
+  const frameSrcRef = useRef(frameSrc.src);
+  frameSrcRef.current = frameSrc.src;
+  const approvalLoadStateRef = useRef({
+    src: frameSrc.src,
+    hasLoadedOnce: false,
+    readyForNextLoad: false,
+    readyConsumedForCurrentLoad: false,
+  });
+  if (approvalLoadStateRef.current.src !== frameSrc.src) {
+    approvalLoadStateRef.current = {
+      src: frameSrc.src,
+      hasLoadedOnce: false,
+      readyForNextLoad: false,
+      readyConsumedForCurrentLoad: false,
+    };
+  }
+
+  useEffect(() => {
+    if (!widget.isDefault) return;
+    hostApprovalsStore?.setFrameStatus?.(approvalFrameIdRef.current, {
+      chatKey: context.chatKey,
+      ready: hostApprovalsSupported,
+      active: !forceHidden && !suspendContext && Boolean(state.visible),
+    });
+  }, [
+    hostApprovalsStore,
+    widget.isDefault,
+    context.chatKey,
+    hostApprovalsSupported,
+    forceHidden,
+    suspendContext,
+    state.visible,
+  ]);
+
+  useEffect(() => {
+    if (!widget.isDefault) return undefined;
+    const frameId = approvalFrameIdRef.current;
+    return () => {
+      hostApprovalsStore?.removeFrame?.(frameId);
+    };
+  }, [hostApprovalsStore, widget.isDefault]);
+
+  const postHostApprovals = useCallback((targetChatKey, approvalsList) => {
+    if (suspendContextRef.current || !targetChatKey) return;
+    const target = iframeRef.current?.contentWindow;
+    if (target) iframeWindowRef.current = target;
+    safePostToEmbed(
+      target,
+      widget.origin,
+      buildHostApprovalsMessage({ chatKey: targetChatKey, approvals: approvalsList }),
+    );
+  }, [widget.origin]);
+
   const hostCssVars = readHostThemeCssVars();
   const hostCssVarsKey = JSON.stringify(hostCssVars);
   const explicitUrlScope = resolveExplicitUrlScope(widget);
@@ -1895,6 +1995,23 @@ function EmbedWidgetFrame({
   ]);
 
   useEffect(() => {
+    if (!widget.isDefault || !hostApprovalsSupported || suspendContext || !context.chatKey) return undefined;
+    const pushLatest = () => {
+      const latest = hostApprovalsStore?.getApprovalsForChat?.(context.chatKey) ?? EMPTY_LIST;
+      postHostApprovals(context.chatKey, latest);
+    };
+    pushLatest();
+    return hostApprovalsStore?.subscribeApprovals?.(pushLatest);
+  }, [
+    widget.isDefault,
+    hostApprovalsSupported,
+    suspendContext,
+    context.chatKey,
+    hostApprovalsStore,
+    postHostApprovals,
+  ]);
+
+  useEffect(() => {
     onVisibilityChange?.(widget.widgetId, state.visible, context.chatKey);
     return () => {
       if (!widget.isDefault) {
@@ -1957,7 +2074,30 @@ function EmbedWidgetFrame({
         widgetOrigin: activeWidget.origin,
         widgetId: activeWidget.widgetId,
         chatKey: activeChatKey,
-        onReady: postContext,
+        onReady: (readyData) => {
+          postContext();
+          if (activeWidget.isDefault) {
+            const supports = isHostApprovalsReadyMessage(readyData);
+            const currentSrc = frameSrcRef.current;
+            const loadState = approvalLoadStateRef.current;
+            if (loadState.src === currentSrc) {
+              if (!loadState.hasLoadedOnce || loadState.readyConsumedForCurrentLoad) {
+                loadState.readyForNextLoad = true;
+              } else {
+                loadState.readyConsumedForCurrentLoad = true;
+              }
+            }
+            setHostApprovalsSupport((prev) => (
+              prev.src === currentSrc && prev.supported === supports
+                ? prev
+                : { src: currentSrc, supported: supports }
+            ));
+            if (supports && !suspendContextRef.current && activeChatKey) {
+              const latestApprovals = hostApprovalsStore?.getApprovalsForChat?.(activeChatKey) ?? EMPTY_LIST;
+              postHostApprovals(activeChatKey, latestApprovals);
+            }
+          }
+        },
         onState: (data) => {
           const messageChatKey = typeof data?.chatKey === "string" && data.chatKey.trim()
             ? data.chatKey.trim()
@@ -2017,14 +2157,45 @@ function EmbedWidgetFrame({
         openThread: openThreadRef.current,
         allowSilentCrossThread: Boolean(activeWidget.isDefault),
         allowVoice: Boolean(activeWidget.isDefault),
+        allowHostApprovals: Boolean(activeWidget.isDefault),
         voiceDockStore,
+        hostApprovalsStore,
       });
     };
     window.addEventListener("message", onMessage);
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [widget.origin, widget.widgetId, postContext, voiceDockStore]);
+  }, [widget.origin, widget.widgetId, postContext, postHostApprovals, voiceDockStore, hostApprovalsStore]);
+
+  const handleIframeLoad = useCallback(() => {
+    if (widget.isDefault) {
+      const currentSrc = frameSrcRef.current;
+      const loadState = approvalLoadStateRef.current;
+      if (loadState.src !== currentSrc) {
+        approvalLoadStateRef.current = {
+          src: currentSrc,
+          hasLoadedOnce: true,
+          readyForNextLoad: false,
+          readyConsumedForCurrentLoad: false,
+        };
+        setHostApprovalsSupport((prev) => (
+          prev.src === currentSrc && !prev.supported ? prev : { src: currentSrc, supported: false }
+        ));
+      } else if (loadState.readyForNextLoad) {
+        loadState.hasLoadedOnce = true;
+        loadState.readyForNextLoad = false;
+        loadState.readyConsumedForCurrentLoad = true;
+      } else {
+        loadState.hasLoadedOnce = true;
+        loadState.readyConsumedForCurrentLoad = false;
+        setHostApprovalsSupport((prev) => (
+          prev.src === currentSrc && !prev.supported ? prev : { src: currentSrc, supported: false }
+        ));
+      }
+    }
+    postContext();
+  }, [widget.isDefault, postContext]);
 
   const effectiveVisible = !forceHidden && state.visible;
   const accessibleTitle = state.title ?? widget.title ?? widget.widgetId;
@@ -2087,7 +2258,7 @@ function EmbedWidgetFrame({
         referrerPolicy: "no-referrer",
         "data-t3-composer-embed": widget.widgetId,
         "data-t3-composer-embed-origin": widget.origin,
-        onLoad: postContext,
+        onLoad: handleIframeLoad,
         style: {
           height: effectiveVisible ? `${Math.max(MIN_WIDGET_HEIGHT, state.height)}px` : "0px",
           colorScheme,
@@ -2632,6 +2803,7 @@ export function ComposerWidgetSlot({
   embedStateCache = getEmbedWidgetStateCache(),
   warmEmbedRegistry = getWarmEmbedHostRegistry(),
   voiceDockStore = getVoiceDockStore(),
+  hostApprovalsStore = getHostApprovalsStore(),
   viewportJoinStore = getViewportJoinStore(),
   openThread = undefined,
   now = () => Date.now(),
@@ -2869,6 +3041,7 @@ export function ComposerWidgetSlot({
         openThread,
         embedStateCache,
         voiceDockStore,
+        hostApprovalsStore,
         now,
         untaggedStateGraceMs,
       }, widget.isDefault ? `embed:default:${widget.widgetId}` : `embed:${chatKey}:${widget.widgetId}`);

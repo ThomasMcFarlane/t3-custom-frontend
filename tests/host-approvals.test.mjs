@@ -1,0 +1,823 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  TrialChildApprovalsBridge,
+  WIDGET_PROTOCOL,
+  buildApprovalResultMessage,
+  buildHostApprovalsMessage,
+  createHostApprovalsStore,
+  isHostApprovalsReadyMessage,
+  serialiseHostApproval,
+} from "../src/host-approvals.mjs";
+import {
+  ComposerWidgetSlot,
+  createEmbedWidgetStateCache,
+  handleEmbedWidgetMessage,
+} from "../src/composer-widget-slot.mjs";
+
+test("mo-8ufjw8: serialiseHostApproval normalises active and child approvals and rejects invalid inputs", () => {
+  assert.equal(serialiseHostApproval(null, { chatKey: "hq0:t1" }), null);
+  assert.equal(serialiseHostApproval({ requestId: "r1" }, { chatKey: "" }), null);
+
+  const active = serialiseHostApproval(
+    {
+      requestId: "req-1",
+      requestKind: "command",
+      detail: "rm -rf build/",
+      reason: "Clean build artifacts",
+      appName: "bash",
+      responseCapability: "live",
+      options: [
+        { decision: "decline", label: "Decline" },
+        { decision: "acceptForSession", label: "Always allow", scope: "session" },
+        { decision: "accept", label: "Approve" },
+      ],
+    },
+    {
+      chatKey: "hq0:t1",
+      environmentId: "hq0",
+      threadId: "t1",
+      canOperate: true,
+      isResponding: false,
+    },
+  );
+  assert.deepEqual(active, {
+    requestId: "req-1",
+    chatKey: "hq0:t1",
+    environmentId: "hq0",
+    threadId: "t1",
+    threadTitle: null,
+    source: "thread",
+    requestKind: "command",
+    title: "Command approval",
+    detail: "rm -rf build/",
+    command: "rm -rf build/",
+    allowSession: true,
+    reason: "Clean build artifacts",
+    appName: "bash",
+    responseCapability: "live",
+    canRespond: true,
+    isResponding: false,
+    fullAccessOverride: false,
+    supportsFeedback: false,
+    options: [
+      { decision: "decline", label: "Decline" },
+      { decision: "acceptForSession", label: "Always allow", scope: "session" },
+      { decision: "accept", label: "Approve" },
+    ],
+  });
+
+  const deadChild = serialiseHostApproval(
+    {
+      requestId: "req-2",
+      requestKind: "file-change",
+      detail: "Edit src/app.ts",
+      responseCapability: "not_resumable",
+    },
+    {
+      chatKey: "hq1:child-1",
+      environmentId: "hq1",
+      threadId: "child-1",
+      threadTitle: "Build worker",
+      source: "child",
+      canOperate: true,
+      isResponding: true,
+    },
+  );
+  assert.equal(deadChild.title, "File change approval");
+  assert.equal(deadChild.source, "child");
+  assert.equal(deadChild.threadTitle, "Build worker");
+  assert.equal(deadChild.canRespond, false);
+  assert.equal(deadChild.isResponding, true);
+});
+
+test("mo-8ufjw8: isHostApprovalsReadyMessage requires protocol, type, and explicit hostApprovals capability", () => {
+  assert.equal(
+    isHostApprovalsReadyMessage({
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_ready",
+      capabilities: { hostApprovals: true },
+    }),
+    true,
+  );
+  assert.equal(
+    isHostApprovalsReadyMessage({
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_ready",
+      supportsHostApprovals: true,
+    }),
+    true,
+  );
+  assert.equal(
+    isHostApprovalsReadyMessage({
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_ready",
+    }),
+    false,
+  );
+  assert.equal(
+    isHostApprovalsReadyMessage({
+      protocol: "wrong",
+      type: "t3:widget_ready",
+      capabilities: { hostApprovals: true },
+    }),
+    false,
+  );
+});
+
+test("mo-8ufjw8: hostApprovalsStore manages readiness, thread/child merging, multi-pane isolation, and decisions", async () => {
+  const store = createHostApprovalsStore();
+  let readinessChanges = 0;
+  let approvalChanges = 0;
+  const unsubReady = store.subscribeReadiness(() => { readinessChanges += 1; });
+  const unsubApprovals = store.subscribeApprovals(() => { approvalChanges += 1; });
+
+  const frameA = Symbol("frameA");
+  const frameB = Symbol("frameB");
+
+  assert.equal(store.isHostApprovalsReady("hq0:t1"), false);
+  store.setFrameStatus(frameA, { chatKey: "hq0:t1", ready: true, active: true });
+  assert.equal(store.isHostApprovalsReady("hq0:t1"), true);
+  assert.equal(readinessChanges, 1);
+
+  // Suspended/inactive frame stops suppressing native UI.
+  store.setFrameStatus(frameA, { chatKey: "hq0:t1", ready: true, active: false });
+  assert.equal(store.isHostApprovalsReady("hq0:t1"), false);
+  assert.equal(readinessChanges, 2);
+
+  // Two frames on the same chat: removing one keeps readiness true until both leave.
+  store.setFrameStatus(frameA, { chatKey: "hq0:t1", ready: true, active: true });
+  store.setFrameStatus(frameB, { chatKey: "hq0:t1", ready: true, active: true });
+  store.removeFrame(frameA);
+  assert.equal(store.isHostApprovalsReady("hq0:t1"), true);
+  store.removeFrame(frameB);
+  assert.equal(store.isHostApprovalsReady("hq0:t1"), false);
+
+  // Publish active thread approval + child approval for hq0:t1, and a separate approval for hq0:t2.
+  const calls = [];
+  const owner1 = Symbol("owner1");
+  const owner2 = Symbol("owner2");
+  store.publishThreadApprovals(
+    "hq0:t1",
+    [
+      serialiseHostApproval(
+        { requestId: "req-active", requestKind: "command", detail: "git status", responseCapability: "live" },
+        { chatKey: "hq0:t1", environmentId: "hq0", threadId: "t1", canOperate: true },
+      ),
+    ],
+    async (reqId, dec, feedback) => {
+      calls.push({ kind: "thread", reqId, dec, feedback });
+      return { _tag: "Success", value: null };
+    },
+    owner1,
+  );
+  store.publishChildApprovals(
+    "hq0:t1",
+    [
+      serialiseHostApproval(
+        { requestId: "req-child", requestKind: "command", detail: "npm test", responseCapability: "live" },
+        { chatKey: "hq1:sub-1", environmentId: "hq1", threadId: "sub-1", threadTitle: "Test worker", source: "child", canOperate: true },
+      ),
+    ],
+    async (reqId, dec) => {
+      calls.push({ kind: "child", reqId, dec });
+      return { _tag: "Success", value: null };
+    },
+    owner1,
+  );
+  store.publishThreadApprovals(
+    "hq0:t2",
+    [
+      serialiseHostApproval(
+        { requestId: "req-other-pane", requestKind: "command", detail: "echo hi", responseCapability: "live" },
+        { chatKey: "hq0:t2", environmentId: "hq0", threadId: "t2", canOperate: true },
+      ),
+    ],
+    async () => ({ _tag: "Failure", cause: { error: new Error("Denied by host") } }),
+    owner2,
+  );
+
+  assert.equal(store.getApprovalsForChat("hq0:t1").length, 2);
+  assert.ok(approvalChanges >= 2);
+
+  // Active thread approval decision succeeds.
+  const res1 = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t1",
+    targetChatKey: "hq0:t1",
+    requestId: "req-active",
+    decision: "accept",
+  });
+  assert.deepEqual(res1, buildApprovalResultMessage({ requestId: "req-active", ok: true }));
+
+  // Child approval decision succeeds when targetChatKey is the child's chatKey.
+  const res2 = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t1",
+    targetChatKey: "hq1:sub-1",
+    requestId: "req-child",
+    decision: "acceptForSession",
+  });
+  assert.deepEqual(res2, buildApprovalResultMessage({ requestId: "req-child", ok: true }));
+  assert.deepEqual(calls, [
+    { kind: "thread", reqId: "req-active", dec: "accept", feedback: undefined },
+    { kind: "child", reqId: "req-child", dec: "acceptForSession" },
+  ]);
+
+  // Multi-pane isolation: hq0:t1 cannot resolve hq0:t2's approval.
+  const crossPane = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t1",
+    targetChatKey: "hq0:t2",
+    requestId: "req-other-pane",
+    decision: "accept",
+  });
+  assert.equal(crossPane.ok, false);
+  assert.match(crossPane.error, /no longer pending/i);
+
+  // Target mismatch rejected even if requestId exists in owningChatKey.
+  const mismatch = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t1",
+    targetChatKey: "hq0:wrong",
+    requestId: "req-active",
+    decision: "accept",
+  });
+  assert.equal(mismatch.ok, false);
+  assert.match(mismatch.error, /mismatch/i);
+
+  // Unsupported decision rejected.
+  const badDecision = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t1",
+    targetChatKey: "hq0:t1",
+    requestId: "req-active",
+    decision: "sudo_everything",
+  });
+  assert.equal(badDecision.ok, false);
+  assert.match(badDecision.error, /unsupported/i);
+
+  // Failure Exit from host RPC returns ok:false with extracted error message.
+  const failure = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t2",
+    targetChatKey: "hq0:t2",
+    requestId: "req-other-pane",
+    decision: "decline",
+  });
+  assert.equal(failure.ok, false);
+  assert.equal(failure.error, "Denied by host");
+
+  // Multi-owner cleanup safety: second owner for same chat keeps approvals alive if first unmounts.
+  const owner1b = Symbol("owner1b");
+  store.publishThreadApprovals(
+    "hq0:t1",
+    [
+      serialiseHostApproval(
+        { requestId: "req-active", requestKind: "command", detail: "git status", responseCapability: "live" },
+        { chatKey: "hq0:t1", environmentId: "hq0", threadId: "t1", canOperate: true },
+      ),
+    ],
+    async () => ({ _tag: "Success" }),
+    owner1b,
+  );
+  store.clearThreadApprovals("hq0:t1", owner1);
+  assert.equal(store.getApprovalsForChat("hq0:t1").some((a) => a.requestId === "req-active"), true);
+  store.clearThreadApprovals("hq0:t1", owner1b);
+  assert.equal(store.getApprovalsForChat("hq0:t1").some((a) => a.requestId === "req-active"), false);
+
+  unsubReady();
+  unsubApprovals();
+});
+
+test("mo-8ufjw8: handleEmbedWidgetMessage routes t3:approval_decision only when allowHostApprovals is true", async () => {
+  const store = createHostApprovalsStore();
+  store.publishThreadApprovals(
+    "hq0:t1",
+    [
+      serialiseHostApproval(
+        { requestId: "req-9", requestKind: "command", detail: "ls", responseCapability: "live" },
+        { chatKey: "hq0:t1", environmentId: "hq0", threadId: "t1", canOperate: true },
+      ),
+    ],
+    async () => ({ _tag: "Success" }),
+  );
+
+  const posted = [];
+  const iframeWindow = {
+    closed: false,
+    postMessage(msg, origin) {
+      posted.push({ msg, origin });
+    },
+  };
+
+  // Disallowed for non-default user-pinned widgets.
+  const blocked = handleEmbedWidgetMessage(
+    {
+      source: iframeWindow,
+      origin: "https://momento.dynacom.dev",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:approval_decision",
+        requestId: "req-9",
+        chatKey: "hq0:t1",
+        decision: "accept",
+      },
+    },
+    {
+      iframeWindow,
+      widgetOrigin: "https://momento.dynacom.dev",
+      chatKey: "hq0:t1",
+      hostApprovalsStore: store,
+      allowHostApprovals: false,
+    },
+  );
+  assert.equal(blocked, false);
+  assert.equal(posted.length, 0);
+
+  // Allowed for default pill with matching source & origin.
+  const handled = handleEmbedWidgetMessage(
+    {
+      source: iframeWindow,
+      origin: "https://momento.dynacom.dev",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:approval_decision",
+        requestId: "req-9",
+        chatKey: "hq0:t1",
+        decision: "accept",
+      },
+    },
+    {
+      iframeWindow,
+      widgetOrigin: "https://momento.dynacom.dev",
+      chatKey: "hq0:t1",
+      hostApprovalsStore: store,
+      allowHostApprovals: true,
+    },
+  );
+  assert.equal(handled, true);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].origin, "https://momento.dynacom.dev");
+  assert.deepEqual(posted[0].msg, {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:approval_result",
+    requestId: "req-9",
+    ok: true,
+  });
+});
+
+test("mo-8ufjw8: buildHostApprovalsMessage produces authoritative t3:host_approvals snapshot payload", () => {
+  const msg = buildHostApprovalsMessage({
+    chatKey: "hq0:t1",
+    approvals: [{ requestId: "req-1" }],
+  });
+  assert.deepEqual(msg, {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:host_approvals",
+    chatKey: "hq0:t1",
+    approvals: [{ requestId: "req-1" }],
+  });
+});
+
+test("mo-8ufjw8 R1: offered options gate decisions, double submissions are blocked, and input/error validation holds", async () => {
+  const store = createHostApprovalsStore();
+  let calls = 0;
+  let resolveFirst;
+  const firstPromise = new Promise((resolve) => {
+    resolveFirst = resolve;
+  });
+
+  const approvalWithRestrictedOptions = serialiseHostApproval(
+    {
+      requestId: "req-opt",
+      requestKind: "command",
+      detail: "rm -rf build",
+      responseCapability: "live",
+      fullAccessOverride: true,
+      supportsFeedback: true,
+      options: [
+        { decision: "accept", label: "Allow once" },
+        { decision: "decline", label: "Deny" },
+      ],
+    },
+    { chatKey: "hq0:t1", environmentId: "hq0", threadId: "t1", canOperate: true },
+  );
+  assert.equal(approvalWithRestrictedOptions.fullAccessOverride, true);
+  assert.equal(approvalWithRestrictedOptions.supportsFeedback, true);
+  assert.equal(approvalWithRestrictedOptions.command, "rm -rf build");
+  assert.equal(approvalWithRestrictedOptions.allowSession, false);
+
+  store.publishThreadApprovals(
+    "hq0:t1",
+    [approvalWithRestrictedOptions],
+    async () => {
+      calls += 1;
+      return firstPromise;
+    },
+  );
+
+  // Unoffered decision must be rejected when options are present.
+  const unoffered = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t1",
+    targetChatKey: "hq0:t1",
+    requestId: "req-opt",
+    decision: "acceptForSession",
+  });
+  assert.equal(unoffered.ok, false);
+  assert.match(unoffered.error, /Unsupported approval decision/);
+  assert.equal(calls, 0);
+
+  // Non-string chatKey and non-string feedback must be rejected.
+  const badChatKey = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t1",
+    targetChatKey: 12345,
+    requestId: "req-opt",
+    decision: "accept",
+  });
+  assert.equal(badChatKey.ok, false);
+  assert.match(badChatKey.error, /Invalid approval target chatKey/);
+
+  const badFeedback = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t1",
+    targetChatKey: "hq0:t1",
+    requestId: "req-opt",
+    decision: "decline",
+    feedback: { nested: true },
+  });
+  assert.equal(badFeedback.ok, false);
+  assert.match(badFeedback.error, /Invalid approval feedback/);
+  assert.equal(calls, 0);
+
+  // Concurrent double submission: only one RPC call goes through.
+  const p1 = store.submitApprovalDecision({
+    owningChatKey: "hq0:t1",
+    targetChatKey: "hq0:t1",
+    requestId: "req-opt",
+    decision: "accept",
+  });
+  const p2 = store.submitApprovalDecision({
+    owningChatKey: "hq0:t1",
+    targetChatKey: "hq0:t1",
+    requestId: "req-opt",
+    decision: "decline",
+  });
+  const res2 = await p2;
+  assert.equal(res2.ok, false);
+  assert.match(res2.error, /already being submitted/i);
+  assert.equal(calls, 1);
+
+  resolveFirst({
+    _tag: "Failure",
+    cause: { reasons: [{ error: { message: "Provider refused decision" } }] },
+  });
+  const res1 = await p1;
+  assert.equal(res1.ok, false);
+  assert.equal(res1.error, "Provider refused decision");
+
+  // Already-responding snapshot also blocks new submissions.
+  store.publishThreadApprovals(
+    "hq0:t1",
+    [
+      serialiseHostApproval(
+        { requestId: "req-busy", requestKind: "command", detail: "ls", responseCapability: "live" },
+        { chatKey: "hq0:t1", environmentId: "hq0", threadId: "t1", canOperate: true, isResponding: true },
+      ),
+    ],
+    async () => {
+      calls += 1;
+      return { _tag: "Success" };
+    },
+  );
+  const busyRes = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t1",
+    targetChatKey: "hq0:t1",
+    requestId: "req-busy",
+    decision: "accept",
+  });
+  assert.equal(busyRes.ok, false);
+  assert.match(busyRes.error, /already being submitted/i);
+  assert.equal(calls, 1);
+});
+
+test("mo-8ufjw8 R1: hidden pill does not suppress native cards and in-place iframe reload resets readiness", () => {
+  const store = createHostApprovalsStore();
+  store.publishThreadApprovals(
+    "hq0:t-a",
+    [
+      serialiseHostApproval(
+        { requestId: "req-a", requestKind: "command", detail: "echo hi", responseCapability: "live" },
+        { chatKey: "hq0:t-a", environmentId: "hq0", threadId: "t-a", canOperate: true },
+      ),
+    ],
+    async () => ({ _tag: "Success" }),
+  );
+
+  const posted = [];
+  const listeners = new Set();
+  const fakeWin = {
+    closed: false,
+    postMessage(msg, origin) {
+      posted.push({ msg, origin });
+    },
+  };
+  const embedStateCache = createEmbedWidgetStateCache();
+
+  const slots = [];
+  const effects = [];
+  let idx = 0;
+  let eIdx = 0;
+  const fakeReact = {
+    useState(init) {
+      const i = idx++;
+      if (!(i in slots)) slots[i] = typeof init === "function" ? init() : init;
+      return [
+        slots[i],
+        (val) => {
+          slots[i] = typeof val === "function" ? val(slots[i]) : val;
+        },
+      ];
+    },
+    useRef(init) {
+      const i = idx++;
+      if (!(i in slots)) slots[i] = { current: init };
+      return slots[i];
+    },
+    useCallback(fn) {
+      return fn;
+    },
+    useEffect(fn, deps) {
+      const i = eIdx++;
+      const prev = effects[i];
+      const changed = !prev || !deps || !prev.deps || deps.some((d, j) => !Object.is(d, prev.deps[j]));
+      if (changed) {
+        effects[i] = { fn, deps, cleanup: prev?.cleanup, dirty: true };
+      }
+    },
+    useLayoutEffect(fn, deps) {
+      this.useEffect(fn, deps);
+    },
+    useSyncExternalStore(_sub, getSnap) {
+      return getSnap();
+    },
+  };
+  const flush = () => {
+    for (const e of effects) {
+      if (e.dirty) {
+        e.cleanup?.();
+        e.dirty = false;
+        const c = e.fn();
+        e.cleanup = typeof c === "function" ? c : null;
+      }
+    }
+  };
+  const jsx = (type, props, key) => ({ type, props, key });
+  const themeStore = { subscribe: () => () => {}, getSnapshot: () => "dark" };
+  const pinnedStore = { subscribe: () => () => {}, getForChat: () => [], unpin() {}, toggleCollapsed() {} };
+  const runtimeConfigStore = {
+    subscribe: () => () => {},
+    getSnapshot: () => [{
+      widgetId: "momento-questions",
+      kind: "url",
+      title: "Momento",
+      url: "https://momento.example.test/embed/pinned-feed?scope={scope}",
+    }],
+  };
+
+  let lastFrameTree = null;
+  const renderFrame = (chatKey) => {
+    const slotReact = {
+      useState(init) { return [typeof init === "function" ? init() : init, () => {}]; },
+      useRef(init) { return { current: init }; },
+      useCallback(fn) { return fn; },
+      useEffect() {},
+      useLayoutEffect() {},
+      useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+    };
+    const slotTree = ComposerWidgetSlot({
+      React: slotReact,
+      jsx,
+      chatKey,
+      threadId: chatKey.split(":")[1],
+      environmentId: "hq0",
+      threadTitle: "Thread",
+      themeStore,
+      pinnedStore,
+      runtimeConfigStore,
+      embedStateCache,
+      hostApprovalsStore: store,
+    });
+    const frameNode = slotTree.props.children[0].props.children[0];
+    idx = 0;
+    eIdx = 0;
+    const tree = frameNode.type({ ...frameNode.props, React: fakeReact, jsx });
+    const iframeNode = tree.props.children[0];
+    iframeNode.props.ref({ contentWindow: fakeWin });
+    flush();
+    lastFrameTree = tree;
+    return tree;
+  };
+  const dispatchFromIframe = (data) => {
+    for (const fn of [...listeners]) {
+      fn({ source: fakeWin, origin: "https://momento.example.test", data });
+    }
+  };
+
+  const prevWin = globalThis.window;
+  globalThis.window = {
+    location: { origin: "https://t3.example.test" },
+    addEventListener(type, fn) {
+      if (type === "message") listeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === "message") listeners.delete(fn);
+    },
+  };
+  try {
+    // 1. Initial mount + load #1 + widget_ready BEFORE widget_state:
+    // pill is hidden (visible: false), so host must NOT suppress native cards yet,
+    // while still posting t3:host_approvals so the pill knows to show itself.
+    renderFrame("hq0:t-a");
+    lastFrameTree.props.children[0].props.onLoad();
+    renderFrame("hq0:t-a");
+    posted.length = 0;
+    dispatchFromIframe({
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_ready",
+      capabilities: { hostApprovals: true },
+    });
+    renderFrame("hq0:t-a");
+    assert.equal(store.isHostApprovalsReady("hq0:t-a"), false);
+    assert.equal(
+      posted.some((p) => p.msg?.type === "t3:host_approvals" && p.msg.chatKey === "hq0:t-a"),
+      true,
+    );
+
+    // 2. Pill reports visible: true -> host suppresses native cards.
+    dispatchFromIframe({
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_state",
+      chatKey: "hq0:t-a",
+      visible: true,
+      height: 44,
+    });
+    renderFrame("hq0:t-a");
+    assert.equal(store.isHostApprovalsReady("hq0:t-a"), true);
+
+    // 3. Pill reports visible: false -> native cards fall back immediately.
+    dispatchFromIframe({
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_state",
+      chatKey: "hq0:t-a",
+      visible: false,
+      height: 0,
+    });
+    renderFrame("hq0:t-a");
+    assert.equal(store.isHostApprovalsReady("hq0:t-a"), false);
+
+    // 4. Pill becomes visible again, then switch to uncached thread t-b -> t-b starts hidden (not ready).
+    dispatchFromIframe({
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_state",
+      chatKey: "hq0:t-a",
+      visible: true,
+      height: 44,
+    });
+    renderFrame("hq0:t-a");
+    assert.equal(store.isHostApprovalsReady("hq0:t-a"), true);
+
+    posted.length = 0;
+    renderFrame("hq0:t-b");
+    assert.equal(store.isHostApprovalsReady("hq0:t-b"), false);
+    assert.equal(store.isHostApprovalsReady("hq0:t-a"), false);
+    const ctxIdx = posted.findIndex((p) => p.msg?.type === "t3:widget_context" && p.msg.chatKey === "hq0:t-b");
+    const appIdx = posted.findIndex((p) => p.msg?.type === "t3:host_approvals" && p.msg.chatKey === "hq0:t-b");
+    assert.ok(ctxIdx >= 0 && appIdx > ctxIdx, "t3:widget_context must post before t3:host_approvals on chat switch");
+
+    // 5. Switch back to t-a (cached visible: true), then simulate in-place iframe reload
+    // (second load event without a new widget_ready) -> readiness MUST reset to false.
+    renderFrame("hq0:t-a");
+    assert.equal(store.isHostApprovalsReady("hq0:t-a"), true);
+    lastFrameTree.props.children[0].props.onLoad();
+    renderFrame("hq0:t-a");
+    assert.equal(store.isHostApprovalsReady("hq0:t-a"), false);
+
+    // 6. After reload, if widget_ready arrives BEFORE the next load, keep readiness across that load.
+    dispatchFromIframe({
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_ready",
+      capabilities: { hostApprovals: true },
+    });
+    renderFrame("hq0:t-a");
+    assert.equal(store.isHostApprovalsReady("hq0:t-a"), true);
+
+    // Early widget_ready for a subsequent reload before load fires:
+    dispatchFromIframe({
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_ready",
+      capabilities: { hostApprovals: true },
+    });
+    lastFrameTree.props.children[0].props.onLoad();
+    renderFrame("hq0:t-a");
+    assert.equal(store.isHostApprovalsReady("hq0:t-a"), true);
+
+    // Another reload with NO widget_ready resets readiness again.
+    lastFrameTree.props.children[0].props.onLoad();
+    renderFrame("hq0:t-a");
+    assert.equal(store.isHostApprovalsReady("hq0:t-a"), false);
+  } finally {
+    globalThis.window = prevWin;
+  }
+});
+
+test("mo-8ufjw8 R1: TrialChildApprovalsBridge reactively updates canRespond when session permissions load", () => {
+  const store = createHostApprovalsStore();
+  let envAllowed = false;
+
+  const createHookEnv = () => {
+    const slots = [];
+    const effects = [];
+    let idx = 0;
+    let eIdx = 0;
+    const React = {
+      useState(init) {
+        const i = idx++;
+        if (!(i in slots)) slots[i] = typeof init === "function" ? init() : init;
+        return [
+          slots[i],
+          (val) => {
+            slots[i] = typeof val === "function" ? val(slots[i]) : val;
+          },
+        ];
+      },
+      useRef(init) {
+        const i = idx++;
+        if (!(i in slots)) slots[i] = { current: init };
+        return slots[i];
+      },
+      useCallback(fn) {
+        return fn;
+      },
+      useEffect(fn, deps) {
+        const i = eIdx++;
+        const prev = effects[i];
+        const changed = !prev || !deps || !prev.deps || deps.some((d, j) => !Object.is(d, prev.deps[j]));
+        if (changed) {
+          effects[i] = { fn, deps, cleanup: prev?.cleanup, dirty: true };
+        }
+      },
+    };
+    return {
+      React,
+      reset() {
+        idx = 0;
+        eIdx = 0;
+      },
+      flush() {
+        for (const e of effects) {
+          if (e.dirty) {
+            e.cleanup?.();
+            e.dirty = false;
+            const c = e.fn();
+            e.cleanup = typeof c === "function" ? c : null;
+          }
+        }
+      },
+    };
+  };
+
+  const parentEnv = createHookEnv();
+  const childEnv = createHookEnv();
+  const jsx = (type, props, key) => ({ type, props, key });
+  const entries = [
+    {
+      title: "Child worker",
+      thread: { environmentId: "hq1", threadId: "child-1" },
+      approval: { requestId: "req-c1", requestKind: "command", detail: "npm test", responseCapability: "live" },
+    },
+  ];
+
+  const renderAll = () => {
+    parentEnv.reset();
+    const watchers = TrialChildApprovalsBridge({
+      React: parentEnv.React,
+      jsx,
+      parentChatKey: "hq0:parent-1",
+      entries,
+      useCanOperate: () => envAllowed,
+      fallbackCanOperateEnv: () => false,
+      respondRpc: async () => ({ _tag: "Success" }),
+      store,
+    });
+    parentEnv.flush();
+    for (const node of watchers) {
+      childEnv.reset();
+      node.type({ ...node.props, React: childEnv.React });
+      childEnv.flush();
+    }
+  };
+
+  renderAll();
+  assert.equal(store.getApprovalsForChat("hq0:parent-1")[0].canRespond, false);
+
+  envAllowed = true;
+  renderAll();
+  renderAll();
+  assert.equal(store.getApprovalsForChat("hq0:parent-1")[0].canRespond, true);
+});
