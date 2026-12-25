@@ -50,6 +50,144 @@ const GENERIC_SLUGS = new Set([
 ]);
 const T3_SHORT_SLUG_RE = /^t3-([0-9a-f]{8,64})$/i;
 const MCP_LAUNCH_HEX_RE = /^mcp:launch:([0-9a-f]{8,})$/i;
+const ORCHESTRATOR_TITLE_RE = /\bOrchestrator$/i;
+
+function isShellSettled(thread) {
+  return (thread?.settledOverride ?? thread?.source?.settledOverride) === "settled";
+}
+
+function isShellOrchestrator(thread) {
+  return typeof thread?.title === "string" && ORCHESTRATOR_TITLE_RE.test(thread.title.trim());
+}
+
+function shellTimestamp(thread) {
+  const ts = millis(
+    thread?.updatedAt
+    ?? thread?.source?.updatedAt
+    ?? thread?.createdAt
+    ?? thread?.source?.createdAt,
+  );
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+function getShellDirectParentKeys(thread) {
+  const keys = [];
+  const seen = new Set();
+  const add = (envId, threadId) => {
+    if (typeof envId !== "string" || !envId.trim() || typeof threadId !== "string" || !threadId.trim()) return;
+    const k = `${envId.trim()}:${threadId.trim()}`;
+    if (!seen.has(k)) {
+      seen.add(k);
+      keys.push(k);
+    }
+  };
+  const delegated = thread?.delegatedFrom ?? thread?.source?.delegatedFrom ?? null;
+  if (delegated && typeof delegated === "object") {
+    add(delegated.environmentId ?? thread?.environmentId, delegated.threadId);
+  }
+  const lineage = thread?.lineage ?? thread?.source?.lineage ?? null;
+  if (lineage && typeof lineage === "object" && lineage.parentThreadId) {
+    add(
+      lineage.parentEnvironmentId ?? delegated?.environmentId ?? thread?.environmentId,
+      lineage.parentThreadId,
+    );
+  }
+  return keys;
+}
+
+function addProjectTokensFromString(raw, out, { stripOrchestrator = false } = {}) {
+  if (typeof raw !== "string") return;
+  let cleaned = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!cleaned) return;
+  if (stripOrchestrator && ORCHESTRATOR_TITLE_RE.test(cleaned)) {
+    cleaned = cleaned.replace(/\s*\bOrchestrator$/i, "").trim();
+  }
+  if (!cleaned) return;
+  const withoutGit = cleaned.replace(/\.git$/i, "");
+  const lower = withoutGit.toLowerCase();
+
+  // Extract <org>/<repo> and <repo> from standard worktree or mirror paths.
+  const wtMarker = "/.worktrees/";
+  const wtIdx = withoutGit.indexOf(wtMarker);
+  if (wtIdx >= 0) {
+    const rest = withoutGit.slice(wtIdx + wtMarker.length).split("/").filter(Boolean);
+    if (rest.length >= 3 && rest[0] !== ".base" && rest[1] !== ".base") {
+      const org = rest[0].toLowerCase();
+      const repo = rest[2].toLowerCase();
+      out.add(`${org}/${repo}`);
+      if (!GENERIC_SLUGS.has(repo)) out.add(repo);
+    }
+  }
+  const repoMarker = "/repositories/";
+  const repoIdx = withoutGit.indexOf(repoMarker);
+  if (repoIdx >= 0) {
+    const rest = withoutGit.slice(repoIdx + repoMarker.length).split("/").filter(Boolean);
+    if (rest.length >= 2 && !rest[0].startsWith(".")) {
+      const org = rest[0].toLowerCase();
+      const repo = rest[1].toLowerCase();
+      out.add(`${org}/${repo}`);
+      if (!GENERIC_SLUGS.has(repo)) out.add(repo);
+    }
+  }
+
+  // Handle "org/repo" slugs directly, or path basenames.
+  if (!withoutGit.includes("/")) {
+    if (!GENERIC_SLUGS.has(lower)) out.add(lower);
+  } else if (!withoutGit.startsWith("/") && withoutGit.split("/").filter(Boolean).length === 2) {
+    const [org, repo] = withoutGit.split("/").filter(Boolean).map(s => s.toLowerCase());
+    out.add(`${org}/${repo}`);
+    if (!GENERIC_SLUGS.has(repo)) out.add(repo);
+  } else {
+    const segs = withoutGit.split("/").filter(Boolean);
+    const tail = segs[segs.length - 1]?.toLowerCase();
+    if (tail && !GENERIC_SLUGS.has(tail)) out.add(tail);
+  }
+}
+
+function buildProjectMap(rawProjects) {
+  const byId = new Map();
+  if (!rawProjects) return byId;
+  const register = (project, fallbackId = null) => {
+    if (!project || typeof project !== "object") return;
+    const id = project.id ?? project.projectId ?? fallbackId;
+    if (id !== null && id !== undefined && String(id)) {
+      byId.set(String(id), project);
+    }
+  };
+  if (Array.isArray(rawProjects)) {
+    for (const p of rawProjects) register(p);
+  } else if (rawProjects instanceof Map) {
+    for (const [k, p] of rawProjects.entries()) register(p, k);
+  } else if (typeof rawProjects === "object") {
+    for (const [k, p] of Object.entries(rawProjects)) register(p, k);
+  }
+  return byId;
+}
+
+function collectShellProjectTokens(thread, projectById, meta) {
+  const tokens = new Set();
+  const pid = thread?.projectId ?? thread?.source?.projectId ?? null;
+  const project = pid !== null && pid !== undefined ? projectById.get(String(pid)) : null;
+  if (project) {
+    addProjectTokensFromString(project.slug, tokens);
+    addProjectTokensFromString(project.repo, tokens);
+    addProjectTokensFromString(project.name, tokens);
+    addProjectTokensFromString(project.title, tokens);
+    addProjectTokensFromString(project.workspaceRoot, tokens);
+    addProjectTokensFromString(project.cwd, tokens);
+    addProjectTokensFromString(project.path, tokens);
+  }
+  addProjectTokensFromString(meta?.workspaceRoot, tokens);
+  addProjectTokensFromString(meta?.worktreePath, tokens);
+  addProjectTokensFromString(meta?.cwd, tokens);
+  addProjectTokensFromString(thread?.workspaceRoot ?? thread?.source?.workspaceRoot, tokens);
+  addProjectTokensFromString(thread?.worktreePath ?? thread?.source?.worktreePath, tokens);
+  addProjectTokensFromString(thread?.cwd ?? thread?.source?.cwd, tokens);
+  if (isShellOrchestrator(thread)) {
+    addProjectTokensFromString(thread.title, tokens, { stripOrchestrator: true });
+  }
+  return tokens;
+}
 
 function extractWorktreeTaskSlugs(thread, meta) {
   const slugs = new Set();
@@ -269,6 +407,7 @@ export function createTrialPendingAtom(
   detailAtom,
   knownIdsAtom,
   attentionStore = getWidgetAttentionStore(),
+  projectsAtom = null,
 ) {
   const openCards = new Map();
   const openCardsAtom = makeAtom(empty);
@@ -429,6 +568,109 @@ export function createTrialPendingAtom(
       }
     }
     const metadataMap = getThreadMetadataMap();
+    const projectById = buildProjectMap(projectsAtom ? get(projectsAtom) : null);
+    const liveOrchestratorsByProjectId = new Map();
+    const liveOrchestratorsByOrgRepo = new Map();
+    const liveOrchestratorsByBareNoOrg = new Map();
+    const liveShellsNewestFirst = [];
+    for (const [k, shell] of shellByKey.entries()) {
+      const isArchived = archived.has(k) || (shell.source?.archivedAt ?? null) !== null;
+      const envKnownOrConnected = known.has(shell.environmentId) || connected.has(shell.environmentId);
+      if (isArchived || !envKnownOrConnected || isShellSettled(shell)) continue;
+      liveShellsNewestFirst.push({ key: k, shell, ts: shellTimestamp(shell) });
+    }
+    liveShellsNewestFirst.sort((a, b) => b.ts - a.ts || a.key.localeCompare(b.key));
+    for (const { key: k, shell } of liveShellsNewestFirst) {
+      if (!isShellOrchestrator(shell)) continue;
+      const pid = shell?.projectId ?? shell?.source?.projectId ?? null;
+      const pidStr = pid !== null && pid !== undefined && String(pid) ? String(pid) : null;
+      const proj = pidStr ? projectById.get(pidStr) : null;
+      if (proj?.isScratch === true) continue;
+      const tokens = collectShellProjectTokens(shell, projectById, metadataMap.get(k));
+      const orgRepoTokens = [];
+      const bareTokens = [];
+      for (const token of tokens) {
+        if (token.includes("/")) orgRepoTokens.push(token);
+        else bareTokens.push(token);
+      }
+      if (pidStr && !liveOrchestratorsByProjectId.has(pidStr)) {
+        liveOrchestratorsByProjectId.set(pidStr, shell);
+      }
+      for (const token of orgRepoTokens) {
+        if (!liveOrchestratorsByOrgRepo.has(token)) liveOrchestratorsByOrgRepo.set(token, shell);
+      }
+      // Only register bare repo names for orchestrators that have no org/repo identity so
+      // an OrgB/repo question can never match an OrgA/repo orchestrator.
+      if (orgRepoTokens.length === 0) {
+        for (const token of bareTokens) {
+          if (!liveOrchestratorsByBareNoOrg.has(token)) liveOrchestratorsByBareNoOrg.set(token, shell);
+        }
+      }
+    }
+
+    const findLiveLineageAncestor = (startShell) => {
+      let cursor = startShell;
+      const visited = new Set([keyFor({ environmentId: startShell.environmentId, threadId: startShell.id })]);
+      for (let depth = 0; depth < 8 && cursor; depth++) {
+        const parentKeys = getShellDirectParentKeys(cursor);
+        let nextParent = null;
+        for (const pk of parentKeys) {
+          if (visited.has(pk)) continue;
+          const found = shellByKey.get(pk);
+          if (!found) continue;
+          visited.add(pk);
+          nextParent = found;
+          break;
+        }
+        if (!nextParent) break;
+        const pk = keyFor({ environmentId: nextParent.environmentId, threadId: nextParent.id });
+        const isParentArchived = archived.has(pk) || (nextParent.source?.archivedAt ?? null) !== null;
+        const parentEnvKnownOrConnected = known.has(nextParent.environmentId) || connected.has(nextParent.environmentId);
+        if (!isParentArchived && parentEnvKnownOrConnected && !isShellSettled(nextParent)) {
+          return nextParent;
+        }
+        cursor = nextParent;
+      }
+      return null;
+    };
+
+    const findLiveProjectTarget = (projectString, fallbackProjectId = null, extraTokens = null) => {
+      if (fallbackProjectId !== null && fallbackProjectId !== undefined && String(fallbackProjectId)) {
+        const pidStr = String(fallbackProjectId);
+        const byPidOrch = liveOrchestratorsByProjectId.get(pidStr);
+        if (byPidOrch) return byPidOrch;
+      }
+      const queryTokens = new Set();
+      if (typeof projectString === "string" && projectString.trim()) {
+        addProjectTokensFromString(projectString, queryTokens);
+      }
+      if (extraTokens) {
+        for (const t of extraTokens) queryTokens.add(t);
+      }
+      if (queryTokens.size > 0) {
+        const queryOrgRepos = [];
+        const queryBare = [];
+        for (const token of queryTokens) {
+          if (token.includes("/")) queryOrgRepos.push(token);
+          else queryBare.push(token);
+        }
+        // If either side has an org/repo identity, require org/repo to match.
+        // Fall back to bare repo name only when neither side has an organisation.
+        if (queryOrgRepos.length > 0) {
+          for (const token of queryOrgRepos) {
+            const orch = liveOrchestratorsByOrgRepo.get(token);
+            if (orch) return orch;
+          }
+          return null;
+        }
+        for (const token of queryBare) {
+          const orch = liveOrchestratorsByBareNoOrg.get(token);
+          if (orch) return orch;
+        }
+      }
+      return null;
+    };
+
     for (const entry of attentionEntries) {
       if (!entry || entry.state !== "needs_input") continue;
       let ref = null;
@@ -473,20 +715,72 @@ export function createTrialPendingAtom(
           }
         }
       }
-      if (!ref) continue;
-      const key = keyFor(ref);
-      if (archived.has(key)) continue;
-      const shell = shellByKey.get(key);
-      if (!shell) continue;
-      const title = shell.title ?? metadataMap.get(key)?.title ?? ref.threadId;
+
+      let targetShell = null;
+      let targetRef = null;
+      if (ref) {
+        const directKey = keyFor(ref);
+        const directShell = shellByKey.get(directKey) ?? null;
+        if (directShell) {
+          const isDirectArchived = archived.has(directKey)
+            || (directShell.source?.archivedAt ?? directShell.archivedAt ?? null) !== null;
+          const isDirectSettled = isShellSettled(directShell);
+          const isDirectKnown = known.has(directShell.environmentId)
+            || connected.has(directShell.environmentId);
+          if (!isDirectArchived && !isDirectSettled && isDirectKnown) {
+            targetShell = directShell;
+            targetRef = { environmentId: directShell.environmentId, threadId: directShell.id };
+          } else {
+            // Originating child thread was settled, cancelled, archived, or from an unknown
+            // environment: roll up to its live parent/orchestrator, then project orchestrator,
+            // else keep non-archived settled thread visible in Pending while its environment is known.
+            const directTokens = collectShellProjectTokens(directShell, projectById, metadataMap.get(directKey));
+            const rolledUp = findLiveLineageAncestor(directShell)
+              ?? findLiveProjectTarget(entry.project, directShell.projectId ?? directShell.source?.projectId, directTokens);
+            if (rolledUp) {
+              targetShell = rolledUp;
+              targetRef = { environmentId: rolledUp.environmentId, threadId: rolledUp.id };
+            } else if (!isDirectArchived && isDirectKnown) {
+              targetShell = directShell;
+              targetRef = { environmentId: directShell.environmentId, threadId: directShell.id };
+            }
+          }
+        }
+      }
+
+      if (!targetShell && entry.project) {
+        const projectTarget = findLiveProjectTarget(entry.project, null);
+        if (projectTarget) {
+          targetShell = projectTarget;
+          targetRef = { environmentId: projectTarget.environmentId, threadId: projectTarget.id };
+        }
+      }
+
+      if (!targetShell || !targetRef) continue;
+      const targetKey = keyFor(targetRef);
+      if (
+        archived.has(targetKey)
+        || (targetShell.source?.archivedAt ?? targetShell.archivedAt ?? null) !== null
+      ) continue;
+      const title = targetShell.title ?? metadataMap.get(targetKey)?.title ?? targetRef.threadId;
       const scoped = scopedRequest({
         id: `widget-attention:${entry.sourceId}`,
         kind: "widget_attention",
         label: entry.label ?? null,
         count: entry.count ?? 1,
         createdAt: entry.updatedAt || 0,
-      }, ref, title);
-      requests.set(scoped.key, scoped);
+      }, targetRef, title);
+      const existing = requests.get(scoped.key);
+      if (existing && existing.kind === "widget_attention") {
+        requests.set(scoped.key, {
+          ...existing,
+          count: (existing.count ?? 1) + (scoped.count ?? 1),
+          createdAt: Math.max(existing.createdAt || 0, scoped.createdAt || 0),
+          label: existing.label ?? scoped.label,
+        });
+      } else {
+        requests.set(scoped.key, scoped);
+      }
     }
     const next = [...requests.values()].sort(sortRequests);
     if (next.length === previous.length && next.every((request, index) => {
@@ -638,6 +932,24 @@ export function selectPendingThread(thread) {
   const request = latestRequests.find((item) =>
     item.ref.environmentId === thread.environmentId && item.ref.threadId === thread.id);
   if (request) selectRequest(request);
+}
+
+// Guard against settling a thread that still has an open Momento question or pending user question.
+export function hasOpenPendingQuestion(refOrKey) {
+  if (!refOrKey) return false;
+  if (typeof refOrKey === "object") {
+    const envId = refOrKey.environmentId;
+    const threadId = refOrKey.threadId ?? refOrKey.id;
+    if (typeof envId !== "string" || !envId || typeof threadId !== "string" || !threadId) return false;
+    return latestRequests.some((item) =>
+      item.ref?.environmentId === envId
+      && item.ref?.threadId === threadId
+      && (item.kind === "widget_attention" || item.kind === "question"));
+  }
+  if (typeof refOrKey !== "string") return false;
+  return latestRequests.some((item) =>
+    item.threadKey === refOrKey
+    && (item.kind === "widget_attention" || item.kind === "question"));
 }
 
 function requestSummary(requests) {

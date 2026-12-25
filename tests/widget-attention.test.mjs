@@ -27,6 +27,7 @@ import {
 } from "../src/t3-composer-bridge.mjs";
 import {
   createTrialPendingAtom,
+  hasOpenPendingQuestion,
   pendingThreadGroups,
   revealTrialTimelineRequest,
 } from "../src/pending-requests.js";
@@ -1791,4 +1792,633 @@ test("mo-f9jzfi: backedByGlobalFeed blocks stale EmbedWidgetFrame needs_input re
     attentionFeedRegistry: feedRegistry,
   });
   assert.deepEqual(store.getSnapshot(), []);
+});
+
+test("mo-kk423f: open Momento questions roll up from settled/cancelled child to live parent or project orchestrator, match project-only items, and block settle via hasOpenPendingQuestion", () => {
+  const atoms = new Map();
+  const makeAtom = (initial) => {
+    const atom = typeof initial === "function" ? { read: initial } : { value: initial };
+    return atom;
+  };
+  const get = (atom) => (atom.read ? atom.read(get) : atoms.has(atom) ? atoms.get(atom) : atom.value);
+  const registry = {
+    set(atom, value) {
+      atoms.set(atom, value);
+    },
+  };
+
+  const projects = [
+    {
+      id: "proj-displaytap",
+      name: "DisplayTap",
+      workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/DisplayTap",
+    },
+    {
+      id: "proj-other",
+      name: "Other",
+      workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/Other",
+    },
+  ];
+  const displayTapOrch = {
+    environmentId: "hq1",
+    id: "mcp:launch:displaytap-orch-0001",
+    title: "DisplayTap Orchestrator",
+    projectId: "proj-displaytap",
+    settledOverride: null,
+    updatedAt: "2026-12-25T10:00:00Z",
+    source: {},
+  };
+  const settledChild = {
+    environmentId: "hq0",
+    id: "mcp:launch:4391e10a922c7409e9f28750ae494578fdca6f32b0b9089ae6f57ab44da14f0f",
+    title: "DisplayTap worker child",
+    projectId: "proj-displaytap",
+    settledOverride: "settled",
+    delegatedFrom: {
+      environmentId: "hq1",
+      threadId: "mcp:launch:displaytap-orch-0001",
+    },
+    updatedAt: "2026-12-25T09:50:00Z",
+    source: {},
+  };
+  const standaloneSettled = {
+    environmentId: "hq0",
+    id: "mcp:launch:aaaa1111bbbb2222",
+    title: "Standalone settled thread",
+    projectId: "proj-other",
+    settledOverride: "settled",
+    updatedAt: "2026-12-25T09:40:00Z",
+    source: {},
+  };
+
+  const shellsAtom = makeAtom([displayTapOrch, settledChild, standaloneSettled]);
+  const connectedIdsAtom = makeAtom(new Set(["hq0", "hq1"]));
+  const detailAtom = makeAtom(new Map());
+  const knownIdsAtom = makeAtom(new Set(["hq0", "hq1"]));
+  const projectsAtom = makeAtom(projects);
+
+  const storage = makeMemoryStorage();
+  const store = createWidgetAttentionStore({ storage });
+
+  // 1) Settled/cancelled child with t3-<hex> threadKey + project rolls up to live DisplayTap Orchestrator.
+  store.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      {
+        threadKey: "t3-4391e10a922c",
+        project: "DynacomSolutions/DisplayTap",
+        state: "needs_input",
+        count: 1,
+        label: "moq-fmpz103t",
+      },
+      {
+        // Project-only item (no threadKey/href) also matches DisplayTap Orchestrator and aggregates count.
+        project: "DynacomSolutions/DisplayTap",
+        state: "needs_input",
+        count: 2,
+        label: "Project-scoped question",
+      },
+      {
+        // Standalone settled thread with no live ancestor or live project thread still stays visible in Pending.
+        environmentId: "hq0",
+        threadId: "mcp:launch:aaaa1111bbbb2222",
+        project: "DynacomSolutions/Other",
+        state: "needs_input",
+        count: 1,
+        label: "Standalone open question",
+      },
+    ],
+  });
+
+  const pendingAtom = createTrialPendingAtom(
+    makeAtom,
+    registry,
+    shellsAtom,
+    connectedIdsAtom,
+    detailAtom,
+    knownIdsAtom,
+    store,
+    projectsAtom,
+  );
+
+  const pending = get(pendingAtom);
+  const orchReq = pending.find((r) => r.ref.environmentId === "hq1" && r.ref.threadId === displayTapOrch.id);
+  const standaloneReq = pending.find((r) => r.ref.environmentId === "hq0" && r.ref.threadId === standaloneSettled.id);
+  assert.ok(orchReq, "settled child and project-only attention must roll up to live DisplayTap Orchestrator");
+  assert.equal(orchReq.kind, "widget_attention");
+  assert.equal(orchReq.count, 3, "counts from rolled-up child + project-only question aggregate on orchestrator");
+  assert.ok(standaloneReq, "standalone settled thread with no live project thread must still surface in pending");
+  assert.equal(
+    pending.some((r) => r.ref.threadId === settledChild.id),
+    false,
+    "settled child should roll up to live parent instead of duplicating under child",
+  );
+
+  // hasOpenPendingQuestion blocks settling threads with open questions (by object or key).
+  assert.equal(hasOpenPendingQuestion({ environmentId: "hq1", threadId: displayTapOrch.id }), true);
+  assert.equal(hasOpenPendingQuestion({ environmentId: "hq0", id: standaloneSettled.id }), true);
+  assert.equal(hasOpenPendingQuestion(`hq1:${displayTapOrch.id}`), true);
+  assert.equal(hasOpenPendingQuestion({ environmentId: "hq0", threadId: settledChild.id }), false);
+  assert.equal(hasOpenPendingQuestion(null), false);
+
+  // Partitioning with openQuestionKeys surfaces standalone settled thread in Pending,
+  // while a settled thread without openQuestionKeys stays in Settled.
+  const openQuestionKeys = new Set(
+    pending
+      .filter((item) => item.kind === "widget_attention" || item.kind === "question")
+      .map((item) => `${item.ref.environmentId}:${item.ref.threadId}`),
+  );
+  const part = partitionSidebarThreads({
+    active: [displayTapOrch],
+    settled: [settledChild, standaloneSettled],
+    allThreads: [displayTapOrch, settledChild, standaloneSettled],
+    projects,
+    connectedEnvironmentIds: ["hq0", "hq1"],
+    pendingKeys: new Set([`hq1:${displayTapOrch.id}`, `hq0:${standaloneSettled.id}`]),
+    openQuestionKeys,
+    sectionOrder: ["pending", "everything", "working", "snoozed", "settled"],
+  });
+  assert.equal(part.pendingKeys.has(`hq1:${displayTapOrch.id}`), true);
+  assert.equal(part.pendingKeys.has(`hq0:${standaloneSettled.id}`), true);
+  assert.deepEqual(part.settled.map((t) => t.id), [settledChild.id]);
+
+  // Persistence preserves project on project-only items and clears on state="none".
+  const hydrated = createWidgetAttentionStore({ storage });
+  assert.equal(
+    hydrated.getSnapshot().some((e) => !e.chatKey && !e.threadId && e.project === "DynacomSolutions/DisplayTap"),
+    true,
+    "project-only attention entry must persist and hydrate",
+  );
+  hydrated.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    project: "DynacomSolutions/DisplayTap",
+    state: "none",
+  });
+  assert.equal(
+    hydrated.getSnapshot().some((e) => !e.chatKey && !e.threadId && e.project === "DynacomSolutions/DisplayTap"),
+    false,
+    "state=none with project clears project-only attention entry",
+  );
+
+  pendingAtom.dispose();
+});
+
+test("mo-kk423f R1: never leaks across orgs on bare repo name, never moves settled question to unrelated live thread, surfaces snoozed open question, and preserves defaultChatKey on project-only single clear", () => {
+  const atoms = new Map();
+  const makeAtom = (initial) => (typeof initial === "function" ? { read: initial } : { value: initial });
+  const get = (atom) => (atom.read ? atom.read(get) : atoms.has(atom) ? atoms.get(atom) : atom.value);
+  const registry = { set(atom, value) { atoms.set(atom, value); } };
+
+  const projects = [
+    { id: "proj-orga-kinetta", name: "kinetta", workspaceRoot: "/home/Storage/Projects/repositories/OrgA/kinetta" },
+    { id: "proj-orgb-kinetta", name: "kinetta", workspaceRoot: "/home/Storage/Projects/repositories/OrgB/kinetta" },
+    { id: "proj-scratch", name: "Scratch", isScratch: true },
+  ];
+  const orgAOrch = {
+    environmentId: "hq1",
+    id: "mcp:launch:orga-kinetta-orch",
+    title: "kinetta Orchestrator",
+    projectId: "proj-orga-kinetta",
+    settledOverride: null,
+    updatedAt: "2026-12-25T10:00:00Z",
+    source: {},
+  };
+  const orgBSettled = {
+    environmentId: "hq0",
+    id: "mcp:launch:orgb-kinetta-child",
+    title: "OrgB kinetta task",
+    projectId: "proj-orgb-kinetta",
+    settledOverride: "settled",
+    updatedAt: "2026-12-25T09:50:00Z",
+    source: {},
+  };
+  const orgBLiveWorker = {
+    environmentId: "hq0",
+    id: "mcp:launch:orgb-kinetta-live",
+    title: "OrgB unrelated worker",
+    projectId: "proj-orgb-kinetta",
+    settledOverride: null,
+    updatedAt: "2026-12-25T09:55:00Z",
+    source: {},
+  };
+  const scratchSettled = {
+    environmentId: "hq0",
+    id: "mcp:launch:scratch-settled",
+    title: "Settled scratch thread",
+    projectId: "proj-scratch",
+    settledOverride: "settled",
+    updatedAt: "2026-12-25T09:40:00Z",
+    source: {},
+  };
+  const scratchLive = {
+    environmentId: "hq0",
+    id: "mcp:launch:scratch-live",
+    title: "Unrelated live scratch thread",
+    projectId: "proj-scratch",
+    settledOverride: null,
+    updatedAt: "2026-12-25T09:59:00Z",
+    source: {},
+  };
+
+  const shellsAtom = makeAtom([orgAOrch, orgBSettled, orgBLiveWorker, scratchSettled, scratchLive]);
+  const connectedIdsAtom = makeAtom(new Set(["hq0", "hq1"]));
+  const detailAtom = makeAtom(new Map());
+  const knownIdsAtom = makeAtom(new Set(["hq0", "hq1"]));
+  const projectsAtom = makeAtom(projects);
+
+  const store = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  store.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      {
+        environmentId: "hq0",
+        threadId: orgBSettled.id,
+        project: "OrgB/kinetta",
+        state: "needs_input",
+        count: 1,
+        label: "OrgB question",
+      },
+      {
+        environmentId: "hq0",
+        threadId: scratchSettled.id,
+        state: "needs_input",
+        count: 1,
+        label: "Scratch question",
+      },
+    ],
+  });
+
+  const pendingAtom = createTrialPendingAtom(
+    makeAtom,
+    registry,
+    shellsAtom,
+    connectedIdsAtom,
+    detailAtom,
+    knownIdsAtom,
+    store,
+    projectsAtom,
+  );
+  const pending = get(pendingAtom);
+  assert.equal(pending.some((r) => r.ref.threadId === orgAOrch.id), false, "OrgB question must never leak to OrgA orchestrator");
+  assert.equal(pending.some((r) => r.ref.threadId === orgBLiveWorker.id), false, "OrgB settled question must not jump to unrelated live worker");
+  assert.equal(pending.some((r) => r.ref.threadId === orgBSettled.id), true, "OrgB settled question must stay on its own thread");
+  assert.equal(pending.some((r) => r.ref.threadId === scratchLive.id), false, "Scratch settled question must not jump to unrelated live scratch thread");
+  assert.equal(pending.some((r) => r.ref.threadId === scratchSettled.id), true, "Scratch settled question must stay on its own thread");
+
+  // Snoozed thread with open question surfaces in Pending instead of staying buried in Snoozed.
+  const snoozedOrch = { ...orgAOrch, id: "mcp:launch:snoozed-orch" };
+  const partSnoozed = partitionSidebarThreads({
+    snoozed: [snoozedOrch],
+    allThreads: [snoozedOrch],
+    projects,
+    connectedEnvironmentIds: ["hq1"],
+    pendingKeys: new Set([`hq1:${snoozedOrch.id}`]),
+    openQuestionKeys: new Set([`hq1:${snoozedOrch.id}`]),
+    sectionOrder: ["pending", "everything", "working", "snoozed", "settled"],
+  });
+  assert.equal(partSnoozed.pendingKeys.has(`hq1:${snoozedOrch.id}`), true);
+  assert.deepEqual(partSnoozed.snoozed, []);
+
+  // Single-item message with project + defaultChatKey targets defaultChatKey (so state="none" clears the chat).
+  const parsedClear = parseWidgetAttentionMessage(
+    { protocol: WIDGET_PROTOCOL, type: "t3:widget_attention", project: "OrgA/kinetta", state: "none" },
+    { defaultChatKey: "hq1:mcp:launch:orga-kinetta-orch" },
+  );
+  assert.equal(parsedClear.kind, "single");
+  assert.equal(parsedClear.item.chatKey, "hq1:mcp:launch:orga-kinetta-orch");
+  assert.equal(parsedClear.item.project, "OrgA/kinetta");
+
+  pendingAtom.dispose();
+});
+
+test("mo-kk423f R2: node disconnect preserves open questions on their own thread, project-only clears spare thread-specific items, and duplicate project-only replace items sum counts", () => {
+  const atoms = new Map();
+  const makeAtom = (initial) => {
+    const atom = typeof initial === "function" ? { read: initial } : { value: initial };
+    atoms.set(atom, atom);
+    return atom;
+  };
+  const get = (atom) => (typeof atom.read === "function" ? atom.read(get) : atom.value);
+  const registry = { subscribe: () => () => {} };
+
+  const projects = [
+    { id: "proj-kin", name: "kinetta", slug: "OrgA/kinetta", workspaceRoot: "/repos/OrgA/kinetta" },
+    { id: "proj-solo", name: "solo", slug: "OrgA/solo", workspaceRoot: "/repos/OrgA/solo" },
+  ];
+  const orchOnHq1 = {
+    environmentId: "hq1",
+    id: "mcp:launch:orga-kinetta-orch",
+    projectId: "proj-kin",
+    title: "Kinetta Orchestrator",
+    source: { settled: false, archivedAt: null, projectId: "proj-kin" },
+  };
+  const liveWorkerOnHq0 = {
+    environmentId: "hq0",
+    id: "mcp:launch:kin-worker-hq0",
+    projectId: "proj-kin",
+    title: "Kinetta Worker",
+    source: { settled: false, archivedAt: null, projectId: "proj-kin" },
+  };
+  const liveSoloOnHq0 = {
+    environmentId: "hq0",
+    id: "mcp:launch:solo-worker-hq0",
+    projectId: "proj-solo",
+    title: "Solo Worker",
+    source: { settled: false, archivedAt: null, projectId: "proj-solo" },
+  };
+  const archivedOnHq0 = {
+    environmentId: "hq0",
+    id: "mcp:launch:kin-archived-hq0",
+    projectId: "proj-kin",
+    title: "Archived Worker",
+    source: { settled: false, archivedAt: "2026-12-25T10:00:00Z", projectId: "proj-kin" },
+  };
+
+  const shellsAtom = makeAtom([orchOnHq1, liveWorkerOnHq0, liveSoloOnHq0, archivedOnHq0]);
+  // hq0 is temporarily disconnected, but still in known environments.
+  const connectedIdsAtom = makeAtom(["hq1"]);
+  const knownIdsAtom = makeAtom(["hq0", "hq1"]);
+  const detailAtom = () => makeAtom(null);
+  const projectsAtom = makeAtom(projects);
+
+  const store = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  store.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      {
+        environmentId: "hq0",
+        threadId: liveWorkerOnHq0.id,
+        project: "OrgA/kinetta",
+        state: "needs_input",
+        count: 1,
+        label: "Worker Q",
+      },
+      {
+        environmentId: "hq0",
+        threadId: liveSoloOnHq0.id,
+        project: "OrgA/solo",
+        state: "needs_input",
+        count: 1,
+        label: "Solo Q",
+      },
+      {
+        environmentId: "hq0",
+        threadId: archivedOnHq0.id,
+        project: "OrgA/kinetta",
+        state: "needs_input",
+        count: 1,
+        label: "Archived Q",
+      },
+    ],
+  });
+
+  const pendingAtom = createTrialPendingAtom(
+    makeAtom,
+    registry,
+    shellsAtom,
+    connectedIdsAtom,
+    detailAtom,
+    knownIdsAtom,
+    store,
+    projectsAtom,
+  );
+  const pendingDisconnected = get(pendingAtom);
+  // 1) Live unsettled threads on disconnected-but-known hq0 MUST stay on their own threads
+  //    (neither disappear nor jump to hq1 orchestrator).
+  assert.equal(
+    pendingDisconnected.some((r) => r.ref.threadId === liveWorkerOnHq0.id),
+    true,
+    "disconnected live worker keeps its own question",
+  );
+  assert.equal(
+    pendingDisconnected.some((r) => r.ref.threadId === liveSoloOnHq0.id),
+    true,
+    "disconnected solo thread with no orchestrator stays in Pending",
+  );
+  // 2) Archived thread on disconnected hq0 is still detected via archivedAt and rolls up to hq1 orchestrator.
+  assert.equal(
+    pendingDisconnected.some((r) => r.ref.threadId === archivedOnHq0.id),
+    false,
+    "archived thread on disconnected node does not stay directly",
+  );
+  assert.equal(
+    pendingDisconnected.some((r) => r.ref.threadId === orchOnHq1.id),
+    true,
+    "archived thread on disconnected node rolls up to live orchestrator",
+  );
+
+  // Reconnecting hq0 keeps identical ownership for the live threads.
+  connectedIdsAtom.value = ["hq0", "hq1"];
+  const pendingReconnected = get(pendingAtom);
+  assert.equal(pendingReconnected.some((r) => r.ref.threadId === liveWorkerOnHq0.id), true);
+  assert.equal(pendingReconnected.some((r) => r.ref.threadId === liveSoloOnHq0.id), true);
+  assert.equal(pendingReconnected.some((r) => r.ref.threadId === orchOnHq1.id), true);
+  pendingAtom.dispose();
+
+  // 3) Project-only state:"none" patch clears ONLY project-only entries and spares thread-specific items.
+  const store2 = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  store2.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      { chatKey: "hq0:t1", project: "OrgA/kin", state: "needs_input", count: 1, label: "Thread Q" },
+      { project: "OrgA/kin", state: "needs_input", count: 1, label: "Project Q1" },
+      { project: "OrgA/kin", state: "needs_input", count: 2, label: "Project Q2" },
+    ],
+  });
+  const snapBefore = store2.getSnapshot();
+  const projectOnlyBefore = snapBefore.find((e) => !e.chatKey && !e.threadId && e.project === "OrgA/kin");
+  assert.equal(projectOnlyBefore?.count, 3, "duplicate project-only items in replace sum their counts");
+
+  store2.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "patch",
+    items: [{ project: "OrgA/kin", state: "none", count: 0 }],
+  });
+  const snapAfter = store2.getSnapshot();
+  assert.equal(snapAfter.length, 1, "project-only clear removes project-only entry but keeps thread-specific entry");
+  assert.equal(snapAfter[0].chatKey, "hq0:t1");
+});
+
+test("mo-kk423f R3: orchestrator/parent node disconnect preserves rolled-up and project-only questions, and replace only sums project-only duplicates without cap", () => {
+  const atoms = new Map();
+  const makeAtom = (initial) => {
+    const atom = typeof initial === "function" ? { read: initial } : { value: initial };
+    atoms.set(atom, atom.value);
+    return atom;
+  };
+  const get = (atom) => (typeof atom.read === "function" ? atom.read(get) : atom.value);
+  const registry = { subscribe: () => () => {} };
+
+  const projects = [
+    { id: "proj-alpha", name: "alpha", slug: "OrgA/alpha", workspaceRoot: "/repos/OrgA/alpha" },
+    { id: "proj-beta", name: "beta", slug: "OrgA/beta", workspaceRoot: "/repos/OrgA/beta" },
+    { id: "proj-gamma", name: "gamma", slug: "OrgA/gamma", workspaceRoot: "/repos/OrgA/gamma" },
+  ];
+
+  // Alpha: single orchestrator on disconnected-but-known hq0 + archived child on hq1 + settled child on hq1
+  const alphaOrchHq0 = {
+    environmentId: "hq0",
+    id: "mcp:launch:alpha-orch-hq0",
+    projectId: "proj-alpha",
+    title: "Alpha Orchestrator",
+    createdAt: "2026-12-25T10:00:00Z",
+    source: { settled: false, archivedAt: null, projectId: "proj-alpha" },
+  };
+  const alphaArchivedOrchHq0 = {
+    environmentId: "hq0",
+    id: "mcp:launch:alpha-archived-orch-hq0",
+    projectId: "proj-alpha",
+    title: "Alpha Orchestrator",
+    createdAt: "2026-12-25T12:00:00Z",
+    source: { settled: false, archivedAt: "2026-12-25T12:05:00Z", projectId: "proj-alpha" },
+  };
+  const alphaArchivedChildHq1 = {
+    environmentId: "hq1",
+    id: "mcp:launch:alpha-archived-child-hq1",
+    projectId: "proj-alpha",
+    title: "Alpha Archived Child",
+    source: { settled: false, archivedAt: "2026-12-25T11:00:00Z", projectId: "proj-alpha" },
+  };
+  const alphaSettledChildHq1 = {
+    environmentId: "hq1",
+    id: "mcp:launch:alpha-settled-child-hq1",
+    projectId: "proj-alpha",
+    title: "Alpha Settled Child",
+    source: { settledOverride: "settled", archivedAt: null, projectId: "proj-alpha" },
+  };
+
+  // Beta: newer orchestrator on disconnected hq0 + older orchestrator on connected hq1
+  const betaOrchHq0Newer = {
+    environmentId: "hq0",
+    id: "mcp:launch:beta-orch-hq0",
+    projectId: "proj-beta",
+    title: "Beta Orchestrator",
+    createdAt: "2026-12-25T11:00:00Z",
+    source: { settled: false, archivedAt: null, projectId: "proj-beta" },
+  };
+  const betaOrchHq1Older = {
+    environmentId: "hq1",
+    id: "mcp:launch:beta-orch-hq1",
+    projectId: "proj-beta",
+    title: "Beta Orchestrator",
+    createdAt: "2026-12-25T09:00:00Z",
+    source: { settled: false, archivedAt: null, projectId: "proj-beta" },
+  };
+
+  // Gamma: live parent on disconnected hq0, settled child on hq1 with lineage to hq0 parent, plus orchestrator on hq1
+  const gammaParentHq0 = {
+    environmentId: "hq0",
+    id: "mcp:launch:gamma-parent-hq0",
+    projectId: "proj-gamma",
+    title: "Gamma Feature Driver",
+    source: { settled: false, archivedAt: null, projectId: "proj-gamma" },
+  };
+  const gammaSettledChildHq1 = {
+    environmentId: "hq1",
+    id: "mcp:launch:gamma-settled-child-hq1",
+    projectId: "proj-gamma",
+    title: "Gamma Subtask",
+    source: {
+      settledOverride: "settled",
+      archivedAt: null,
+      projectId: "proj-gamma",
+      delegatedFrom: { environmentId: "hq0", threadId: gammaParentHq0.id },
+    },
+  };
+  const gammaOrchHq1 = {
+    environmentId: "hq1",
+    id: "mcp:launch:gamma-orch-hq1",
+    projectId: "proj-gamma",
+    title: "Gamma Orchestrator",
+    source: { settled: false, archivedAt: null, projectId: "proj-gamma" },
+  };
+
+  const shellsAtom = makeAtom([
+    alphaOrchHq0,
+    alphaArchivedOrchHq0,
+    alphaArchivedChildHq1,
+    alphaSettledChildHq1,
+    betaOrchHq0Newer,
+    betaOrchHq1Older,
+    gammaParentHq0,
+    gammaSettledChildHq1,
+    gammaOrchHq1,
+  ]);
+  // hq0 is disconnected, but still in known environments.
+  const connectedIdsAtom = makeAtom(["hq1"]);
+  const knownIdsAtom = makeAtom(["hq0", "hq1"]);
+  const detailAtom = () => makeAtom(null);
+  const projectsAtom = makeAtom(projects);
+
+  const store = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  store.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      { project: "OrgA/alpha", state: "needs_input", count: 1, label: "Alpha Project Q" },
+      { environmentId: "hq1", threadId: alphaArchivedChildHq1.id, project: "OrgA/alpha", state: "needs_input", count: 1, label: "Alpha Archived Q" },
+      { environmentId: "hq1", threadId: alphaSettledChildHq1.id, project: "OrgA/alpha", state: "needs_input", count: 1, label: "Alpha Settled Q" },
+      { project: "OrgA/beta", state: "needs_input", count: 1, label: "Beta Project Q" },
+      { environmentId: "hq1", threadId: gammaSettledChildHq1.id, project: "OrgA/gamma", state: "needs_input", count: 1, label: "Gamma Child Q" },
+    ],
+  });
+
+  const pendingAtom = createTrialPendingAtom(
+    makeAtom,
+    registry,
+    shellsAtom,
+    connectedIdsAtom,
+    detailAtom,
+    knownIdsAtom,
+    store,
+    projectsAtom,
+  );
+  const pending = get(pendingAtom);
+  const pendingIds = new Set(pending.map((r) => `${r.ref.environmentId}:${r.ref.threadId}`));
+
+  // Alpha: project-only, archived child, and settled child all roll up to live alphaOrchHq0 (skipping archived alphaArchivedOrchHq0).
+  assert.equal(pendingIds.has(`hq0:${alphaOrchHq0.id}`), true, "alpha questions stay on disconnected-but-known hq0 orchestrator");
+  assert.equal(pendingIds.has(`hq0:${alphaArchivedOrchHq0.id}`), false, "archived orchestrator on disconnected node is skipped via archivedAt");
+  assert.equal(pendingIds.has(`hq1:${alphaSettledChildHq1.id}`), false, "settled child rolls up to hq0 orchestrator instead of staying on hq1");
+
+  // Beta: stays on newer hq0 orchestrator instead of jumping to older hq1 orchestrator.
+  assert.equal(pendingIds.has(`hq0:${betaOrchHq0Newer.id}`), true, "beta project-only question stays on newer hq0 orchestrator");
+  assert.equal(pendingIds.has(`hq1:${betaOrchHq1Older.id}`), false, "beta project-only question does not jump to hq1 orchestrator");
+
+  // Gamma: settled child rolls up to its live parent on hq0, not the hq1 orchestrator.
+  assert.equal(pendingIds.has(`hq0:${gammaParentHq0.id}`), true, "gamma settled child rolls up to live parent on disconnected hq0");
+  assert.equal(pendingIds.has(`hq1:${gammaOrchHq1.id}`), false, "gamma settled child does not jump to hq1 orchestrator");
+
+  pendingAtom.dispose();
+
+  // Duplicate thread-specific items in replace do NOT sum counts, and project-only sums are not arbitrarily capped at 999.
+  const store2 = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  store2.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      { chatKey: "hq0:t1", state: "needs_input", count: 2, label: "First" },
+      { chatKey: "hq0:t1", state: "needs_input", count: 2, label: "Second" },
+      { project: "OrgA/large", state: "needs_input", count: 1500, label: "Big 1" },
+      { project: "OrgA/large", state: "needs_input", count: 5, label: "Big 2" },
+    ],
+  });
+  const snap = store2.getSnapshot();
+  const threadEntry = snap.find((e) => e.chatKey === "hq0:t1");
+  const largeProjectEntry = snap.find((e) => !e.chatKey && !e.threadId && e.project === "OrgA/large");
+  assert.equal(threadEntry?.count, 2, "duplicate thread-specific entries in replace do not double-count");
+  assert.equal(threadEntry?.label, "Second", "duplicate thread-specific entries keep last label");
+  assert.equal(largeProjectEntry?.count, 1505, "project-only sums are not arbitrarily capped at 999");
 });

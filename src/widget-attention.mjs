@@ -18,6 +18,7 @@ export const ATTENTION_FEEDS_STORAGE_KEY = "t3code:attention-feeds:v1";
 export const ALLOWED_ATTENTION_STATES = Object.freeze(["needs_input", "none"]);
 export const ALLOWED_ATTENTION_MODES = Object.freeze(["replace", "patch"]);
 export const MAX_ATTENTION_LABEL_LENGTH = 200;
+export const MAX_ATTENTION_PROJECT_LENGTH = 200;
 export const MAX_FEED_ID_LENGTH = 256;
 export const MAX_PROCESSED_FEED_DIRECTIVES = 500;
 
@@ -86,6 +87,14 @@ export function normaliseAttentionLabel(rawLabel) {
     : trimmed;
 }
 
+export function normaliseAttentionProject(rawProject) {
+  if (typeof rawProject !== "string") return null;
+  const trimmed = rawProject.trim();
+  if (!trimmed || trimmed.length > MAX_ATTENTION_PROJECT_LENGTH) return null;
+  if (UNSAFE_ID_PATTERN.test(trimmed)) return null;
+  return trimmed;
+}
+
 export function normaliseAttentionCount(rawCount, state) {
   if (state === "none") return 0;
   if (rawCount === undefined || rawCount === null) return 1;
@@ -97,10 +106,12 @@ export function normaliseAttentionCount(rawCount, state) {
 function entryTargetKey(target) {
   if (target.chatKey) return `chat:${target.chatKey}`;
   if (target.threadId) return `thread:${target.threadId}`;
+  if (target.project) return `project:${target.project.toLowerCase()}`;
   return null;
 }
 
 function resolveTarget(rawTarget, { defaultChatKey = null, resolveThreadId = null } = {}) {
+  const project = normaliseAttentionProject(rawTarget?.project ?? rawTarget?.projectKey);
   const hasExplicit = rawTarget && typeof rawTarget === "object" && (
     (typeof rawTarget.chatKey === "string" && rawTarget.chatKey.trim().length > 0) ||
     (typeof rawTarget.threadKey === "string" && rawTarget.threadKey.trim().length > 0) ||
@@ -111,24 +122,49 @@ function resolveTarget(rawTarget, { defaultChatKey = null, resolveThreadId = nul
   );
 
   if (!hasExplicit) {
-    if (!defaultChatKey) return null;
-    const parsedDefault = parseChatKey(defaultChatKey);
-    if (!parsedDefault) return null;
-    return {
-      chatKey: `${parsedDefault.environmentId}:${parsedDefault.threadId}`,
-      environmentId: parsedDefault.environmentId,
-      threadId: parsedDefault.threadId,
-    };
+    if (defaultChatKey) {
+      const parsedDefault = parseChatKey(defaultChatKey);
+      if (parsedDefault) {
+        return {
+          chatKey: `${parsedDefault.environmentId}:${parsedDefault.threadId}`,
+          environmentId: parsedDefault.environmentId,
+          threadId: parsedDefault.threadId,
+          project,
+        };
+      }
+    }
+    if (project) {
+      return {
+        chatKey: null,
+        environmentId: null,
+        threadId: null,
+        rawThreadId: null,
+        project,
+      };
+    }
+    return null;
   }
 
   const parsed = parseThreadTarget(rawTarget, { allowBareThreadId: true });
-  if (!parsed.ok) return null;
+  if (!parsed.ok) {
+    if (project) {
+      return {
+        chatKey: null,
+        environmentId: null,
+        threadId: null,
+        rawThreadId: null,
+        project,
+      };
+    }
+    return null;
+  }
 
   if (parsed.environmentId && parsed.threadId) {
     return {
       chatKey: `${parsed.environmentId}:${parsed.threadId}`,
       environmentId: parsed.environmentId,
       threadId: parsed.threadId,
+      project,
     };
   }
 
@@ -144,6 +180,7 @@ function resolveTarget(rawTarget, { defaultChatKey = null, resolveThreadId = nul
               environmentId: parsedResolved.environmentId,
               threadId: parsedResolved.threadId,
               rawThreadId: parsedResolved.threadId !== parsed.threadId ? parsed.threadId : null,
+              project,
             };
           }
         } else if (
@@ -158,6 +195,7 @@ function resolveTarget(rawTarget, { defaultChatKey = null, resolveThreadId = nul
               environmentId: parsedResolved.environmentId,
               threadId: parsedResolved.threadId,
               rawThreadId: parsedResolved.threadId !== parsed.threadId ? parsed.threadId : null,
+              project,
             };
           }
         }
@@ -168,6 +206,17 @@ function resolveTarget(rawTarget, { defaultChatKey = null, resolveThreadId = nul
       environmentId: null,
       threadId: parsed.threadId,
       rawThreadId: null,
+      project,
+    };
+  }
+
+  if (project) {
+    return {
+      chatKey: null,
+      environmentId: null,
+      threadId: null,
+      rawThreadId: null,
+      project,
     };
   }
 
@@ -252,7 +301,7 @@ export function createWidgetAttentionStore({
       }
     }
     all.sort((a, b) => b.updatedAt - a.updatedAt || a.sourceId.localeCompare(b.sourceId)
-      || (a.chatKey ?? a.threadId).localeCompare(b.chatKey ?? b.threadId));
+      || (a.chatKey ?? a.threadId ?? a.project ?? "").localeCompare(b.chatKey ?? b.threadId ?? b.project ?? ""));
     snapshot = all.length > 0 ? Object.freeze(all) : EMPTY_LIST;
   }
 
@@ -280,6 +329,7 @@ export function createWidgetAttentionStore({
           environmentId: entry.environmentId,
           threadId: entry.threadId,
           ...(entry.rawThreadId ? { rawThreadId: entry.rawThreadId } : {}),
+          ...(entry.project ? { project: entry.project } : {}),
           state: entry.state,
           count: entry.count,
           label: entry.label,
@@ -332,6 +382,7 @@ export function createWidgetAttentionStore({
         environmentId: target.environmentId,
         threadId: target.threadId,
         rawThreadId: target.rawThreadId ?? persistedAlias ?? null,
+        project: target.project ?? null,
         state: "needs_input",
         count: normaliseAttentionCount(item.count, "needs_input"),
         label: normaliseAttentionLabel(item.label),
@@ -354,6 +405,7 @@ export function createWidgetAttentionStore({
       && a.environmentId === b.environmentId
       && a.threadId === b.threadId
       && (a.rawThreadId ?? null) === (b.rawThreadId ?? null)
+      && (a.project ?? null) === (b.project ?? null)
       && a.state === b.state
       && a.count === b.count
       && a.label === b.label;
@@ -375,7 +427,8 @@ export function createWidgetAttentionStore({
       if (
         (target.chatKey && existing.chatKey === target.chatKey) ||
         (existing.rawThreadId && aliasIds.has(existing.rawThreadId)) ||
-        (!target.chatKey && target.threadId && existing.threadId === target.threadId)
+        (!target.chatKey && target.threadId && existing.threadId === target.threadId) ||
+        (!target.chatKey && !target.threadId && target.project && !existing.chatKey && !existing.threadId && existing.project && existing.project.toLowerCase() === target.project.toLowerCase())
       ) {
         sourceMap.delete(k);
         removed = true;
@@ -412,16 +465,18 @@ export function createWidgetAttentionStore({
 
     const prev = sourceMap.get(tKey);
     const rawThreadId = item.rawThreadId ?? prev?.rawThreadId ?? null;
+    const project = item.project ?? prev?.project ?? null;
     const next = Object.freeze({
       sourceId,
       chatKey: item.chatKey,
       environmentId: item.environmentId,
       threadId: item.threadId,
       rawThreadId,
+      project,
       state: "needs_input",
       count: item.count,
       label: item.label,
-      updatedAt: prev && entriesEqual(prev, { ...item, rawThreadId, sourceId }) ? prev.updatedAt : now(),
+      updatedAt: prev && entriesEqual(prev, { ...item, rawThreadId, project, sourceId }) ? prev.updatedAt : now(),
     });
 
     if (prev && entriesEqual(prev, next)) return false;
@@ -454,17 +509,25 @@ export function createWidgetAttentionStore({
         const tKey = entryTargetKey(item);
         if (!tKey) continue;
         const prev = prevMap.get(tKey);
-        const rawThreadId = item.rawThreadId ?? prev?.rawThreadId ?? null;
+        const existingInBatch = nextMap.get(tKey);
+        const rawThreadId = item.rawThreadId ?? existingInBatch?.rawThreadId ?? prev?.rawThreadId ?? null;
+        const project = item.project ?? existingInBatch?.project ?? null;
+        const isProjectOnly = !item.chatKey && !item.threadId;
+        const count = existingInBatch && isProjectOnly
+          ? (existingInBatch.count ?? 1) + (item.count ?? 1)
+          : item.count;
+        const label = existingInBatch && isProjectOnly ? (existingInBatch.label ?? item.label) : item.label;
         const candidate = Object.freeze({
           sourceId,
           chatKey: item.chatKey,
           environmentId: item.environmentId,
           threadId: item.threadId,
           rawThreadId,
+          project,
           state: "needs_input",
-          count: item.count,
-          label: item.label,
-          updatedAt: prev && entriesEqual(prev, { ...item, rawThreadId, sourceId }) ? prev.updatedAt : now(),
+          count,
+          label,
+          updatedAt: prev && entriesEqual(prev, { ...item, count, label, rawThreadId, project, sourceId }) ? prev.updatedAt : now(),
         });
         nextMap.set(tKey, candidate);
       }

@@ -7149,3 +7149,87 @@ test("mo-8w8tx4 R2: Pass 3 respects explicit custom-group assignment under keepP
     );
   });
 });
+
+test("mo-a0bnxm: cross-node delegated and same-project workers nest under their project orchestrator instead of Everything else", () => {
+  // DisplayTap Orchestrator runs on hq1 with hq1's projectId; workers run on hq0 with hq0's projectId.
+  const projects = [
+    {
+      id: "proj-displaytap-hq1",
+      environmentId: "hq1",
+      name: "DisplayTap",
+      workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/DisplayTap",
+    },
+    {
+      id: "proj-displaytap-hq0",
+      environmentId: "hq0",
+      name: "DisplayTap",
+      workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/DisplayTap",
+    },
+  ];
+  const orch = {
+    environmentId: "hq1",
+    id: "orch-displaytap",
+    title: "DisplayTap Orchestrator",
+    projectId: "proj-displaytap-hq1",
+    updatedAt: 9000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const crossNodeDelegated = {
+    environmentId: "hq0",
+    id: "mo-zsirf0",
+    title: "Implement mo-zsirf0",
+    projectId: "proj-displaytap-hq0",
+    delegatedFrom: { environmentId: "hq1", threadId: "orch-displaytap" },
+    updatedAt: 8700,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const crossNodeProjectWorker = {
+    environmentId: "hq0",
+    id: "impl-mo-cfjnsj",
+    title: "Implement mo-cfjnsj (18.228)",
+    projectId: "proj-displaytap-hq0",
+    parentThreadId: null,
+    updatedAt: 8500,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const worktreeOnlyWorker = {
+    environmentId: "hq0",
+    id: "wt-worker",
+    title: "Worktree-only DisplayTap task",
+    projectId: "proj-unknown-id",
+    worktreePath: "/home/Storage/Projects/repositories/.worktrees/DynacomSolutions/mo-task/DisplayTap",
+    updatedAt: 8400,
+    archivedAt: null,
+    settledOverride: null,
+  };
+
+  for (const expanded of [false, true]) {
+    const customGroups = {
+      groups: [{ id: "orchestrators", name: "Orchestrators", expanded }],
+      assignments: { "hq1:orch-displaytap": "orchestrators" },
+    };
+    const result = partitionSidebarThreads({
+      active: [orch, crossNodeDelegated, crossNodeProjectWorker, worktreeOnlyWorker],
+      working: [],
+      allThreads: [orch, crossNodeDelegated, crossNodeProjectWorker, worktreeOnlyWorker],
+      projects,
+      connectedEnvironmentIds: ["hq0", "hq1"],
+      pendingKeys: new Set(),
+      customGroups,
+      sectionOrder: ["pending", "custom:orchestrators", "working", "everything", "snoozed", "settled"],
+    });
+    assert.deepEqual(
+      result.active.map((t) => t.id),
+      [],
+      `DisplayTap workers must not fall into Everything else (expanded=${expanded})`,
+    );
+    assert.deepEqual(
+      (result.orchestratorGroupsByKey.get("hq1:orch-displaytap")?.children ?? []).map((c) => c.thread.id).sort(),
+      ["impl-mo-cfjnsj", "mo-zsirf0", "wt-worker"],
+      `cross-node delegated and project workers must nest under DisplayTap Orchestrator (expanded=${expanded})`,
+    );
+  }
+});

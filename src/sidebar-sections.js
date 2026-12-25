@@ -2280,6 +2280,7 @@ export function getNormalizedProjectKeys(thread, projects = null) {
   if (project && project.isScratch !== true) {
     addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(project.title));
     addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(project.name));
+    addNormalizedNameCandidate(normalizedNames, seenNames, extractWorkspaceBasename(project.slug ?? project.repo));
     addNormalizedNameCandidate(
       normalizedNames,
       seenNames,
@@ -2299,13 +2300,22 @@ export function getNormalizedProjectKeys(thread, projects = null) {
   }
 
   // Thread-level project metadata fallbacks (when callers inline metadata without a projects list).
-  addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.projectTitle));
-  addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.projectName));
-  addNormalizedNameCandidate(
-    normalizedNames,
-    seenNames,
-    extractWorkspaceBasename(thread?.workspaceRoot ?? thread?.cwd),
-  );
+  if (project?.isScratch !== true) {
+    addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.projectTitle));
+    addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.projectName));
+    addNormalizedNameCandidate(
+      normalizedNames,
+      seenNames,
+      extractWorkspaceBasename(
+        thread?.workspaceRoot
+        ?? thread?.worktreePath
+        ?? thread?.cwd
+        ?? thread?.source?.workspaceRoot
+        ?? thread?.source?.worktreePath
+        ?? thread?.source?.cwd,
+      ),
+    );
+  }
 
   // An `<Project> Orchestrator` thread's stripped title also identifies its normalized project name.
   if (isOrchestratorThread(thread)) {
@@ -2609,6 +2619,7 @@ export function getQualifyingSidebarSections({
   isSettled = false,
   isSnoozed = false,
   isPending = false,
+  hasOpenQuestion = false,
   hasPendingDescendant = false,
   customGroupId = null,
   keepPendingInGroup = false,
@@ -2618,11 +2629,11 @@ export function getQualifyingSidebarSections({
 } = {}) {
   const sections = new Set();
   if (isSettled) {
-    sections.add("settled");
+    sections.add(hasOpenQuestion ? "pending" : "settled");
     return sections;
   }
   if (isSnoozed) {
-    sections.add("snoozed");
+    sections.add(hasOpenQuestion ? "pending" : "snoozed");
     return sections;
   }
   if ((isPending || hasPendingDescendant) && keepPendingInGroup && typeof customGroupId === "string" && customGroupId) {
@@ -3033,6 +3044,7 @@ export function partitionSidebarThreads({
   connectedEnvironmentIds = null,
   isSnoozed = () => false,
   pendingKeys = new Set(),
+  openQuestionKeys = null,
   customGroups = { groups: [], assignments: {} },
   sectionOrder = null,
   pinnedGroups = null,
@@ -3047,6 +3059,11 @@ export function partitionSidebarThreads({
   getKey = (thread) => `${thread.environmentId}:${thread.id}`,
 } = {}) {
   const rawPendingSet = pendingKeys instanceof Set ? pendingKeys : new Set(pendingKeys);
+  const openQuestionSet = openQuestionKeys instanceof Set
+    ? openQuestionKeys
+    : Array.isArray(openQuestionKeys)
+      ? new Set(openQuestionKeys)
+      : new Set();
   const draftKeySet = draftKeys instanceof Set
     ? draftKeys
     : Array.isArray(draftKeys)
@@ -3348,6 +3365,7 @@ export function partitionSidebarThreads({
       isSettled: isSettledCandidate,
       isSnoozed: isSnoozedCandidate,
       isPending: isPendingCandidate,
+      hasOpenQuestion: openQuestionSet.has(key),
       hasPendingDescendant: keepPendingAncestorKeys.has(key),
       customGroupId: validCustomGroupId,
       keepPendingInGroup: Boolean(validCustomGroupId && keepPendingGroupIds.has(validCustomGroupId)),

@@ -46,11 +46,18 @@ def main(argv=None):
     function trialPendingThreadKeys(requests) {
       return new Set(requests.map(({ ref }) => lc(Nd(ref.environmentId, ref.threadId))));
     }
+    function trialOpenQuestionThreadKeys(requests) {
+      return new Set(
+        requests
+          .filter(item => item?.kind === "widget_attention" || item?.kind === "question")
+          .map(({ ref }) => lc(Nd(ref.environmentId, ref.threadId))),
+      );
+    }
     function trialVisibleChildKeys(children) {
       if (!Array.isArray(children) || children.length === 0) return [];
       return children.flatMap(c => [c.key, ...trialVisibleChildKeys(c.visibleChildren)]);
     }
-    function trialPartitionSidebar(sections, allThreads, projects, environmentIds, now, pendingKeys, trialSections, routeKey, draftKeys) {
+    function trialPartitionSidebar(sections, allThreads, projects, environmentIds, now, pendingKeys, openQuestionKeys, trialSections, routeKey, draftKeys) {
       return partitionSidebarThreads({
         pinned: sections.pinned,
         active: sections.active,
@@ -62,6 +69,7 @@ def main(argv=None):
         connectedEnvironmentIds: environmentIds,
         isSnoozed: thread => Ph(thread, { now }),
         pendingKeys,
+        openQuestionKeys,
         customGroups: trialSections.customGroups,
         sectionOrder: trialSections.order,
         pinnedGroups: trialSections.pinnedGroups,
@@ -86,7 +94,7 @@ def main(argv=None):
         '{pinnedThreads:M,activeThreads:N,workingThreads:P,snoozedThreads:F,settledThreads:I}=j,L;',
         '''{orchestratorGroupsByKey:trialOrchestratorGroupsByKey,customGroupThreads:trialCustomGroupThreads,pinned:M,active:N,working:P,snoozed:F,settled:I,inboxThread:trialInboxThread,inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys,renderedThreadKeys:trialRenderedThreadKeys}=trialPartitionSidebar({
           pinned:j.pinnedThreads,active:j.activeThreads,working:j.workingThreads,snoozed:j.snoozedThreads,settled:j.settledThreads,
-        },trialAllThreads,trialProjects,a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests),trialSections,e.trialRouteThreadKey??l,trialDraftKeys),
+        },trialAllThreads,trialProjects,a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests),trialOpenQuestionThreadKeys(trialPendingRequests),trialSections,e.trialRouteThreadKey??l,trialDraftKeys),
         trialRouteKey=e.trialRouteThreadKey??l,
         trialActiveKey=resolveActiveHighlightKey(e.trialRouteThreadKey,l,{inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys,renderedThreadKeys:trialRenderedThreadKeys}),
         trialExpandOrch=thread=>{const grp=trialOrchestratorGroupsByKey.get(RX(thread));return grp?[thread,...grp.visibleChildren.map(c=>c.thread)]:[thread];},
@@ -203,7 +211,7 @@ def main(argv=None):
                  'onThreadActivate:(...x)=>{if(inTrialShelf!=="inbox"&&isMultiSelectMode()){toggleThreadSelected(i);return;}if(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))selectPendingThread(t);if(Yt){Gi(t);return;}return Ii(...x);},'
                  'onStartRename:(ref,_title)=>Ji(ref,t.title),')
     replace_once('onSettle:ia,onActionSweepStart:Ka,onUnsettle:ma,onSnooze:Xo,onUnsnooze:ga,onUnpin:Xa,',
-                 'onSettle:(...x)=>(notifySidebarUserAction(),ia(...x)),'
+                 'onSettle:(...x)=>{if(hasOpenPendingQuestion(x[0]??t)){q.add(C_({type:`error`,title:`Cannot settle thread with open question`,description:`Answer or close the open question before settling this thread.`}));return;}notifySidebarUserAction();return ia(...x);},'
                  'onActionSweepStart:Ka,'
                  'onUnsettle:(...x)=>(notifySidebarUserAction(),ma(...x)),'
                  'onSnooze:(...x)=>(notifySidebarUserAction(),Xo(...x)),'
@@ -374,6 +382,10 @@ def main(argv=None):
             if(!thread)return;
             const ref=Nd(thread.environmentId,thread.id);
             if(targetSec==="settled"){
+              if(hasOpenPendingQuestion(thread)){
+                q.add(C_({type:`error`,title:`Cannot settle thread with open question`,description:`Answer or close the open question before settling this thread.`}));
+                return;
+              }
               if(thread.settledOverride!=="settled")ia(ref);
             }else if(targetSec==="everything"||targetSec==="orchestrators"||targetSec==="working"){
               if(thread.pinnedAt!=null)Xa(ref);
