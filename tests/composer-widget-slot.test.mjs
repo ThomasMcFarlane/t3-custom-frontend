@@ -1385,10 +1385,10 @@ test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px
   const runtimeConfigStore = {
     subscribe: () => () => {},
     getSnapshot: () => [{
-      widgetId: "momento-pill",
+      widgetId: "custom-pill",
       kind: "url",
-      title: "Momento",
-      url: "https://widgets.example.com/embed/pinned-feed",
+      title: "Custom Pill",
+      url: "https://widgets.example.com/embed/status-dock",
       origin: "https://widgets.example.com",
       isDefault: true,
     }],
@@ -1427,8 +1427,8 @@ test("mo-bii0eg: {thread} token, inbox/project scopes, title-only stability, 0px
     pinnedStore: emptyPinnedStore,
     runtimeConfigStore,
   });
-  assert.equal(slotA.props.children[0].props.children[0].key, "embed:default:momento-pill");
-  assert.equal(slotB.props.children[0].props.children[0].key, "embed:default:momento-pill");
+  assert.equal(slotA.props.children[0].props.children[0].key, "embed:default:custom-pill");
+  assert.equal(slotB.props.children[0].props.children[0].key, "embed:default:custom-pill");
 
   // 5. EmbedWidgetFrame: hidden default renders 0px height; title-only change keeps src & visibility
   const frameStates = [];
@@ -1575,13 +1575,13 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
       unpin() {},
       toggleCollapsed() {},
     };
-    let defaultUrl = "https://momento.example.com/embed/pinned-feed?scope={scope}&project={project}&thread={thread}";
+    let defaultUrl = "https://widgets.example.com/embed/status-dock?scope={scope}&project={project}&thread={thread}";
     const runtimeConfigStore = {
       subscribe: () => () => {},
       getSnapshot: () => [{
-        widgetId: "momento-dock",
+        widgetId: "custom-dock",
         kind: "url",
-        title: "Momento",
+        title: "Custom Dock",
         url: defaultUrl,
       }],
     };
@@ -1662,7 +1662,7 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
     };
     const frameHost = makeHookHost();
     const renderDefaultFrame = (slotEl) => {
-      const child = slotEl.props.children[0].props.children.find((c) => c.props.widget.widgetId === "momento-dock");
+      const child = slotEl.props.children[0].props.children.find((c) => c.props.widget.widgetId === "custom-dock");
       frameHost.reset();
       const tree = child.type({ ...child.props, React: frameHost.React, jsx });
       // Attach the fake contentWindow to iframeRef (hook slot 0).
@@ -1679,15 +1679,15 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
       projectKey: "Org/Inbox",
       threadTitle: "Inbox",
     });
-    const inboxDefaultChild = slotInbox.props.children[0].props.children.find((c) => c.props.widget.widgetId === "momento-dock");
-    assert.equal(inboxDefaultChild.key, "embed:default:momento-dock");
+    const inboxDefaultChild = slotInbox.props.children[0].props.children.find((c) => c.props.widget.widgetId === "custom-dock");
+    assert.equal(inboxDefaultChild.key, "embed:default:custom-dock");
     assert.equal(slotInbox.props["data-has-visible"], "false");
 
     const { tree: inboxTree } = renderDefaultFrame(slotInbox);
     const initialIframeSrc = inboxTree.props.children[0].props.src;
     assert.equal(inboxTree.props["data-visible"], "false");
     assert.equal(inboxTree.props.children[0].props.style.height, "0px");
-    assert.equal(posted.at(-1).targetOrigin, "https://momento.example.com");
+    assert.equal(posted.at(-1).targetOrigin, "https://widgets.example.com");
     assert.equal(posted.at(-1).message.type, "t3:widget_context");
     assert.equal(posted.at(-1).message.chatKey, "hq0:inbox-1");
     assert.equal(posted.at(-1).message.scope, "inbox");
@@ -1697,7 +1697,7 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
     const [onWindowMessage] = [...messageListeners];
     onWindowMessage({
       source: iframeWindow,
-      origin: "https://momento.example.com",
+      origin: "https://widgets.example.com",
       data: {
         protocol: WIDGET_PROTOCOL,
         type: "t3:widget_state",
@@ -1730,7 +1730,7 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
       projectKey: "DynacomSolutions/momento",
       threadTitle: "Momento Orchestrator",
     });
-    assert.equal(slotProject.props.children[0].props.children[0].key, "embed:default:momento-dock");
+    assert.equal(slotProject.props.children[0].props.children[0].key, "embed:default:custom-dock");
     assert.equal(slotProject.props["data-has-visible"], "false");
 
     const { tree: projectTree } = renderDefaultFrame(slotProject);
@@ -1745,7 +1745,7 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
     // Untagged late t3:widget_state right after switching is ignored during the grace window.
     onWindowMessage({
       source: iframeWindow,
-      origin: "https://momento.example.com",
+      origin: "https://widgets.example.com",
       data: {
         protocol: WIDGET_PROTOCOL,
         type: "t3:widget_state",
@@ -1755,12 +1755,12 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
     });
     const { tree: projectStillHiddenTree } = renderDefaultFrame(slotProject);
     assert.equal(projectStillHiddenTree.props["data-visible"], "false");
-    assert.equal(embedStateCache.get("hq0:orch-1", "momento-dock"), null);
+    assert.equal(embedStateCache.get("hq0:orch-1", "custom-dock"), null);
 
     // Warm iframe reports tagged visible: true, height: 76 on the project thread.
     onWindowMessage({
       source: iframeWindow,
-      origin: "https://momento.example.com",
+      origin: "https://widgets.example.com",
       data: {
         protocol: WIDGET_PROTOCOL,
         type: "t3:widget_state",
@@ -1783,9 +1783,9 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
       projectKey: "ThomasMcFarlane/t3-infinity",
       threadTitle: "Warm pill task",
     });
-    const defaultA = slotThreadA.props.children[0].props.children.find((c) => c.props.widget.widgetId === "momento-dock");
+    const defaultA = slotThreadA.props.children[0].props.children.find((c) => c.props.widget.widgetId === "custom-dock");
     const pinnedA = slotThreadA.props.children[0].props.children.find((c) => c.props.widget.widgetId === "custom-pinned");
-    assert.equal(defaultA.key, "embed:default:momento-dock");
+    assert.equal(defaultA.key, "embed:default:custom-dock");
     assert.equal(pinnedA.key, "embed:hq0:thread-A:custom-pinned");
 
     const { tree: threadATree } = renderDefaultFrame(slotThreadA);
@@ -1833,7 +1833,7 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
     // Out-of-order t3:widget_state tagged for orch-1 while viewing inbox-1 updates orch-1 cache only.
     onWindowMessage({
       source: iframeWindow,
-      origin: "https://momento.example.com",
+      origin: "https://widgets.example.com",
       data: {
         protocol: WIDGET_PROTOCOL,
         type: "t3:widget_state",
@@ -1842,12 +1842,12 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
         height: 92,
       },
     });
-    assert.equal(embedStateCache.get("hq0:orch-1", "momento-dock")?.height, 92);
-    assert.equal(embedStateCache.get("hq0:inbox-1", "momento-dock")?.height, 52);
+    assert.equal(embedStateCache.get("hq0:orch-1", "custom-dock")?.height, 92);
+    assert.equal(embedStateCache.get("hq0:inbox-1", "custom-dock")?.height, 52);
 
     // 5. Query-only URL config changes (&view=a -> &view=b) DO reload default widgets,
     //    while thread switches keep the same template and do NOT reload.
-    defaultUrl = "https://momento.example.com/embed/pinned-feed?scope={scope}&project={project}&thread={thread}&view=b";
+    defaultUrl = "https://widgets.example.com/embed/status-dock?scope={scope}&project={project}&thread={thread}&view=b";
     const slotQueryChanged = renderSlot({
       chatKey: "hq0:inbox-1",
       threadId: "inbox-1",
@@ -1862,7 +1862,7 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
 
     // 6. Changing the underlying template path ALSO reloads iframe.src.
     const srcAfterQueryChange = queryReloadedTree.props.children[0].props.src;
-    defaultUrl = "https://momento.example.com/embed/v2/pinned-feed?scope={scope}&project={project}&thread={thread}";
+    defaultUrl = "https://widgets.example.com/embed/v2/status-dock?scope={scope}&project={project}&thread={thread}";
     const slotPathChanged = renderSlot({
       chatKey: "hq0:inbox-1",
       threadId: "inbox-1",
@@ -1873,7 +1873,7 @@ test("mo-pbelg5: warm default iframe stays mounted across thread switches, posts
     renderDefaultFrame(slotPathChanged);
     const { tree: reloadedTree } = renderDefaultFrame(slotPathChanged);
     assert.notEqual(reloadedTree.props.children[0].props.src, srcAfterQueryChange);
-    assert.match(reloadedTree.props.children[0].props.src, /\/embed\/v2\/pinned-feed\?/);
+    assert.match(reloadedTree.props.children[0].props.src, /\/embed\/v2\/status-dock\?/);
 
     frameHost.cleanupAll();
   } finally {
@@ -2580,10 +2580,10 @@ test("mo-pbelg5 R1: reconciling React + DOM mount of createSplitWorkspace keeps 
       load: () => Promise.resolve([]),
       subscribe: () => () => {},
       getSnapshot: () => [{
-        widgetId: "momento-dock",
+        widgetId: "custom-dock",
         kind: "url",
-        title: "Momento",
-        url: "https://momento.example.com/embed/pinned-feed?scope={scope}&project={project}&thread={thread}",
+        title: "Custom Dock",
+        url: "https://widgets.example.com/embed/status-dock?scope={scope}&project={project}&thread={thread}",
       }],
     };
 
@@ -2680,7 +2680,7 @@ test("mo-pbelg5 R1: reconciling React + DOM mount of createSplitWorkspace keeps 
     harness.win.dispatchEvent({
       type: "message",
       source: iframeA.contentWindow,
-      origin: "https://momento.example.com",
+      origin: "https://widgets.example.com",
       data: {
         protocol: WIDGET_PROTOCOL,
         type: "t3:widget_state",
@@ -3246,10 +3246,10 @@ test("mo-pbelg5 R2 #1: memoised ThreadRouteView keeps pills registered and visib
       load: () => Promise.resolve([]),
       subscribe: () => () => {},
       getSnapshot: () => [{
-        widgetId: "momento-dock",
+        widgetId: "custom-dock",
         kind: "url",
-        title: "Momento",
-        url: "https://momento.example.com/embed/pinned-feed?scope={scope}&thread={thread}",
+        title: "Custom Dock",
+        url: "https://widgets.example.com/embed/status-dock?scope={scope}&thread={thread}",
       }],
     };
 
@@ -3311,14 +3311,14 @@ test("mo-pbelg5 R2 #1: memoised ThreadRouteView keeps pills registered and visib
       win.dispatchEvent({
         type: "message",
         source: iframe.contentWindow,
-        origin: "https://momento.example.com",
+        origin: "https://widgets.example.com",
         data: { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", chatKey, visible: true, height },
       });
     };
 
     const getPaneWidgetVisible = (paneId) => {
       const paneEl = rootContainer.querySelector(`[data-t3-warm-embed-pane="${paneId}"]`);
-      const widgetEl = paneEl?.querySelector('[data-t3-warm-embed-widget="momento-dock"]');
+      const widgetEl = paneEl?.querySelector('[data-t3-warm-embed-widget="custom-dock"]');
       return widgetEl?.getAttribute("data-visible") ?? null;
     };
 
@@ -3354,7 +3354,7 @@ test("mo-pbelg5 R2 #1: memoised ThreadRouteView keeps pills registered and visib
     assert.equal(routeRenderCounts.get("hq0:thread-C"), 1, "Memoised ThreadRouteView(C) must not re-render when pane A closes");
     assert.equal(warmEmbedRegistry.getPaneIdForChat("hq0:thread-C"), "root");
     assert.equal(warmEmbedRegistry.getSlot("root")?.chatKey, "hq0:thread-C");
-    assert.ok(warmEmbedRegistry.getSlot("root")?.placeholders?.get("momento-dock"), "C's placeholder must stay registered");
+    assert.ok(warmEmbedRegistry.getSlot("root")?.placeholders?.get("custom-dock"), "C's placeholder must stay registered");
     assert.equal(
       getPaneWidgetVisible("root"),
       "true",
@@ -3851,9 +3851,9 @@ test("mo-pbelg5 R2 #4: embedStateCache.set is never invoked inside a React setSt
     const runtimeConfigStore = {
       subscribe: () => () => {},
       getSnapshot: () => [{
-        widgetId: "momento-dock",
+        widgetId: "custom-dock",
         kind: "url",
-        title: "Momento",
+        title: "Custom Dock",
         url: "https://widgets.example.com/dock?scope={scope}",
       }],
     };
@@ -3944,7 +3944,7 @@ test("mo-pbelg5 R2 #4: embedStateCache.set is never invoked inside a React setSt
       origin: "https://widgets.example.com",
       data: { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", chatKey: "hq0:t-1", visible: true, height: 54 },
     });
-    assert.equal(embedStateCache.get("hq0:t-1", "momento-dock")?.height, 54);
+    assert.equal(embedStateCache.get("hq0:t-1", "custom-dock")?.height, 54);
     assert.equal(cacheNotifiedInsideUpdater, false, "cache.set must never fire inside a setState updater");
 
     frameHost.cleanupAll();
@@ -5476,7 +5476,7 @@ test("mo-48k2at + mo-99ace9 R1 fixes: collapsedHeight cap, thread-switch expande
 
   // 4. Thread switch onto a thread cached as expanded posts expanded: false and resets cache
   const embedStateCache = createEmbedWidgetStateCache();
-  embedStateCache.set("hq0:t-a", "momento-questions", {
+  embedStateCache.set("hq0:t-a", "custom-status-dock", {
     visible: true,
     expanded: true,
     height: 520,
@@ -5485,7 +5485,7 @@ test("mo-48k2at + mo-99ace9 R1 fixes: collapsedHeight cap, thread-switch expande
     badge: null,
     iconUrl: null,
   });
-  embedStateCache.set("hq0:t-b", "momento-questions", {
+  embedStateCache.set("hq0:t-b", "custom-status-dock", {
     visible: true,
     expanded: true,
     height: 480,
@@ -5536,10 +5536,10 @@ test("mo-48k2at + mo-99ace9 R1 fixes: collapsedHeight cap, thread-switch expande
   const runtimeConfigStore = {
     subscribe: () => () => {},
     getSnapshot: () => [{
-      widgetId: "momento-questions",
+      widgetId: "custom-status-dock",
       kind: "url",
-      title: "Momento",
-      url: "https://momento.example.test/embed/pinned-feed?scope={scope}",
+      title: "Custom Dock",
+      url: "https://widgets.example.test/embed/status-dock?scope={scope}",
     }],
   };
   const renderSlot = (chatKey) => {
@@ -5587,8 +5587,8 @@ test("mo-48k2at + mo-99ace9 R1 fixes: collapsedHeight cap, thread-switch expande
     assert.equal(posted.length > 0, true);
     assert.equal(posted.at(-1).msg.chatKey, "hq0:t-b");
     assert.equal(posted.at(-1).msg.expanded, false);
-    assert.equal(embedStateCache.get("hq0:t-b", "momento-questions")?.expanded, false);
-    assert.equal(embedStateCache.get("hq0:t-a", "momento-questions")?.expanded, false);
+    assert.equal(embedStateCache.get("hq0:t-b", "custom-status-dock")?.expanded, false);
+    assert.equal(embedStateCache.get("hq0:t-a", "custom-status-dock")?.expanded, false);
   } finally {
     globalThis.window = prevWin;
   }
@@ -5681,10 +5681,10 @@ test("mo-1bru8n: pinned URL widget renders underneath bottom pill with collapse/
   const runtimeConfigStore = {
     subscribe: () => () => {},
     getSnapshot: () => [{
-      widgetId: "momento-questions",
+      widgetId: "custom-status-dock",
       kind: "url",
-      title: "Momento",
-      url: "https://momento.dynacom.dev/embed/pinned-feed?scope={scope}",
+      title: "Custom Dock",
+      url: "https://widgets.example.test/embed/status-dock?scope={scope}",
     }],
   };
   const jsx = (type, props, key) => ({ type, props, key });
@@ -5710,7 +5710,7 @@ test("mo-1bru8n: pinned URL widget renders underneath bottom pill with collapse/
   const slotExpanded = renderSlot();
   assert.equal(slotExpanded.props["data-has-pinned"], "true");
   const children = slotExpanded.props.children[0].props.children;
-  assert.equal(children[0].key, "embed:default:momento-questions");
+  assert.equal(children[0].key, "embed:default:custom-status-dock");
   assert.equal(children[1].key, "embed:hq0:inbox:momento-project-tree");
   assert.deepEqual(children[1].props.context.pinnedWidgetIds, ["momento-project-tree"]);
 
