@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   ALLOWED_APPROVAL_DECISIONS,
   TrialChildApprovalsBridge,
+  TrialGlobalEnvPermissionBridge,
   WIDGET_PROTOCOL,
   buildApprovalResultMessage,
   buildHostApprovalsMessage,
@@ -1468,14 +1469,23 @@ test("mo-c7idxc: background thread approvals roll up into Inbox across environme
     },
   ]);
 
-  // Deduplication: if a mounted thread also publishes req-bg-cmd, Inbox shows it once
-  // and prefers the mounted thread's live responder.
+  // Deduplication: if a mounted thread also publishes a pending global request,
+  // Inbox shows it once and prefers the mounted thread's live responder.
+  store.publishGlobalApprovals([
+    {
+      item: serialiseHostApproval(
+        { requestId: "req-bg-mounted", requestKind: "command", detail: "npm run build", responseCapability: "live" },
+        { chatKey: "hq1:t-bg-cmd", environmentId: "hq1", threadId: "t-bg-cmd", source: "global", canOperate: true },
+      ),
+      bridged: null,
+    },
+  ]);
   const liveCalls = [];
   store.publishThreadApprovals(
     "hq1:t-bg-cmd",
     [
       serialiseHostApproval(
-        { requestId: "req-bg-cmd", requestKind: "command", detail: "npm run deploy", responseCapability: "live" },
+        { requestId: "req-bg-mounted", requestKind: "command", detail: "npm run build", responseCapability: "live" },
         { chatKey: "hq1:t-bg-cmd", environmentId: "hq1", threadId: "t-bg-cmd", source: "thread", canOperate: true },
       ),
     ],
@@ -1485,19 +1495,168 @@ test("mo-c7idxc: background thread approvals roll up into Inbox across environme
     },
   );
   const deduped = store.getApprovalsForScope("hq0:t-inbox", "inbox");
-  assert.equal(deduped.filter((a) => a.requestId === "req-bg-cmd").length, 1);
-  assert.equal(deduped.find((a) => a.requestId === "req-bg-cmd").source, "thread");
+  assert.equal(deduped.filter((a) => a.requestId === "req-bg-mounted").length, 1);
+  assert.equal(deduped.find((a) => a.requestId === "req-bg-mounted").source, "thread");
   const liveResult = await store.submitApprovalDecision({
     owningChatKey: "hq0:t-inbox",
     owningScope: "inbox",
     targetChatKey: "hq1:t-bg-cmd",
-    requestId: "req-bg-cmd",
+    requestId: "req-bg-mounted",
     decision: "accept",
   });
   assert.equal(liveResult.ok, true);
-  assert.deepEqual(liveCalls, [{ reqId: "req-bg-cmd", dec: "accept" }]);
+  assert.deepEqual(liveCalls, [{ reqId: "req-bg-mounted", dec: "accept" }]);
 
   store.unregisterGlobalResponders(responderToken);
+});
+
+test("mo-c7idxc R1: TrialGlobalEnvPermissionBridge pushes updated canRespond to Inbox on false-to-true transition, blocks duplicate submit until removed, requires targetChatKey, and skips message-mode userInputs", async () => {
+  const store = createHostApprovalsStore();
+  let envAllowed = false;
+  const pushedSnapshots = [];
+  const unsub = store.subscribeApprovals(() => {
+    pushedSnapshots.push(store.getApprovalsForScope("hq0:t-inbox", "inbox"));
+  });
+
+  const rpcCalls = [];
+  store.registerGlobalResponders(Symbol("responders"), {
+    respondToApproval: async (args) => {
+      rpcCalls.push(args);
+      return { _tag: "Success" };
+    },
+    canOperateEnv: () => envAllowed,
+  });
+
+  store.publishGlobalApprovals([
+    {
+      item: serialiseHostApproval(
+        { requestId: "req-perm-1", requestKind: "command", detail: "kubectl rollout status", responseCapability: "live" },
+        { chatKey: "hq1:t-deploy", environmentId: "hq1", threadId: "t-deploy", source: "global", canOperate: true },
+      ),
+      bridged: null,
+    },
+  ]);
+
+  const createHookEnv = () => {
+    const slots = [];
+    const effects = [];
+    let idx = 0;
+    let eIdx = 0;
+    const React = {
+      useRef(init) {
+        const i = idx++;
+        if (!(i in slots)) slots[i] = { current: init };
+        return slots[i];
+      },
+      useCallback(fn) { return fn; },
+      useSyncExternalStore(_sub, getSnap) { return getSnap(); },
+      useEffect(fn, deps) {
+        const i = eIdx++;
+        const prev = effects[i];
+        const changed = !prev || !deps || !prev.deps || deps.some((d, j) => !Object.is(d, prev.deps[j]));
+        if (changed) effects[i] = { fn, deps, cleanup: prev?.cleanup, dirty: true };
+      },
+    };
+    return {
+      React,
+      reset() { idx = 0; eIdx = 0; },
+      flush() {
+        for (const e of effects) {
+          if (e.dirty) {
+            e.cleanup?.();
+            e.dirty = false;
+            const c = e.fn();
+            e.cleanup = typeof c === "function" ? c : null;
+          }
+        }
+      },
+    };
+  };
+
+  const bridgeEnv = createHookEnv();
+  const watcherEnv = createHookEnv();
+  const jsx = (type, props, key) => ({ type, props, key });
+
+  const renderBridge = () => {
+    bridgeEnv.reset();
+    const watchers = TrialGlobalEnvPermissionBridge({
+      React: bridgeEnv.React,
+      jsx,
+      useCanOperate: () => envAllowed,
+      store,
+    });
+    bridgeEnv.flush();
+    for (const node of watchers ?? []) {
+      watcherEnv.reset();
+      node.type({ ...node.props, React: watcherEnv.React });
+      watcherEnv.flush();
+    }
+  };
+
+  // Initial mount while session permission is false -> pushed snapshot has canRespond: false.
+  renderBridge();
+  assert.equal(pushedSnapshots[pushedSnapshots.length - 1][0].canRespond, false);
+
+  // Permission loads (false -> true) WITHOUT republishing global entries ->
+  // store MUST notify subscribers and push canRespond: true.
+  const countBefore = pushedSnapshots.length;
+  envAllowed = true;
+  renderBridge();
+  assert.ok(pushedSnapshots.length > countBefore, "Expected permission flip to push a fresh Inbox snapshot");
+  assert.equal(pushedSnapshots[pushedSnapshots.length - 1][0].canRespond, true);
+
+  // Missing targetChatKey is rejected for cross-thread Inbox decisions.
+  const missingTarget = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t-inbox",
+    owningScope: "inbox",
+    requestId: "req-perm-1",
+    decision: "accept",
+  });
+  assert.equal(missingTarget.ok, false);
+  assert.match(missingTarget.error, /target chatKey/i);
+
+  // First decision succeeds; second decision before projection removes req-perm-1 is blocked.
+  const first = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t-inbox",
+    owningScope: "inbox",
+    targetChatKey: "hq1:t-deploy",
+    requestId: "req-perm-1",
+    decision: "accept",
+  });
+  assert.equal(first.ok, true);
+  assert.equal(store.getApprovalsForScope("hq0:t-inbox", "inbox")[0].isResponding, true);
+
+  const second = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t-inbox",
+    owningScope: "inbox",
+    targetChatKey: "hq1:t-deploy",
+    requestId: "req-perm-1",
+    decision: "decline",
+  });
+  assert.equal(second.ok, false);
+  assert.equal(rpcCalls.length, 1);
+
+  // Once projection clears req-perm-1, resolvedRequests is pruned cleanly.
+  store.publishGlobalApprovals([]);
+  assert.equal(store.getApprovalsForScope("hq0:t-inbox", "inbox").length, 0);
+
+  // Message-mode userInput prompts with live capability stay in native drawer.
+  assert.equal(
+    isApprovalUserInput({
+      requestId: "req-msg-mode",
+      responseCapability: "live",
+      responseMode: "message",
+      questions: [{
+        id: "ssh",
+        header: "Keywarden T3 SSH approval v1",
+        question: "Approve SSH?",
+        options: [{ label: "Approve" }, { label: "Refuse" }],
+      }],
+    }),
+    false,
+  );
+
+  unsub();
 });
 
 test("mo-c7idxc: handleEmbedWidgetMessage forwards inbox scope for cross-thread approval decisions", async () => {

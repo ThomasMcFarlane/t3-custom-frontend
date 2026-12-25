@@ -105,7 +105,9 @@ export function isApprovalUserInput(userInput) {
   if (!userInput || typeof userInput !== "object") return false;
   if (!cleanString(userInput.requestId)) return false;
   // Message-mode prompts are dismissible natively and have no pill dismiss action.
-  if (cleanString(userInput.responseCapability) === "message") return false;
+  if (cleanString(userInput.responseCapability) === "message" || cleanString(userInput.responseMode) === "message") {
+    return false;
+  }
   const questions = Array.isArray(userInput.questions) ? userInput.questions : null;
   if (!questions || questions.length !== 1) return false;
   const q = questions[0];
@@ -511,12 +513,18 @@ export function createHostApprovalsStore() {
   // Global pending approvals snapshot across all connected environments (for Inbox rollup).
   let globalEntries = EMPTY_APPROVALS;
   let globalSignature = "[]";
+  let globalEnvIds = EMPTY_APPROVALS;
   // Token-keyed global RPC responders registered by mounted ChatView instances.
   const globalResponders = new Map();
+  // Token-keyed reactive environment permission overrides from TrialGlobalEnvPermissionBridge.
+  // Map<ownerToken, Map<envId, boolean>>
+  const globalEnvPermissions = new Map();
   // Cached merged frozen arrays per chatKey for referential stability in useSyncExternalStore.
   const mergedCache = new Map();
   // Guard against duplicate concurrent submissions for the same requestId.
   const inFlightRequests = new Set();
+  // Keep succeeded requests marked as responding until the host snapshot removes them.
+  const resolvedRequests = new Set();
 
   const getActiveGlobalResponders = () => {
     let latest = null;
@@ -524,6 +532,41 @@ export function createHostApprovalsStore() {
       latest = entry;
     }
     return latest;
+  };
+
+  const getReactiveGlobalEnvPermission = (envId) => {
+    const key = cleanString(envId);
+    if (!key) return null;
+    let resolved = null;
+    for (const perms of globalEnvPermissions.values()) {
+      if (perms.has(key)) {
+        resolved = Boolean(perms.get(key));
+      }
+    }
+    return resolved;
+  };
+
+  const pruneResolvedRequests = () => {
+    if (resolvedRequests.size === 0) return;
+    const activeIds = new Set();
+    for (const chatKey of threadSources.keys()) {
+      const entry = getActiveOwnerEntry(threadSources, chatKey);
+      if (entry) {
+        for (const a of entry.approvals) activeIds.add(a.requestId);
+      }
+    }
+    for (const parentKey of childSources.keys()) {
+      const entry = getActiveOwnerEntry(childSources, parentKey);
+      if (entry) {
+        for (const a of entry.approvals) activeIds.add(a.requestId);
+      }
+    }
+    for (const entry of globalEntries) {
+      if (entry?.item?.requestId) activeIds.add(entry.item.requestId);
+    }
+    for (const id of [...resolvedRequests]) {
+      if (!activeIds.has(id)) resolvedRequests.delete(id);
+    }
   };
 
   const getActiveOwnerEntry = (sourceMap, chatKey) => {
@@ -641,6 +684,7 @@ export function createHostApprovalsStore() {
       const nextActive = getActiveOwnerEntry(sourceMap, key);
       if ((prevActive?.signature ?? "[]") !== (nextActive?.signature ?? "[]")) {
         recomputeMerged(key);
+        pruneResolvedRequests();
         notifyApprovals();
       }
       return;
@@ -658,6 +702,7 @@ export function createHostApprovalsStore() {
     });
     if ((prevActive?.signature ?? "[]") !== signature) {
       recomputeMerged(key);
+      pruneResolvedRequests();
       notifyApprovals();
     }
   };
@@ -675,6 +720,7 @@ export function createHostApprovalsStore() {
     const nextActive = getActiveOwnerEntry(sourceMap, key);
     if ((prevActive?.signature ?? "[]") !== (nextActive?.signature ?? "[]")) {
       recomputeMerged(key);
+      pruneResolvedRequests();
       notifyApprovals();
     }
   };
@@ -703,12 +749,17 @@ export function createHostApprovalsStore() {
 
   const applyLiveGlobalState = (item) => {
     if (!item) return item;
+    const reactivePerm = item.environmentId ? getReactiveGlobalEnvPermission(item.environmentId) : null;
     const responders = getActiveGlobalResponders();
-    const canOp = typeof responders?.canOperateEnv === "function" && item.environmentId
-      ? Boolean(responders.canOperateEnv(item.environmentId))
-      : null;
+    const canOp = reactivePerm !== null
+      ? reactivePerm
+      : (typeof responders?.canOperateEnv === "function" && item.environmentId
+        ? Boolean(responders.canOperateEnv(item.environmentId))
+        : null);
     const nextCanRespond = canOp === false ? false : item.canRespond;
-    const nextIsResponding = Boolean(item.isResponding || inFlightRequests.has(item.requestId));
+    const nextIsResponding = Boolean(
+      item.isResponding || inFlightRequests.has(item.requestId) || resolvedRequests.has(item.requestId),
+    );
     if (nextCanRespond === item.canRespond && nextIsResponding === item.isResponding) {
       return item;
     }
@@ -724,6 +775,7 @@ export function createHostApprovalsStore() {
     const seen = new Set();
     const deduped = [];
     const itemsOnly = [];
+    const envSet = new Set();
     for (const entry of rawList) {
       const item = entry?.item ?? entry;
       if (!item || typeof item !== "object" || !cleanString(item.requestId)) continue;
@@ -734,12 +786,51 @@ export function createHostApprovalsStore() {
         bridged: entry?.bridged ?? null,
       });
       itemsOnly.push(item);
+      if (cleanString(item.environmentId)) envSet.add(cleanString(item.environmentId));
     }
     const nextSignature = JSON.stringify(itemsOnly);
     if (nextSignature === globalSignature) return;
     globalSignature = nextSignature;
     globalEntries = deduped.length > 0 ? Object.freeze(deduped) : EMPTY_APPROVALS;
+    const sortedEnvs = [...envSet].sort();
+    const envIdsChanged = sortedEnvs.length !== globalEnvIds.length
+      || sortedEnvs.some((id, idx) => id !== globalEnvIds[idx]);
+    if (envIdsChanged) {
+      globalEnvIds = sortedEnvs.length > 0 ? Object.freeze(sortedEnvs) : EMPTY_APPROVALS;
+    }
+    pruneResolvedRequests();
     notifyApprovals();
+  };
+
+  const getGlobalEnvironmentIds = () => globalEnvIds;
+
+  const setGlobalEnvPermission = (ownerToken, envId, allowed) => {
+    const token = ownerToken ?? DEFAULT_OWNER_TOKEN;
+    const key = cleanString(envId);
+    if (!key) return;
+    const prevEffective = getReactiveGlobalEnvPermission(key);
+    let perms = globalEnvPermissions.get(token);
+    if (!perms) {
+      perms = new Map();
+      globalEnvPermissions.set(token, perms);
+    }
+    const nextBool = Boolean(allowed);
+    if (perms.get(key) === nextBool) return;
+    perms.set(key, nextBool);
+    const nextEffective = getReactiveGlobalEnvPermission(key);
+    if (prevEffective !== nextEffective && globalEntries.length > 0) {
+      notifyApprovals();
+    }
+  };
+
+  const clearGlobalEnvPermissions = (ownerToken) => {
+    const token = ownerToken ?? DEFAULT_OWNER_TOKEN;
+    if (!globalEnvPermissions.has(token)) return;
+    const prevPerms = globalEnvPermissions.get(token);
+    globalEnvPermissions.delete(token);
+    if (globalEntries.length > 0 && prevPerms && prevPerms.size > 0) {
+      notifyApprovals();
+    }
   };
 
   const registerGlobalResponders = (ownerToken, responders) => {
@@ -774,7 +865,7 @@ export function createHostApprovalsStore() {
       seen.add(item.requestId);
       const next = applyGlobal
         ? applyLiveGlobalState(item)
-        : (inFlightRequests.has(item.requestId) && !item.isResponding
+        : ((inFlightRequests.has(item.requestId) || resolvedRequests.has(item.requestId)) && !item.isResponding
           ? Object.freeze({ ...item, isResponding: true })
           : item);
       merged.push(next);
@@ -883,13 +974,20 @@ export function createHostApprovalsStore() {
     }
 
     if (!matchedApproval && isInboxOwner) {
+      if (!targetKey) {
+        return buildApprovalResultMessage({
+          requestId: reqId,
+          ok: false,
+          error: "Missing approval target chatKey.",
+        });
+      }
       // Search other mounted threads first so live ChatView responders handle them.
       for (const chatKey of threadSources.keys()) {
         if (chatKey === ownerKey) continue;
         const entry = getActiveOwnerEntry(threadSources, chatKey);
         const candidate = entry?.approvals?.find((a) => a.requestId === reqId) ?? null;
         if (candidate) {
-          if (targetKey && targetKey !== candidate.chatKey) {
+          if (targetKey !== candidate.chatKey) {
             return buildApprovalResultMessage({
               requestId: reqId,
               ok: false,
@@ -909,7 +1007,7 @@ export function createHostApprovalsStore() {
         const entry = getActiveOwnerEntry(childSources, parentKey);
         const candidate = entry?.approvals?.find((a) => a.requestId === reqId) ?? null;
         if (candidate) {
-          if (targetKey && targetKey !== candidate.chatKey) {
+          if (targetKey !== candidate.chatKey) {
             return buildApprovalResultMessage({
               requestId: reqId,
               ok: false,
@@ -927,7 +1025,7 @@ export function createHostApprovalsStore() {
       const globalMatch = globalEntries.find((entry) => entry?.item?.requestId === reqId) ?? null;
       if (globalMatch) {
         const candidate = applyLiveGlobalState(globalMatch.item);
-        if (targetKey && targetKey !== candidate.chatKey) {
+        if (targetKey !== candidate.chatKey) {
           return buildApprovalResultMessage({
             requestId: reqId,
             ok: false,
@@ -995,7 +1093,7 @@ export function createHostApprovalsStore() {
       });
     }
 
-    if (matchedApproval.isResponding || inFlightRequests.has(reqId)) {
+    if (matchedApproval.isResponding || inFlightRequests.has(reqId) || resolvedRequests.has(reqId)) {
       return buildApprovalResultMessage({
         requestId: reqId,
         ok: false,
@@ -1026,6 +1124,7 @@ export function createHostApprovalsStore() {
           error: "Approval decision could not be submitted.",
         });
       }
+      resolvedRequests.add(reqId);
       return buildApprovalResultMessage({ requestId: reqId, ok: true });
     } catch (err) {
       return buildApprovalResultMessage({
@@ -1048,6 +1147,9 @@ export function createHostApprovalsStore() {
     publishChildApprovals,
     clearChildApprovals,
     publishGlobalApprovals,
+    getGlobalEnvironmentIds,
+    setGlobalEnvPermission,
+    clearGlobalEnvPermissions,
     registerGlobalResponders,
     unregisterGlobalResponders,
     getApprovalsForChat,
@@ -1385,6 +1487,49 @@ export function TrialChildApprovalsBridge({
 
   if (typeof jsx !== "function" || uniqueEnvIds.length === 0) return null;
   return uniqueEnvIds.map((envId) => jsx(ChildEnvPermissionWatcher, {
+    React,
+    envId,
+    useCanOperate,
+    onPermissionChange: handlePermissionChange,
+  }, envId));
+}
+
+export function TrialGlobalEnvPermissionBridge({
+  React,
+  jsx,
+  useCanOperate = null,
+  store = getHostApprovalsStore(),
+}) {
+  const { useCallback, useEffect, useRef, useSyncExternalStore } = React;
+  const ownerTokenRef = useRef(null);
+  if (!ownerTokenRef.current) ownerTokenRef.current = Symbol("global-env-permissions");
+
+  const subscribe = useCallback(
+    (listener) => store.subscribeApprovals(listener),
+    [store],
+  );
+  const getSnapshot = useCallback(
+    () => store.getGlobalEnvironmentIds(),
+    [store],
+  );
+  const envIds = useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_APPROVALS);
+
+  const handlePermissionChange = useCallback(
+    (envId, allowed) => {
+      store.setGlobalEnvPermission(ownerTokenRef.current, envId, allowed);
+    },
+    [store],
+  );
+
+  useEffect(() => {
+    const token = ownerTokenRef.current;
+    return () => {
+      store.clearGlobalEnvPermissions(token);
+    };
+  }, [store]);
+
+  if (typeof jsx !== "function" || envIds.length === 0) return null;
+  return envIds.map((envId) => jsx(ChildEnvPermissionWatcher, {
     React,
     envId,
     useCanOperate,
