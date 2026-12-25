@@ -14,6 +14,7 @@ import {
   isMomentoBottomPillWidget,
   parseSseChunk,
   partitionScopedIssues,
+  resolveApprovalOptions,
   validateMomentoOrigin,
   validateQuestionDrafts,
 } from "../src/momento-api-client.mjs";
@@ -236,19 +237,57 @@ test("mo-lsmwj9: createMomentoApiClient keeps token strictly in memory, retries 
     await client.answerQuestion("q-1", { answers: { p1: { selected_option_ids: ["yes"], selected_labels: ["Yes"] } } });
     assert.equal(tokenCalls, 2, "cached in-memory token reused without re-exchange");
 
-    // 403 refusal permanently blocks subsequent exchanges
-    const refusedClient = createMomentoApiClient({
+    // 403/404 from token exchange uses bounded exponential backoff (NOT permanent refusal) and recovers after backoff.
+    let nowMs = 1_000_000;
+    let exchangeAttempts = 0;
+    const backoffClient = createMomentoApiClient({
       origin: "https://momento.dynacom.dev",
       fetchImpl,
+      now: () => nowMs,
       tokenExchangeImpl: async () => {
-        const err = new Error("Forbidden");
-        err.status = 403;
-        throw err;
+        exchangeAttempts += 1;
+        if (exchangeAttempts === 1) {
+          const err = new Error("Forbidden");
+          err.status = 403;
+          throw err;
+        }
+        return { token: "recovered-token", expiresAt: new Date(nowMs + 600_000).toISOString() };
       },
     });
-    await assert.rejects(() => refusedClient.ensureToken(), /Forbidden/);
-    assert.equal(refusedClient.getAuthState().refused, true);
-    await assert.rejects(() => refusedClient.ensureToken(), /refused/i);
+    await assert.rejects(() => backoffClient.ensureToken(), /Forbidden/);
+    assert.equal(backoffClient.getAuthState().refused, false);
+    assert.equal(backoffClient.getAuthState().backingOff, true);
+    assert.equal(backoffClient.getAuthState().consecutiveFailures, 1);
+    await assert.rejects(() => backoffClient.ensureToken(), (err) => err?.code === "auth_backoff");
+    nowMs += 5_000;
+    const recoveredToken = await backoffClient.ensureToken();
+    assert.equal(recoveredToken, "recovered-token");
+    assert.equal(backoffClient.getAuthState().consecutiveFailures, 0);
+
+    // Shared in-flight token exchange is isolated from first caller's AbortSignal.
+    let slowExchangeCalls = 0;
+    const sharedClient = createMomentoApiClient({
+      origin: "https://momento.dynacom.dev",
+      fetchImpl: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ items: [] }) }),
+      tokenExchangeImpl: async ({ signal }) => {
+        slowExchangeCalls += 1;
+        return new Promise((resolve, reject) => {
+          const t = setTimeout(() => resolve({ token: "shared-tok", expiresAt: null }), 25);
+          signal?.addEventListener("abort", () => {
+            clearTimeout(t);
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        });
+      },
+    });
+    const ac = new AbortController();
+    const firstCall = sharedClient.listQuestions({}, ac.signal).then(() => "ok", (e) => e.name);
+    const secondCall = sharedClient.listQuestions({}).then(() => "ok", (e) => e.name);
+    ac.abort();
+    assert.equal(await firstCall, "AbortError");
+    assert.equal(await secondCall, "ok");
+    assert.equal(slowExchangeCalls, 1);
+    assert.equal(sharedClient.getAuthState().consecutiveFailures, 0);
 
     // SSE chunk parsing handles split frames and event IDs
     const sseEvents = [];
@@ -288,9 +327,76 @@ test("mo-lsmwj9: fail-closed scoping and approval/answer builders", () => {
   assert.equal(isApprovalQuestion(questions[1]), false);
 
   const approvalBody = buildApprovalAnswerBody(questions[3], { decision: "approved", reason: "Looks good" });
-  assert.equal(approvalBody.decision.decision, "approved");
-  assert.equal(approvalBody.decision.granted.duration_seconds, 900);
-  assert.equal(approvalBody.decision.reason, "Looks good");
+  assert.equal("decision" in approvalBody, false, "must NOT send unknown top-level 'decision' key");
+  assert.equal(approvalBody.approval_decision.decision, "approved");
+  assert.equal(approvalBody.approval_decision.granted.duration_seconds, 900);
+  assert.equal(approvalBody.approval_decision.reason, "Looks good");
+
+  // Security: ambiguous / multi-scope option sets MUST NOT be treated as binary approvals
+  const multiScopeQ = {
+    id: "q-multi-scope",
+    host_context: { kind: "permission" },
+    prompts: [{
+      id: "p",
+      allow_free_text: false,
+      options: [
+        { id: "always", label: "Always allow" },
+        { id: "once", label: "Allow once" },
+        { id: "deny", label: "Deny" },
+      ],
+    }],
+  };
+  assert.equal(resolveApprovalOptions(multiScopeQ), null);
+  assert.equal(isApprovalQuestion(multiScopeQ), false, "multi-scope options must route to normal Question view");
+  assert.throws(() => buildApprovalAnswerBody(multiScopeQ, { decision: "approved" }), /ambiguous/i);
+
+  const durationChoiceQ = {
+    id: "q-duration-choice",
+    host_context: { kind: "permission" },
+    prompts: [{
+      id: "p",
+      allow_free_text: false,
+      options: [
+        { id: "30d", label: "Allow for 30 days" },
+        { id: "15m", label: "Allow 15 minutes" },
+        { id: "deny", label: "Deny" },
+      ],
+    }],
+  };
+  assert.equal(resolveApprovalOptions(durationChoiceQ), null);
+  assert.equal(isApprovalQuestion(durationChoiceQ), false);
+
+  const nonApprovalPairQ = {
+    id: "q-continue-stop",
+    host_context: { kind: "permission" },
+    prompts: [{
+      id: "p",
+      allow_free_text: false,
+      options: [
+        { id: "c", label: "Continue" },
+        { id: "s", label: "Stop" },
+      ],
+    }],
+  };
+  assert.equal(resolveApprovalOptions(nonApprovalPairQ), null);
+  assert.equal(isApprovalQuestion(nonApprovalPairQ), false);
+  assert.throws(() => buildApprovalAnswerBody(nonApprovalPairQ, { decision: "approved" }), /ambiguous/i);
+
+  const binaryApprovalQ = {
+    id: "q-binary-appr",
+    host_context: { kind: "permission" },
+    prompts: [{
+      id: "p",
+      allow_free_text: false,
+      options: [
+        { id: "allow", label: "Allow once" },
+        { id: "deny", label: "Deny" },
+      ],
+    }],
+  };
+  assert.equal(isApprovalQuestion(binaryApprovalQ), true);
+  const binaryBody = buildApprovalAnswerBody(binaryApprovalQ, { decision: "approved" });
+  assert.deepEqual(binaryBody.answers.p.selected_option_ids, ["allow"]);
 
   const issues = [
     { id: "mo-1", status: "in_progress", project_key: "ThomasMcFarlane/t3-infinity", thread_key: "hq0:t-1" },
@@ -638,4 +744,233 @@ test("mo-lsmwj9: native-bottom-pill.css enforces min-width: 0, overflow-x: clip/
   assert.match(css, /var\(--border\)/);
   assert.match(css, /t3-np-voice-dock/);
   assert.match(css, /t3-np-chip-approval\.is-amber/);
+});
+
+test("mo-lsmwj9 R1 fixes: host approvals invoke real responder with single-object signature, inbox snapshot is referentially stable, and thread_key/status queries are sent", async () => {
+  // 1. Real-store host approval submission uses { owningChatKey, owningScope, targetChatKey, requestId, decision }
+  const host = makeStatefulReact();
+  const hostApprovalsStore = createHostApprovalsStore();
+  const responderCalls = [];
+  const appr = serialiseHostApproval(
+    { requestId: "req-real-1", requestKind: "command", detail: "npm run build", responseCapability: "live" },
+    { chatKey: "hq0:t-1", environmentId: "hq0", threadId: "t-1", canOperate: true },
+  );
+  hostApprovalsStore.publishThreadApprovals(
+    "hq0:t-1",
+    [appr],
+    async (requestId, decision) => {
+      responderCalls.push({ requestId, decision });
+      return { _tag: "Success" };
+    },
+    "owner-1",
+  );
+
+  // 2. Inbox snapshot stability (useSyncExternalStore requirement)
+  const snap1 = hostApprovalsStore.getApprovalsForScope("hq0:inbox", "inbox");
+  const snap2 = hostApprovalsStore.getApprovalsForScope("hq0:inbox", "inbox");
+  assert.strictEqual(snap1, snap2, "repeated getApprovalsForScope(inbox) calls MUST return the exact same reference");
+  assert.equal(snap1.length, 1);
+
+  host.reset();
+  const tree = NativeBottomPill({
+    React: host.React,
+    jsx,
+    momentoOrigin: "https://momento.dynacom.dev",
+    context: { chatKey: "hq0:t-1", threadId: "t-1", environmentId: "hq0", scope: "thread" },
+    hostApprovalsStore,
+    initialExpanded: true,
+    initialTab: "approval",
+    disableLiveUpdates: true,
+  });
+  host.flush();
+
+  const approveBtn = findOne(tree, (n) => n.props?.["data-t3-approval-decision"] === "accept");
+  assert.ok(approveBtn);
+  await approveBtn.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(responderCalls, [{ requestId: "req-real-1", decision: "accept" }]);
+  host.cleanup();
+
+  // 3. Thread scope passes thread_key to /api/v1/questions and status-filtered /api/v1/issues queries
+  const requestedUrls = [];
+  const apiClient = createMomentoApiClient({
+    origin: "https://momento.dynacom.dev",
+    tokenExchangeImpl: async () => ({ token: "tok", expiresAt: new Date(Date.now() + 600_000).toISOString() }),
+    fetchImpl: async (url) => {
+      requestedUrls.push(url);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ items: [] }) };
+    },
+  });
+  const host2 = makeStatefulReact();
+  host2.reset();
+  NativeBottomPill({
+    React: host2.React,
+    jsx,
+    momentoOrigin: "https://momento.dynacom.dev",
+    apiClient,
+    context: {
+      chatKey: "hq0:t-99",
+      threadId: "t-99",
+      environmentId: "hq0",
+      projectKey: "ThomasMcFarlane/t3-infinity",
+      scope: "thread",
+    },
+    hostApprovalsStore: null,
+  });
+  host2.flush();
+  await new Promise((r) => setTimeout(r, 15));
+  host2.cleanup();
+
+  assert.ok(
+    requestedUrls.some((u) => u.includes("/api/v1/questions") && u.includes("thread_key=hq0%3At-99")),
+    `expected thread_key query in /api/v1/questions, got: ${JSON.stringify(requestedUrls)}`,
+  );
+  assert.ok(
+    requestedUrls.some((u) => u.includes("/api/v1/issues") && u.includes("status=in_progress")),
+    `expected status=in_progress query in /api/v1/issues, got: ${JSON.stringify(requestedUrls)}`,
+  );
+  assert.ok(
+    requestedUrls.some((u) => u.includes("/api/v1/issues") && u.includes("status=blocked_on_owner")),
+    `expected status=blocked_on_owner query in /api/v1/issues, got: ${JSON.stringify(requestedUrls)}`,
+  );
+});
+
+test("mo-lsmwj9 R1 fixes: stale refresh cannot resurrect answered question, selected question stays by id on prepend, and structured approval details render", async () => {
+  const host = makeStatefulReact();
+  let triggerRefresh;
+  let pendingRefreshResolve = null;
+  let refreshMode = "immediate";
+  let currentData = [
+    {
+      id: "q-1",
+      title: "First",
+      status: "open",
+      thread_key: "hq0:t-1",
+      prompts: [
+        { id: "p-1", prompt: "Step 1", options: [{ id: "a", label: "A" }], allow_free_text: true },
+        { id: "p-2", prompt: "Step 2", options: [{ id: "b", label: "B" }], allow_free_text: true },
+      ],
+    },
+    {
+      id: "q-2",
+      title: "Second",
+      status: "open",
+      thread_key: "hq0:t-1",
+      prompts: [{ id: "p-2a", prompt: "Q2", options: [{ id: "x", label: "X" }], allow_free_text: true }],
+    },
+  ];
+  const postedIds = [];
+  const fakeClient = {
+    listQuestions() {
+      if (refreshMode === "gated") {
+        return new Promise((r) => { pendingRefreshResolve = r; });
+      }
+      return Promise.resolve(currentData);
+    },
+    async listIssues() { return []; },
+    startLiveUpdates({ onRefresh }) {
+      triggerRefresh = onRefresh;
+      return () => {};
+    },
+    async answerQuestion(id) {
+      postedIds.push(id);
+      return { ok: true };
+    },
+    async dismissQuestion() { return { ok: true }; },
+  };
+
+  const renderPill = (extra = {}) => {
+    host.reset();
+    const tree = NativeBottomPill({
+      React: host.React,
+      jsx,
+      momentoOrigin: "https://momento.dynacom.dev",
+      apiClient: fakeClient,
+      context: { chatKey: "hq0:t-1", threadId: "t-1", environmentId: "hq0", scope: "thread" },
+      hostApprovalsStore: null,
+      initialExpanded: true,
+      initialTab: "input",
+      ...extra,
+    });
+    host.flush();
+    return tree;
+  };
+
+  let tree = renderPill();
+  await new Promise((r) => setTimeout(r, 0));
+  tree = renderPill();
+
+  // Prompt progress indicator renders on multi-prompt question
+  const progress = findOne(tree, (n) => n.props?.["data-t3-pill-prompt-progress"] === "true");
+  assert.equal(progress?.props?.children, "Prompt 1 of 2");
+
+  // Select q-2, then prepend q-new -> user stays on q-2!
+  findOne(tree, (n) => n.props?.["data-t3-pill-action"] === "next").props.onClick({ preventDefault() {}, stopPropagation() {} });
+  tree = renderPill();
+  findOne(tree, (n) => n.props?.["data-t3-pill-action"] === "next").props.onClick({ preventDefault() {}, stopPropagation() {} });
+  tree = renderPill();
+  assert.equal(findOne(tree, (n) => n.props?.["data-t3-pill-question-id"])?.props?.["data-t3-pill-question-id"], "q-2");
+
+  currentData = [
+    { id: "q-new", title: "New", status: "open", thread_key: "hq0:t-1", prompts: [{ id: "p-n", prompt: "?", options: [{ id: "y", label: "Y" }], allow_free_text: true }] },
+    ...currentData,
+  ];
+  triggerRefresh();
+  await new Promise((r) => setTimeout(r, 0));
+  tree = renderPill();
+  assert.equal(findOne(tree, (n) => n.props?.["data-t3-pill-question-id"])?.props?.["data-t3-pill-question-id"], "q-2", "prepend must not jump user off selected question.id");
+
+  // Start a slow refresh BEFORE submitting q-2, then resolve it AFTER submit -> q-2 MUST NOT resurrect!
+  const staleSnapshot = [...currentData];
+  refreshMode = "gated";
+  triggerRefresh();
+  findOne(tree, (n) => n.props?.["data-t3-pill-option-id"] === "x").props.onClick({ preventDefault() {}, stopPropagation() {} });
+  tree = renderPill();
+  await findOne(tree, (n) => n.type === "form").props.onSubmit({ preventDefault() {}, stopPropagation() {} });
+  tree = renderPill();
+  assert.deepEqual(postedIds, ["q-2"]);
+
+  pendingRefreshResolve(staleSnapshot);
+  await new Promise((r) => setTimeout(r, 0));
+  tree = renderPill();
+  const stillHasQ2 = findOne(tree, (n) => n.props?.["data-t3-pill-question-id"] === "q-2");
+  assert.equal(stillHasQ2, null, "stale refresh must not resurrect answered question q-2");
+  host.cleanup();
+
+  // Structured Momento approval details render before Approve/Deny buttons
+  const host3 = makeStatefulReact();
+  host3.reset();
+  const apprTree = NativeBottomPill({
+    React: host3.React,
+    jsx,
+    momentoOrigin: "https://momento.dynacom.dev",
+    context: { chatKey: "hq0:t-1", threadId: "t-1", environmentId: "hq0", scope: "thread" },
+    hostApprovalsStore: null,
+    initialExpanded: true,
+    initialTab: "approval",
+    disableLiveUpdates: true,
+    initialQuestions: [{
+      id: "qa-1",
+      status: "open",
+      thread_key: "hq0:t-1",
+      title: "SSH Lease",
+      approval: {
+        title: "SSH lease",
+        summary: "Temporary access",
+        subject: { node: "hq0" },
+        target: { host: "prod-db" },
+        grant_scope: "thread_tree",
+        expires_at: "2026-12-26T00:00:00Z",
+        controls: [{ type: "duration_select", requested_secs: 86400 }],
+      },
+    }],
+  });
+  host3.flush();
+  const detailsNode = findOne(apprTree, (n) => n.props?.["data-t3-approval-details"] === "true");
+  assert.ok(detailsNode, "structured approval details list must render");
+  const detailsText = JSON.stringify(detailsNode);
+  assert.match(detailsText, /prod-db/);
+  assert.match(detailsText, /hq0/);
+  assert.match(detailsText, /thread_tree/);
+  assert.match(detailsText, /1d/);
+  host3.cleanup();
 });

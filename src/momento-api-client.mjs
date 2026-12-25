@@ -21,6 +21,13 @@ export const RETRY_BASE_MS = 2_000;
 export const RETRY_MAX_MS = 60_000;
 export const MIN_TOKEN_REFRESH_MS = 15_000;
 export const DEFAULT_TOKEN_REFRESH_MS = 20 * 60_000;
+export const DEFAULT_TOKEN_EXCHANGE_TIMEOUT_MS = 15_000;
+export const ACTIVE_AND_WAITING_QUERY_STATUSES = Object.freeze([
+  "in_progress",
+  "blocked",
+  "blocked_on_owner",
+  "waiting",
+]);
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
@@ -165,13 +172,55 @@ function isTruthyFlagOrPayload(value) {
 }
 
 /**
- * Whether a Momento question is an approval/permission/access request
- * (matches Momento's `web/src/lib/approvalCard.ts` `isApprovalQuestion`).
+ * Resolve an unambiguous binary Approve/Deny option pair on a non-structured
+ * Momento question.
+ *
+ * Security invariant: ONLY returns a match when the question has a single
+ * prompt with exactly two options: one clear positive option and one clear
+ * negative option. Multi-scope or ambiguous option sets (e.g.
+ * `["Always allow", "Allow once", "Deny"]`, `["Allow for 30 days", "Allow 15 minutes", "Deny"]`,
+ * or non-approval pairs like `["Continue", "Stop"]`) return `null` so they are
+ * routed to the normal Question view where every option label is explicitly
+ * visible and selectable.
  */
-export function isApprovalQuestion(question) {
-  if (!question || typeof question !== "object") return false;
-  if (question.approval != null) return true;
-  const ctx = question.host_context;
+export function resolveApprovalOptions(question) {
+  if (!question || typeof question !== "object") return null;
+  if (question.approval != null) return null;
+  const prompts = Array.isArray(question.prompts) ? question.prompts : [];
+  if (prompts.length !== 1) return null;
+  const prompt = prompts[0];
+  if (!prompt || typeof prompt.id !== "string" || !prompt.id.trim()) return null;
+  if (prompt.multi_select) return null;
+  const options = Array.isArray(prompt.options) ? prompt.options : [];
+  if (options.length !== 2) return null;
+
+  const positives = [];
+  const negatives = [];
+  for (const opt of options) {
+    if (!opt || typeof opt !== "object" || typeof opt.id !== "string" || !opt.id.trim()) {
+      return null;
+    }
+    const label = typeof opt.label === "string" ? opt.label.trim() : "";
+    if (!label) return null;
+    const isPos = APPROVE_LABEL_RE.test(label);
+    const isNeg = DENY_LABEL_RE.test(label);
+    if (isPos && isNeg) return null;
+    if (isPos) positives.push(opt);
+    else if (isNeg) negatives.push(opt);
+    else return null;
+  }
+
+  if (positives.length !== 1 || negatives.length !== 1) return null;
+  if (positives[0].id === negatives[0].id) return null;
+  return {
+    promptId: prompt.id,
+    approveOption: positives[0],
+    denyOption: negatives[0],
+  };
+}
+
+function hasApprovalHostContext(question) {
+  const ctx = question?.host_context;
   if (!ctx || typeof ctx !== "object" || Array.isArray(ctx)) return false;
   if (ctx.approval === true || ctx.permission === true) return true;
   const kind = typeof ctx.kind === "string" ? ctx.kind.trim().toLowerCase() : "";
@@ -196,6 +245,22 @@ export function isApprovalQuestion(question) {
   }
   if (ctx.mcp_approval === true || ctx.mcp_permission === true) return true;
   return false;
+}
+
+/**
+ * Whether a Momento question should be rendered as a binary Approve/Deny approval card.
+ * Structured approvals (`question.approval != null`) always render as approval cards.
+ * Host-marked or `kind === "approval"` option-based questions render as binary approval
+ * cards ONLY when `resolveApprovalOptions(question)` finds an unambiguous single positive
+ * and single negative option; multi-scope/ambiguous option sets stay in the normal
+ * Question view so the user explicitly sees and chooses every option label.
+ */
+export function isApprovalQuestion(question) {
+  if (!question || typeof question !== "object") return false;
+  if (question.approval != null) return true;
+  const isMarkedApproval = question.kind === "approval" || hasApprovalHostContext(question);
+  if (!isMarkedApproval) return false;
+  return resolveApprovalOptions(question) !== null;
 }
 
 /**
@@ -377,6 +442,7 @@ export function filterIssuesByScope(issues, {
   }
   // Thread scope (fail closed)
   const directThreads = collectThreadIdentifiers({ threadId, chatKey, environmentId });
+  const targetProject = typeof projectKey === "string" ? projectKey.trim().toLowerCase() : "";
   if (directThreads.size === 0) return [];
   return issues.filter((issue) => {
     if (!issue || typeof issue !== "object") return false;
@@ -389,12 +455,20 @@ export function filterIssuesByScope(issues, {
       issue.host_context?.thread_key,
       issue.host_context?.thread_id,
     ].filter((v) => typeof v === "string" && v.trim()).map((v) => v.trim());
-    for (const cand of candidates) {
-      if (directThreads.has(cand)) return true;
-      const idx = cand.indexOf(":");
-      if (idx > 0 && idx < cand.length - 1 && directThreads.has(cand.slice(idx + 1))) {
-        return true;
+    if (candidates.length > 0) {
+      for (const cand of candidates) {
+        if (directThreads.has(cand)) return true;
+        const idx = cand.indexOf(":");
+        if (idx > 0 && idx < cand.length - 1 && directThreads.has(cand.slice(idx + 1))) {
+          return true;
+        }
       }
+      return false;
+    }
+    if (targetProject) {
+      const rawProj = issue.project_key ?? issue.project ?? issue.project_slug ?? "";
+      const normProj = typeof rawProj === "string" ? rawProj.trim().toLowerCase() : "";
+      return Boolean(normProj) && normProj === targetProject;
     }
     return false;
   });
@@ -474,7 +548,10 @@ export function validateQuestionDrafts(question, drafts = {}) {
 
 /**
  * Build the `POST /api/v1/questions/{id}/answer` body for a Momento approval question.
- * Supports both structured `question.approval` requests and host-marked option-based approval questions.
+ * Supports structured `question.approval` requests (`approval_decision`, never `decision`)
+ * and unambiguous two-option host-marked approval questions (`resolveApprovalOptions`).
+ * Throws if an option-based question has ambiguous or unmatched options so we never
+ * silently grant a broader scope or submit an empty answer.
  */
 export function buildApprovalAnswerBody(question, { decision = "approved", reason = "" } = {}) {
   const normDecision = decision === "approved" || decision === "accept" ? "approved" : "declined";
@@ -499,33 +576,62 @@ export function buildApprovalAnswerBody(question, { decision = "approved", reaso
       ...(trimmedReason ? { reason: trimmedReason } : {}),
     };
     return {
-      decision: decisionPayload,
+      approval_decision: decisionPayload,
       answer_source: null,
     };
   }
 
-  // Option-based host-marked approval question
-  const prompts = Array.isArray(question?.prompts) ? question.prompts : [];
-  const drafts = {};
-  for (const prompt of prompts) {
-    const options = Array.isArray(prompt?.options) ? prompt.options : [];
-    const matched = options.find((opt) => {
-      const label = typeof opt?.label === "string" ? opt.label : "";
-      return normDecision === "approved" ? APPROVE_LABEL_RE.test(label) : DENY_LABEL_RE.test(label);
-    });
-    drafts[prompt.id] = {
-      selectedOptionIds: matched ? [matched.id] : [],
-      freeText: trimmedReason || (!matched ? (normDecision === "approved" ? "Approved" : "Denied") : ""),
-    };
+  // Option-based host-marked approval question: require unambiguous two-option match.
+  const resolved = resolveApprovalOptions(question);
+  if (!resolved) {
+    throw new Error(
+      "Approval options are ambiguous or unsupported; answer this question in the Questions tab so every option is explicit.",
+    );
   }
+  const matched = normDecision === "approved" ? resolved.approveOption : resolved.denyOption;
+  const drafts = {
+    [resolved.promptId]: {
+      selectedOptionIds: [matched.id],
+      freeText: trimmedReason,
+    },
+  };
   return {
     answers: buildStructuredAnswers(question, drafts),
     answer_source: null,
   };
 }
 
-function isRefusalStatus(status) {
-  return status === 401 || status === 403 || status === 404;
+function createAbortError(signal) {
+  if (signal?.reason !== undefined) return signal.reason;
+  if (typeof DOMException === "function") {
+    return new DOMException("The operation was aborted.", "AbortError");
+  }
+  const err = new Error("The operation was aborted.");
+  err.name = "AbortError";
+  return err;
+}
+
+function raceWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(createAbortError(signal));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      reject(createAbortError(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 function computeExpiryMs(expiresAt, ttlSeconds, nowMs) {
@@ -591,6 +697,7 @@ export function createMomentoApiClient({
   tokenExchangeImpl = fetchTailscaleWidgetToken,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
   sseDebounceMs = DEFAULT_SSE_DEBOUNCE_MS,
+  tokenExchangeTimeoutMs = DEFAULT_TOKEN_EXCHANGE_TIMEOUT_MS,
 } = {}) {
   const validOrigin = validateMomentoOrigin(origin);
   if (!validOrigin) {
@@ -600,15 +707,21 @@ export function createMomentoApiClient({
   let cachedToken = null;
   let expiresAtMs = 0;
   let inFlightTokenPromise = null;
-  let authRefused = false;
   let consecutiveTokenFailures = 0;
   let nextTokenRetryAtMs = 0;
+  let lastTokenError = null;
 
   function invalidateToken(expectedToken) {
     if (expectedToken === undefined || cachedToken === expectedToken) {
       cachedToken = null;
       expiresAtMs = 0;
     }
+  }
+
+  function resetAuthBackoff() {
+    consecutiveTokenFailures = 0;
+    nextTokenRetryAtMs = 0;
+    lastTokenError = null;
   }
 
   function hasFreshToken() {
@@ -619,11 +732,8 @@ export function createMomentoApiClient({
   }
 
   async function ensureToken({ forceRefresh = false, signal } = {}) {
-    if (authRefused) {
-      const err = new Error("Momento widget authentication was refused.");
-      err.code = "auth_refused";
-      err.status = 403;
-      throw err;
+    if (signal?.aborted) {
+      throw createAbortError(signal);
     }
     if (!forceRefresh && hasFreshToken()) {
       return cachedToken;
@@ -635,40 +745,50 @@ export function createMomentoApiClient({
       err.retryAfterMs = nextTokenRetryAtMs - currentNow;
       throw err;
     }
-    if (inFlightTokenPromise) {
-      return inFlightTokenPromise;
-    }
-    inFlightTokenPromise = (async () => {
-      try {
-        const result = await tokenExchangeImpl({
-          baseUrl: validOrigin,
-          fetchImpl,
-          signal,
-        });
-        const token = typeof result?.token === "string" ? result.token.trim() : "";
-        if (!token) {
-          throw new Error("Widget token exchange returned an empty token.");
+    if (!inFlightTokenPromise) {
+      inFlightTokenPromise = (async () => {
+        // Isolate the shared token exchange from any individual caller's AbortSignal
+        // so one aborted caller never kills an in-flight exchange for concurrent callers.
+        const exchangeAc = typeof AbortController === "function" ? new AbortController() : null;
+        let timeoutId = null;
+        if (exchangeAc && typeof tokenExchangeTimeoutMs === "number" && Number.isFinite(tokenExchangeTimeoutMs) && tokenExchangeTimeoutMs > 0) {
+          timeoutId = setTimeout(() => {
+            exchangeAc.abort(new Error("Momento widget token exchange timed out."));
+          }, tokenExchangeTimeoutMs);
+          timeoutId?.unref?.();
         }
-        cachedToken = token;
-        expiresAtMs = computeExpiryMs(result.expiresAt ?? result.expires_at ?? null, result.ttl_seconds ?? null, now());
-        consecutiveTokenFailures = 0;
-        nextTokenRetryAtMs = 0;
-        return token;
-      } catch (err) {
-        if (err && typeof err.status === "number" && isRefusalStatus(err.status)) {
-          authRefused = true;
+        try {
+          const result = await tokenExchangeImpl({
+            baseUrl: validOrigin,
+            fetchImpl,
+            signal: exchangeAc?.signal,
+          });
+          const token = typeof result?.token === "string" ? result.token.trim() : "";
+          if (!token) {
+            throw new Error("Widget token exchange returned an empty token.");
+          }
+          cachedToken = token;
+          expiresAtMs = computeExpiryMs(result.expiresAt ?? result.expires_at ?? null, result.ttl_seconds ?? null, now());
+          consecutiveTokenFailures = 0;
+          nextTokenRetryAtMs = 0;
+          lastTokenError = null;
+          return token;
+        } catch (err) {
           invalidateToken();
-        } else {
           const delay = retryDelayMs(consecutiveTokenFailures);
           consecutiveTokenFailures += 1;
           nextTokenRetryAtMs = now() + delay;
+          lastTokenError = err instanceof Error ? err.message : String(err);
+          throw err;
+        } finally {
+          if (timeoutId !== null) clearTimeout(timeoutId);
+          inFlightTokenPromise = null;
         }
-        throw err;
-      } finally {
-        inFlightTokenPromise = null;
-      }
-    })();
-    return inFlightTokenPromise;
+      })();
+      // Prevent unhandled rejection if all callers abort before the shared fetch settles.
+      inFlightTokenPromise.catch(() => {});
+    }
+    return raceWithSignal(inFlightTokenPromise, signal);
   }
 
   async function authedFetch(path, { method = "GET", body, signal, accept = "application/json", extraHeaders = {} } = {}) {
@@ -762,14 +882,42 @@ export function createMomentoApiClient({
     });
   }
 
-  async function listIssues({ status = null, project = null, limit = 100 } = {}, signal) {
+  async function listIssues({ status = null, project = null, threadKey = null, limit = 100 } = {}, signal) {
     const params = new URLSearchParams();
     if (typeof status === "string" && status.trim()) params.set("status", status.trim());
     if (typeof project === "string" && project.trim()) params.set("project", project.trim());
+    if (typeof threadKey === "string" && threadKey.trim()) params.set("thread_key", threadKey.trim());
     if (typeof limit === "number" && Number.isFinite(limit) && limit > 0) params.set("limit", String(Math.floor(limit)));
     const qs = params.toString();
     const data = await authedJson(`/api/v1/issues${qs ? `?${qs}` : ""}`, { method: "GET", signal });
     return Array.isArray(data?.items) ? data.items : (Array.isArray(data) ? data : []);
+  }
+
+  async function listActiveAndWaitingIssues({ project = null, threadKey = null, limit = 100 } = {}, signal) {
+    const results = await Promise.allSettled(
+      ACTIVE_AND_WAITING_QUERY_STATUSES.map((status) => listIssues({ status, project, threadKey, limit }, signal)),
+    );
+    const seen = new Set();
+    const merged = [];
+    let firstError = null;
+    let succeeded = 0;
+    for (const res of results) {
+      if (res.status === "fulfilled") {
+        succeeded += 1;
+        for (const item of res.value) {
+          const id = item?.id;
+          if (id && seen.has(id)) continue;
+          if (id) seen.add(id);
+          merged.push(item);
+        }
+      } else if (!firstError) {
+        firstError = res.reason;
+      }
+    }
+    if (succeeded === 0 && firstError) {
+      throw firstError;
+    }
+    return merged;
   }
 
   async function listProjects(signal) {
@@ -797,7 +945,7 @@ export function createMomentoApiClient({
     };
 
     const connectSse = async () => {
-      if (stopped || authRefused) return;
+      if (stopped) return;
       sseAbort = new AbortController();
       try {
         const response = await authedFetch("/api/v1/events/stream", {
@@ -833,7 +981,7 @@ export function createMomentoApiClient({
         if (stopped || sseAbort?.signal?.aborted) return;
         onError?.(err);
       }
-      if (!stopped && !authRefused) {
+      if (!stopped) {
         const delay = retryDelayMs(sseFailures);
         sseFailures += 1;
         reconnectTimer = setTimeout(() => {
@@ -847,7 +995,7 @@ export function createMomentoApiClient({
     void connectSse();
     if (typeof intervalMs === "number" && Number.isFinite(intervalMs) && intervalMs > 0) {
       pollTimer = setInterval(() => {
-        if (!stopped && !authRefused) {
+        if (!stopped) {
           onRefresh?.();
         }
       }, intervalMs);
@@ -873,16 +1021,21 @@ export function createMomentoApiClient({
     origin: validOrigin,
     ensureToken,
     invalidateToken,
+    resetAuthBackoff,
     getAuthState: () => ({
       hasToken: Boolean(cachedToken),
-      refused: authRefused,
+      refused: false,
+      backingOff: nextTokenRetryAtMs > now(),
+      nextRetryAtMs: nextTokenRetryAtMs,
       expiresAtMs,
       consecutiveFailures: consecutiveTokenFailures,
+      lastError: lastTokenError,
     }),
     listQuestions,
     answerQuestion,
     dismissQuestion,
     listIssues,
+    listActiveAndWaitingIssues,
     listProjects,
     startLiveUpdates,
   };

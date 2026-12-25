@@ -18,6 +18,7 @@ import {
   filterQuestionsByScope,
   isApprovalQuestion,
   partitionScopedIssues,
+  resolveApprovalOptions,
   validateQuestionDrafts,
 } from "./momento-api-client.mjs";
 import {
@@ -29,8 +30,114 @@ import {
 } from "./host-approvals.mjs";
 
 const EMPTY_LIST = Object.freeze([]);
+const MAX_SETTLED_QUESTION_IDS = 200;
+const SETTLED_QUESTION_TTL_MS = 60_000;
 
 export const PILL_TABS = Object.freeze(["own", "waiting", "input", "approval"]);
+
+function formatDurationSecs(secs) {
+  if (typeof secs !== "number" || !Number.isFinite(secs) || secs <= 0) return null;
+  if (secs % 86400 === 0) return `${secs / 86400}d`;
+  if (secs % 3600 === 0) return `${secs / 3600}h`;
+  if (secs % 60 === 0) return `${secs / 60}m`;
+  return `${secs}s`;
+}
+
+function formatBytes(bytes) {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return null;
+  const gib = 1024 ** 3;
+  const mib = 1024 ** 2;
+  if (bytes >= gib) return `${(bytes / gib).toFixed(bytes % gib === 0 ? 0 : 1)} GiB`;
+  if (bytes >= mib) return `${(bytes / mib).toFixed(bytes % mib === 0 ? 0 : 1)} MiB`;
+  return `${bytes} B`;
+}
+
+function formatApprovalFieldValue(val) {
+  if (val == null) return null;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    return trimmed || null;
+  }
+  if (typeof val === "number" || typeof val === "boolean") {
+    return String(val);
+  }
+  if (Array.isArray(val)) {
+    const parts = val.map((item) => formatApprovalFieldValue(item)).filter(Boolean);
+    return parts.length > 0 ? parts.join(", ") : null;
+  }
+  if (typeof val === "object") {
+    const parts = [];
+    for (const [k, v] of Object.entries(val)) {
+      const formatted = formatApprovalFieldValue(v);
+      if (formatted) parts.push(`${k}: ${formatted}`);
+    }
+    return parts.length > 0 ? parts.join(" · ") : null;
+  }
+  return null;
+}
+
+function extractApprovalDetails(approval) {
+  if (!approval || typeof approval !== "object") return EMPTY_LIST;
+  const rows = [];
+  const pushRow = (label, value) => {
+    const formatted = formatApprovalFieldValue(value);
+    if (formatted) rows.push({ label, value: formatted });
+  };
+
+  pushRow("Action", approval.action);
+  pushRow("Target", approval.target);
+  const nodeVal = approval.node ?? approval.subject?.node ?? approval.subject?.host ?? null;
+  pushRow("Node", nodeVal);
+  if (approval.subject && typeof approval.subject === "object") {
+    const restSubject = {};
+    for (const [k, v] of Object.entries(approval.subject)) {
+      if ((k === "node" || k === "host") && v === nodeVal) continue;
+      restSubject[k] = v;
+    }
+    pushRow("Subject", restSubject);
+  } else if (typeof approval.subject === "string") {
+    pushRow("Subject", approval.subject);
+  }
+  pushRow("Scope", approval.grant_scope ?? approval.scope);
+
+  let durationShown = false;
+  if (approval.duration != null) {
+    pushRow("Duration", typeof approval.duration === "number" ? formatDurationSecs(approval.duration) : approval.duration);
+    durationShown = true;
+  } else if (typeof approval.duration_secs === "number") {
+    pushRow("Duration", formatDurationSecs(approval.duration_secs));
+    durationShown = true;
+  } else if (typeof approval.duration_seconds === "number") {
+    pushRow("Duration", formatDurationSecs(approval.duration_seconds));
+    durationShown = true;
+  }
+
+  if (Array.isArray(approval.controls)) {
+    for (const control of approval.controls) {
+      if (control?.type === "duration_select" && typeof control.requested_secs === "number" && !durationShown) {
+        pushRow("Duration", formatDurationSecs(control.requested_secs));
+        durationShown = true;
+      } else if (control?.type === "memory_slider" && typeof control.requested_bytes === "number") {
+        pushRow("Memory", formatBytes(control.requested_bytes));
+      } else if (control?.type === "cpu_slider" && typeof control.requested_milli === "number") {
+        pushRow("CPU", `${control.requested_milli}m`);
+      }
+    }
+  }
+
+  pushRow("Expires", approval.expires_at ?? approval.expiry);
+  pushRow("Reason", approval.reason);
+  return rows;
+}
+
+function shallowEqualArray(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
 
 const clientCache = new Map();
 
@@ -170,27 +277,66 @@ export function NativeBottomPill({
   const [activeTab, setActiveTab] = useState(initialTab);
   const [rawQuestions, setRawQuestions] = useState(() => (Array.isArray(initialQuestions) ? initialQuestions : EMPTY_LIST));
   const [rawIssues, setRawIssues] = useState(() => (Array.isArray(initialIssues) ? initialIssues : EMPTY_LIST));
-  const [questionIndex, setQuestionIndex] = useState(0);
+  const [selectedQuestionId, setSelectedQuestionId] = useState(null);
   const [promptIndex, setPromptIndex] = useState(0);
   const [draftsByQuestionId, setDraftsByQuestionId] = useState(() => ({}));
   const [approvalReasonsById, setApprovalReasonsById] = useState(() => ({}));
   const [submittingById, setSubmittingById] = useState(() => ({}));
   const [errorMessage, setErrorMessage] = useState(null);
+  const [loadError, setLoadError] = useState(null);
 
   // Synchronous in-flight submission guard so rapid double-clicks or Enter+click
   // can NEVER fire duplicate POST /api/v1/questions/{id}/answer requests.
   const inFlightSubmitIdsRef = useRef(new Set());
+  // Monotonic refresh generation counter to discard out-of-order / pre-submit responses.
+  const refreshSeqRef = useRef(0);
+  // Bounded map of recently settled question IDs -> timestamp to prevent resurrection.
+  const settledQuestionIdsRef = useRef(new Map());
+  // Stable snapshot cache for useSyncExternalStore when hostApprovalsStore is custom/mocked.
+  const approvalsSnapshotRef = useRef(EMPTY_LIST);
+  const activeChatKeyRef = useRef(chatKey);
+  activeChatKeyRef.current = chatKey;
   const approvalFrameIdRef = useRef(`native-bottom-pill:${widgetId}:${chatKey ?? "global"}`);
   const prevChatKeyRef = useRef(chatKey);
+
+  const recordSettledQuestion = useCallback((questionId) => {
+    if (!questionId) return;
+    const nowMs = Date.now();
+    const map = settledQuestionIdsRef.current;
+    map.delete(questionId);
+    map.set(questionId, nowMs);
+    while (map.size > MAX_SETTLED_QUESTION_IDS) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+    // Bump refresh sequence so any in-flight refresh started before this settle is ignored.
+    refreshSeqRef.current += 1;
+  }, []);
+
+  const filterOutSettledQuestions = useCallback((questions) => {
+    const map = settledQuestionIdsRef.current;
+    if (map.size === 0) return questions;
+    const nowMs = Date.now();
+    for (const [id, settledAt] of map.entries()) {
+      if (nowMs - settledAt > SETTLED_QUESTION_TTL_MS) {
+        map.delete(id);
+      }
+    }
+    if (map.size === 0) return questions;
+    return questions.filter((q) => !q?.id || !map.has(q.id));
+  }, []);
 
   // Reset popover expansion, navigation indices, and error banner on thread switch.
   useEffect(() => {
     if (prevChatKeyRef.current !== chatKey) {
       prevChatKeyRef.current = chatKey;
+      refreshSeqRef.current += 1;
       setExpanded(false);
-      setQuestionIndex(0);
+      setSelectedQuestionId(null);
       setPromptIndex(0);
       setErrorMessage(null);
+      setLoadError(null);
     }
   }, [chatKey]);
 
@@ -215,33 +361,68 @@ export function NativeBottomPill({
   );
   const getApprovalsSnapshot = useCallback(() => {
     if (!hostApprovalsStore || !chatKey) return EMPTY_LIST;
-    if (typeof hostApprovalsStore.getApprovalsForScope === "function") {
-      return hostApprovalsStore.getApprovalsForScope(chatKey, scope) ?? EMPTY_LIST;
+    const raw = typeof hostApprovalsStore.getApprovalsForScope === "function"
+      ? (hostApprovalsStore.getApprovalsForScope(chatKey, scope) ?? EMPTY_LIST)
+      : (hostApprovalsStore.getApprovalsForChat?.(chatKey) ?? EMPTY_LIST);
+    const next = Array.isArray(raw) ? raw : EMPTY_LIST;
+    if (shallowEqualArray(approvalsSnapshotRef.current, next)) {
+      return approvalsSnapshotRef.current;
     }
-    return hostApprovalsStore.getApprovalsForChat?.(chatKey) ?? EMPTY_LIST;
+    approvalsSnapshotRef.current = next;
+    return next;
   }, [hostApprovalsStore, chatKey, scope]);
   const hostApprovals = useSyncExternalStore(subscribeApprovals, getApprovalsSnapshot, getApprovalsSnapshot);
 
   // Fetch questions and issues from Momento API.
   const refreshData = useCallback(async (signal) => {
     if (!client) return;
-    try {
-      const queryProject = scope === "project" && projectKey ? projectKey : null;
-      const [questions, issues] = await Promise.all([
-        client.listQuestions({ status: "open", project: queryProject }, signal).catch(() => null),
-        client.listIssues({ project: queryProject }, signal).catch(() => null),
-      ]);
-      if (signal?.aborted) return;
-      if (Array.isArray(questions)) {
-        setRawQuestions(questions);
-      }
-      if (Array.isArray(issues)) {
-        setRawIssues(issues);
-      }
-    } catch {
-      // Transient fetch/auth failures are handled by client backoff.
+    const seq = ++refreshSeqRef.current;
+    const opChatKey = chatKey;
+    const queryProject = scope === "project" && projectKey ? projectKey : null;
+    const issueProject = (scope === "project" || scope === "thread") && projectKey ? projectKey : null;
+    const queryThreadKey = scope === "thread"
+      ? (chatKey || (environmentId && threadId ? `${environmentId}:${threadId}` : threadId) || null)
+      : null;
+
+    const issuesPromise = typeof client.listActiveAndWaitingIssues === "function"
+      ? client.listActiveAndWaitingIssues({ project: issueProject }, signal)
+      : (typeof client.listIssues === "function"
+        ? client.listIssues({ project: issueProject }, signal)
+        : Promise.resolve(EMPTY_LIST));
+
+    const questionsPromise = typeof client.listQuestions === "function"
+      ? client.listQuestions({ status: "open", project: queryProject, threadKey: queryThreadKey }, signal)
+      : Promise.resolve(EMPTY_LIST);
+
+    const [qResult, iResult] = await Promise.allSettled([questionsPromise, issuesPromise]);
+    if (signal?.aborted || seq !== refreshSeqRef.current || activeChatKeyRef.current !== opChatKey) {
+      return;
     }
-  }, [client, scope, projectKey]);
+
+    let anySuccess = false;
+    let firstErr = null;
+    if (qResult.status === "fulfilled" && Array.isArray(qResult.value)) {
+      anySuccess = true;
+      setRawQuestions(filterOutSettledQuestions(qResult.value));
+    } else if (qResult.status === "rejected") {
+      firstErr = qResult.reason;
+    }
+    if (iResult.status === "fulfilled" && Array.isArray(iResult.value)) {
+      anySuccess = true;
+      setRawIssues(iResult.value);
+    } else if (iResult.status === "rejected" && !firstErr) {
+      firstErr = iResult.reason;
+    }
+
+    if (anySuccess && !firstErr) {
+      setLoadError(null);
+    } else if (firstErr && (!anySuccess || qResult.status === "rejected")) {
+      const msg = firstErr instanceof Error && firstErr.message
+        ? firstErr.message
+        : "Unable to load Momento updates.";
+      setLoadError(msg);
+    }
+  }, [client, scope, projectKey, chatKey, threadId, environmentId, filterOutSettledQuestions]);
 
   useEffect(() => {
     if (!client || disableLiveUpdates) return undefined;
@@ -290,17 +471,29 @@ export function NativeBottomPill({
   const activeCount = activeTasks.length;
   const waitingCount = waitingTasks.length;
   const totalCount = questionCount + approvalCount + activeCount + waitingCount;
-  const isVisible = totalCount > 0 || Boolean(voiceDockActive);
+  const isVisible = totalCount > 0 || Boolean(voiceDockActive) || Boolean(loadError);
 
   useEffect(() => {
     onVisibilityChange?.(widgetId, isVisible, chatKey);
   }, [onVisibilityChange, widgetId, isVisible, chatKey]);
 
-  // Keep questionIndex and promptIndex in bounds.
+  // Track selected question by question.id instead of array index so prepended
+  // questions never jump the user away or unmount their textarea mid-typing.
+  const resolvedQuestionIndex = selectedQuestionId
+    ? regularQuestions.findIndex((q) => q?.id === selectedQuestionId)
+    : -1;
   const safeQuestionIndex = regularQuestions.length > 0
-    ? Math.max(0, Math.min(questionIndex, regularQuestions.length - 1))
+    ? (resolvedQuestionIndex >= 0 ? resolvedQuestionIndex : 0)
     : 0;
   const currentQuestion = regularQuestions[safeQuestionIndex] ?? null;
+
+  useEffect(() => {
+    const activeId = currentQuestion?.id ?? null;
+    if (activeId && selectedQuestionId !== activeId) {
+      setSelectedQuestionId(activeId);
+    }
+  }, [currentQuestion?.id, selectedQuestionId]);
+
   const currentPrompts = Array.isArray(currentQuestion?.prompts) ? currentQuestion.prompts : EMPTY_LIST;
   const safePromptIndex = currentPrompts.length > 0
     ? Math.max(0, Math.min(promptIndex, currentPrompts.length - 1))
@@ -349,6 +542,7 @@ export function NativeBottomPill({
   const handleOptionToggle = useCallback((question, prompt, optionId, event) => {
     stopEvent(event);
     if (!question?.id || !prompt?.id || inFlightSubmitIdsRef.current.has(question.id)) return;
+    setSelectedQuestionId(question.id);
     setErrorMessage(null);
     setDraftsByQuestionId((prev) => {
       const existing = prev[question.id] ?? createInitialDrafts(question);
@@ -376,6 +570,7 @@ export function NativeBottomPill({
 
   const handleFreeTextChange = useCallback((question, prompt, nextValue) => {
     if (!question?.id || !prompt?.id || inFlightSubmitIdsRef.current.has(question.id)) return;
+    setSelectedQuestionId(question.id);
     setErrorMessage(null);
     setDraftsByQuestionId((prev) => {
       const existing = prev[question.id] ?? createInitialDrafts(question);
@@ -401,7 +596,7 @@ export function NativeBottomPill({
     } else if (safeQuestionIndex > 0) {
       const prevQ = regularQuestions[safeQuestionIndex - 1];
       const prevPromptsLen = Array.isArray(prevQ?.prompts) ? prevQ.prompts.length : 1;
-      setQuestionIndex(safeQuestionIndex - 1);
+      setSelectedQuestionId(prevQ?.id ?? null);
       setPromptIndex(Math.max(0, prevPromptsLen - 1));
     }
   }, [safePromptIndex, safeQuestionIndex, regularQuestions]);
@@ -412,10 +607,11 @@ export function NativeBottomPill({
     if (safePromptIndex < currentPrompts.length - 1) {
       setPromptIndex(safePromptIndex + 1);
     } else if (safeQuestionIndex < regularQuestions.length - 1) {
-      setQuestionIndex(safeQuestionIndex + 1);
+      const nextQ = regularQuestions[safeQuestionIndex + 1];
+      setSelectedQuestionId(nextQ?.id ?? null);
       setPromptIndex(0);
     }
-  }, [safePromptIndex, currentPrompts.length, safeQuestionIndex, regularQuestions.length]);
+  }, [safePromptIndex, currentPrompts.length, safeQuestionIndex, regularQuestions]);
 
   const handleSubmitQuestion = useCallback(async (question, event) => {
     stopEvent(event);
@@ -430,6 +626,7 @@ export function NativeBottomPill({
       return;
     }
 
+    const opChatKey = chatKey;
     inFlightSubmitIdsRef.current.add(question.id);
     setSubmittingById((prev) => ({ ...prev, [question.id]: true }));
     setErrorMessage(null);
@@ -437,15 +634,21 @@ export function NativeBottomPill({
       const answers = buildStructuredAnswers(question, drafts);
       // ONLY call Momento's answer endpoint; NEVER send a duplicate user chat message.
       await client.answerQuestion(question.id, { answers, answer_source: null });
+      recordSettledQuestion(question.id);
       setRawQuestions((prev) => prev.filter((item) => item?.id !== question.id));
       setDraftsByQuestionId((prev) => {
         const next = { ...prev };
         delete next[question.id];
         return next;
       });
-      setPromptIndex(0);
+      if (activeChatKeyRef.current === opChatKey) {
+        setSelectedQuestionId((prev) => (prev === question.id ? null : prev));
+        setPromptIndex(0);
+      }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Failed to submit answer.");
+      if (activeChatKeyRef.current === opChatKey) {
+        setErrorMessage(err instanceof Error ? err.message : "Failed to submit answer.");
+      }
     } finally {
       inFlightSubmitIdsRef.current.delete(question.id);
       setSubmittingById((prev) => {
@@ -454,21 +657,28 @@ export function NativeBottomPill({
         return next;
       });
     }
-  }, [client, draftsByQuestionId]);
+  }, [client, chatKey, draftsByQuestionId, recordSettledQuestion]);
 
   const handleDismissQuestion = useCallback(async (question, event) => {
     stopEvent(event);
     if (!question?.id || !client) return;
     if (inFlightSubmitIdsRef.current.has(question.id)) return;
+    const opChatKey = chatKey;
     inFlightSubmitIdsRef.current.add(question.id);
     setSubmittingById((prev) => ({ ...prev, [question.id]: true }));
     setErrorMessage(null);
     try {
       await client.dismissQuestion(question.id);
+      recordSettledQuestion(question.id);
       setRawQuestions((prev) => prev.filter((item) => item?.id !== question.id));
-      setPromptIndex(0);
+      if (activeChatKeyRef.current === opChatKey) {
+        setSelectedQuestionId((prev) => (prev === question.id ? null : prev));
+        setPromptIndex(0);
+      }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Failed to dismiss question.");
+      if (activeChatKeyRef.current === opChatKey) {
+        setErrorMessage(err instanceof Error ? err.message : "Failed to dismiss question.");
+      }
     } finally {
       inFlightSubmitIdsRef.current.delete(question.id);
       setSubmittingById((prev) => {
@@ -477,32 +687,45 @@ export function NativeBottomPill({
         return next;
       });
     }
-  }, [client]);
+  }, [client, chatKey, recordSettledQuestion]);
 
   const handleHostApprovalClick = useCallback(async (approval, decision, event) => {
     stopEvent(event);
     if (!approval?.requestId) return;
     const key = `host:${approval.requestId}`;
     if (inFlightSubmitIdsRef.current.has(key)) return;
+    const opChatKey = chatKey;
     inFlightSubmitIdsRef.current.add(key);
     setSubmittingById((prev) => ({ ...prev, [key]: true }));
     setErrorMessage(null);
     try {
+      const targetChatKey = approval.chatKey ?? chatKey;
       const payload = {
+        owningChatKey: chatKey,
+        owningScope: scope,
+        targetChatKey,
         requestId: approval.requestId,
         decision,
-        chatKey: approval.chatKey ?? chatKey,
+        chatKey: targetChatKey,
       };
       if (typeof onApprovalDecision === "function") {
         await onApprovalDecision(payload);
       } else if (typeof hostApprovalsStore?.submitApprovalDecision === "function") {
-        const result = await hostApprovalsStore.submitApprovalDecision(chatKey, payload);
-        if (result && result.ok === false && result.error) {
+        const result = await hostApprovalsStore.submitApprovalDecision({
+          owningChatKey: chatKey,
+          owningScope: scope,
+          targetChatKey,
+          requestId: approval.requestId,
+          decision,
+        });
+        if (result && result.ok === false && result.error && activeChatKeyRef.current === opChatKey) {
           setErrorMessage(result.error);
         }
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Failed to submit approval decision.");
+      if (activeChatKeyRef.current === opChatKey) {
+        setErrorMessage(err instanceof Error ? err.message : "Failed to submit approval decision.");
+      }
     } finally {
       inFlightSubmitIdsRef.current.delete(key);
       setSubmittingById((prev) => {
@@ -511,12 +734,13 @@ export function NativeBottomPill({
         return next;
       });
     }
-  }, [chatKey, onApprovalDecision, hostApprovalsStore]);
+  }, [chatKey, scope, onApprovalDecision, hostApprovalsStore]);
 
   const handleMomentoApprovalClick = useCallback(async (question, decision, event) => {
     stopEvent(event);
     if (!question?.id || !client) return;
     if (inFlightSubmitIdsRef.current.has(question.id)) return;
+    const opChatKey = chatKey;
     inFlightSubmitIdsRef.current.add(question.id);
     setSubmittingById((prev) => ({ ...prev, [question.id]: true }));
     setErrorMessage(null);
@@ -524,6 +748,7 @@ export function NativeBottomPill({
       const reason = approvalReasonsById[question.id] ?? "";
       const body = buildApprovalAnswerBody(question, { decision, reason });
       await client.answerQuestion(question.id, body);
+      recordSettledQuestion(question.id);
       setRawQuestions((prev) => prev.filter((item) => item?.id !== question.id));
       setApprovalReasonsById((prev) => {
         const next = { ...prev };
@@ -531,7 +756,9 @@ export function NativeBottomPill({
         return next;
       });
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Failed to submit approval.");
+      if (activeChatKeyRef.current === opChatKey) {
+        setErrorMessage(err instanceof Error ? err.message : "Failed to submit approval.");
+      }
     } finally {
       inFlightSubmitIdsRef.current.delete(question.id);
       setSubmittingById((prev) => {
@@ -540,7 +767,14 @@ export function NativeBottomPill({
         return next;
       });
     }
-  }, [client, approvalReasonsById]);
+  }, [client, chatKey, approvalReasonsById, recordSettledQuestion]);
+
+  const handleRetryLoad = useCallback((event) => {
+    stopEvent(event);
+    setLoadError(null);
+    client?.resetAuthBackoff?.();
+    void refreshData();
+  }, [client, refreshData]);
 
   const handleContainerKeyDown = useCallback((event) => {
     // Stop keyboard events inside the pill from bubbling to the T3 composer underneath.
@@ -634,6 +868,13 @@ export function NativeBottomPill({
                   className: "t3-np-prompt-block",
                   "data-t3-pill-prompt-id": currentPrompt.id,
                   children: [
+                    ...(currentPrompts.length > 1
+                      ? [jsx("div", {
+                        className: "t3-np-prompt-progress",
+                        "data-t3-pill-prompt-progress": "true",
+                        children: `Prompt ${safePromptIndex + 1} of ${currentPrompts.length}`,
+                      }, "prompt-progress")]
+                      : []),
                     jsx("div", {
                       className: "t3-np-prompt-text",
                       children: currentPrompt.prompt || "",
@@ -826,6 +1067,10 @@ export function NativeBottomPill({
               const threadLabel = resolveQuestionThreadLabel(q, threadTitles);
               const threadTarget = resolveQuestionThreadTarget(q);
               const reasonVal = approvalReasonsById[q.id] ?? "";
+              const approvalDetails = extractApprovalDetails(q.approval);
+              const resolvedOpts = q.approval == null ? resolveApprovalOptions(q) : null;
+              const approveLabel = resolvedOpts?.approveOption?.label || "Approve";
+              const denyLabel = resolvedOpts?.denyOption?.label || "Deny";
               return jsx("div", {
                 className: "t3-np-card t3-np-approval-card",
                 "data-t3-momento-approval-id": q.id,
@@ -855,6 +1100,19 @@ export function NativeBottomPill({
                   ...(q.context || q.approval?.summary
                     ? [jsx("div", { className: "t3-np-card-detail", children: String(q.approval?.summary || q.context) }, "detail")]
                     : []),
+                  ...(approvalDetails.length > 0
+                    ? [jsx("dl", {
+                      className: "t3-np-approval-details",
+                      "data-t3-approval-details": "true",
+                      children: approvalDetails.map((row) => jsx("div", {
+                        className: "t3-np-approval-detail-row",
+                        children: [
+                          jsx("dt", { className: "t3-np-approval-detail-label", children: row.label }, "dt"),
+                          jsx("dd", { className: "t3-np-approval-detail-value", children: row.value }, "dd"),
+                        ],
+                      }, row.label)),
+                    }, "approval-details")]
+                    : []),
                   jsx("input", {
                     type: "text",
                     className: "t3-np-reason-input",
@@ -879,7 +1137,7 @@ export function NativeBottomPill({
                         "data-t3-momento-decision": "approved",
                         disabled: busy,
                         onClick: (event) => void handleMomentoApprovalClick(q, "approved", event),
-                        children: "Approve",
+                        children: approveLabel,
                       }, "approve"),
                       jsx("button", {
                         type: "button",
@@ -887,7 +1145,7 @@ export function NativeBottomPill({
                         "data-t3-momento-decision": "declined",
                         disabled: busy,
                         onClick: (event) => void handleMomentoApprovalClick(q, "declined", event),
-                        children: "Deny",
+                        children: denyLabel,
                       }, "deny"),
                     ],
                   }, "actions"),
@@ -1033,6 +1291,23 @@ export function NativeBottomPill({
     onKeyDown: handleContainerKeyDown,
     onKeyUp: handleContainerStopPropagation,
     children: [
+      ...(loadError
+        ? [jsx("div", {
+          className: "t3-np-load-error",
+          role: "status",
+          "data-t3-pill-load-error": "true",
+          children: [
+            jsx("span", { className: "t3-np-load-error-text", title: loadError, children: `Momento unavailable: ${loadError}` }, "err-txt"),
+            jsx("button", {
+              type: "button",
+              className: "t3-np-link-btn t3-np-retry-btn",
+              "data-t3-pill-retry": "true",
+              onClick: handleRetryLoad,
+              children: "Retry",
+            }, "err-retry"),
+          ],
+        }, "pill-load-error")]
+        : []),
       ...(expanded
         ? [jsx("div", {
           className: "t3-np-popover",
