@@ -59,7 +59,7 @@ def patch_pending(patch, add_module):
     'executeBulkContextMenuAction,pruneSelectedThreadKeys,'
     'getSectionForThread,setNativeThreadDropHandler,setSidebarHoverFrozen,notifySidebarUserAction,'
     'freezeSidebarPendingGroups,buildPendingDisplayGroups,resolveActiveHighlightKey,'
-    'getVisibleCustomGroupEntries}'
+    'getVisibleCustomGroupEntries,useDraftThreadKeys,mergeDraftVisibleThreads}'
     ' from "./trial-sidebar-sections.js";\n'
     'import {classifySidebarSearchMatches,collectNestedChildKeys,filterSearchCandidatePool,buildVisibleSearchNavThreads,renderSidebarSearchFooter}'
     ' from "./trial-sidebar-search.mjs";\n')

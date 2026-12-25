@@ -50,7 +50,7 @@ def main(argv=None):
       if (!Array.isArray(children) || children.length === 0) return [];
       return children.flatMap(c => [c.key, ...trialVisibleChildKeys(c.visibleChildren)]);
     }
-    function trialPartitionSidebar(sections, allThreads, projects, environmentIds, now, pendingKeys, trialSections, routeKey) {
+    function trialPartitionSidebar(sections, allThreads, projects, environmentIds, now, pendingKeys, trialSections, routeKey, draftKeys) {
       return partitionSidebarThreads({
         pinned: sections.pinned,
         active: sections.active,
@@ -72,30 +72,48 @@ def main(argv=None):
         sectionSortModes: trialSections.sectionSortModes,
         hideOrchestratorSuffix: trialSections.hideOrchestratorSuffix,
         routeKey,
+        draftKeys,
         getKey: RX,
       });
     }
     function Yue(e)''')
     replace_once('g=m1(s),[_,v]=ur', 'g=m1(s),'
                  'trialPendingRequests=trialUsePendingRequests(),trialAllThreads=trialUseThreadShells(),trialProjects=trialUseProjects(),trialSections=useSidebarSections(Z),'
+                 'trialDraftKeyForRef=(0,Z.useCallback)((envId,threadId)=>lc(Nd(envId,threadId)),[]),'
+                 'trialDraftKeys=useDraftThreadKeys(Z,Xc,ri,trialDraftKeyForRef),'
                  '_trialSeeded=(0,Z.useEffect)(()=>{autoSeedOrchestratorThreads(trialAllThreads,{getKey:RX,isSnoozed:thread=>Ph(thread,{now:Date.now()})});},[trialAllThreads]),[_,v]=ur')
     replace_once(
         '{pinnedThreads:M,activeThreads:N,workingThreads:P,snoozedThreads:F,settledThreads:I}=j,L;',
         '''{orchestratorGroupsByKey:trialOrchestratorGroupsByKey,customGroupThreads:trialCustomGroupThreads,pinned:M,active:N,working:P,snoozed:F,settled:I,inboxThread:trialInboxThread,inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys,renderedThreadKeys:trialRenderedThreadKeys}=trialPartitionSidebar({
           pinned:j.pinnedThreads,active:j.activeThreads,working:j.workingThreads,snoozed:j.snoozedThreads,settled:j.settledThreads,
-        },trialAllThreads,trialProjects,a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests),trialSections,e.trialRouteThreadKey??l),
+        },trialAllThreads,trialProjects,a,j.snoozeNow,trialPendingThreadKeys(trialPendingRequests),trialSections,e.trialRouteThreadKey??l,trialDraftKeys),
         trialRouteKey=e.trialRouteThreadKey??l,
         trialActiveKey=resolveActiveHighlightKey(e.trialRouteThreadKey,l,{inboxKey:trialInboxKey,pendingKeys:trialPlacedPendingKeys,renderedThreadKeys:trialRenderedThreadKeys}),
         trialExpandOrch=thread=>{const grp=trialOrchestratorGroupsByKey.get(RX(thread));return grp?[thread,...grp.visibleChildren.map(c=>c.thread)]:[thread];},
-        trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return getVisibleCustomGroupEntries(entries,g,{routeKey:trialRouteKey,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,pendingKeys:trialPendingThreadKeys(trialPendingRequests)}).flatMap(({thread})=>trialExpandOrch(thread));}),
+        trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return getVisibleCustomGroupEntries(entries,g,{routeKey:trialRouteKey,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,pendingKeys:trialPendingThreadKeys(trialPendingRequests),draftKeys:trialDraftKeys}).flatMap(({thread})=>trialExpandOrch(thread));}),
         _trialPruneSelected=(0,Z.useEffect)(()=>{pruneSelectedThreadKeys(trialRenderedThreadKeys);},[trialRenderedThreadKeys]),L;''',
+    )
+    replace_once(
+        '{settledCount:H,hiddenSettledCount:ee,renderedSettledThreads:U,visibleSnoozedThreads:W,visibleWorkingThreads:G}=B,',
+        '{settledCount:H,hiddenSettledCount:trialRawHiddenSettled,renderedSettledThreads:trialRawSettled,visibleSnoozedThreads:trialRawSnoozed,visibleWorkingThreads:trialRawWorking}=B,'
+        'trialDraftVisOpts={draftKeys:trialDraftKeys,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,getKey:RX},'
+        'U=mergeDraftVisibleThreads(trialRawSettled,I,trialDraftVisOpts),'
+        'W=mergeDraftVisibleThreads(trialRawSnoozed,F,trialDraftVisOpts),'
+        'G=mergeDraftVisibleThreads(trialRawWorking,P,trialDraftVisOpts),'
+        'ee=_?Math.max(0,H-U.length):trialRawHiddenSettled,',
+    )
+    replace_once(
+        'a=i.filter(e=>RX(e)!==l),o=n||a.length===0;return{group:e.group,collapsed:t,threads:o?e.threads:[...e.threads.slice(0,r),...Jue(i,l)],hiddenThreads:o?NX:a,canShowLess:n&&a.length>0}}',
+        'a=i.filter(e=>{const k=RX(e);return k!==l&&!trialDraftKeys.has(k)&&!trialOrchestratorGroupsByKey.get(k)?.hasDraftDescendant}),o=n||a.length===0;'
+        'const trialFolderDrafts=i.filter(e=>{const k=RX(e);return k!==l&&(trialDraftKeys.has(k)||trialOrchestratorGroupsByKey.get(k)?.hasDraftDescendant)});'
+        'return{group:e.group,collapsed:t,threads:o?e.threads:[...e.threads.slice(0,r),...Jue(i,l),...trialFolderDrafts],hiddenThreads:o?NX:a,canShowLess:n&&a.length>0}}',
     )
     replace_once('ne=[...M,...te===null?', 'ne=[...(trialInboxThread?[trialInboxThread]:[]),...trialCustomVisible,...M.flatMap(trialExpandOrch),...te===null?')
     replace_once(
         '{...j,workingShelfEnabled:m,threads:s,searchableThreads:o===null?j.searchableThreads:[...M,...N,...P,...F,...I],',
         '''{...j,workingShelfEnabled:m,pinnedThreads:M,activeThreads:N,workingThreads:P,snoozedThreads:F,settledThreads:I,
         trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,trialPlacedPendingKeys,trialRenderedThreadKeys,trialActiveKey,
-        trialCustomGroupThreads,trialPendingRequests,trialAllThreads,trialSections,
+        trialCustomGroupThreads,trialPendingRequests,trialAllThreads,trialSections,trialDraftKeys,
         threads:s,searchableThreads:o===null?j.searchableThreads:[...j.pinnedThreads,...j.activeThreads,...j.workingThreads,...j.snoozedThreads,...j.settledThreads],''',
     )
     replace_once(
@@ -105,12 +123,28 @@ def main(argv=None):
     replace_once(
         'snoozeNow:er,searchableThreads:tr',
         'snoozeNow:er,trialOrchestratorGroupsByKey,trialInboxThread,trialInboxKey,trialPlacedPendingKeys,trialRenderedThreadKeys,trialActiveKey,'
-        'trialCustomGroupThreads,trialPendingRequests:trialPending,trialAllThreads,trialSections,searchableThreads:tr',
+        'trialCustomGroupThreads,trialPendingRequests:trialPending,trialAllThreads,trialSections,trialDraftKeys,searchableThreads:tr',
     )
     assert code.count('Gn.length+qn.length+Jn.length+Yn.length') == 2
     code = code.replace('Gn.length+qn.length+Jn.length+Yn.length', '(trialInboxThread?1:0)+trialCustomGroupThreads.size+Gn.length+qn.length+Jn.length+Yn.length')
-    replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...trialVisibleChildKeys(g.visibleChildren)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.order),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),JSON.stringify(trialSections.sectionSortModes),...yo.slice(1)].join(`\\0`)')
-    replace_once('let Do=Eo.join(`:`)', 'let Do=[trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideWhenEmpty),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),JSON.stringify(trialSections.sectionSortModes),...Eo].join(`:`)')
+    replace_once(
+        'ece({sections:Vr,routeKey:nn,threadKeys:Cr,settledThreads:Xn,loadedThreads:$t})',
+        'ece({sections:Vr,routeKey:nn,threadKeys:Cr,settledThreads:Xn,loadedThreads:$t,draftKeys:trialDraftKeys,orchestratorGroupsByKey:trialOrchestratorGroupsByKey})',
+    )
+    replace_once(
+        'function ece(e){let t=(0,$.c)(10),{routeKey:n,threadKeys:r}=e,[i,a]=ur(Zse,$se,Qse),o;t[0]===a?o=t[1]:(o=(e,t)=>{let n=CY(e,t);a(e=>e.includes(n)?e.filter(e=>e!==n):[...e,n].slice(-200))},t[0]=a,t[1]=o);let s=o,c;if(t[2]!==e.loadedThreads||t[3]!==e.sections||t[4]!==e.settledThreads||t[5]!==n||t[6]!==i||t[7]!==r||t[8]!==s){let a=Xse(e.sections,new Set(i),n,e.settledThreads,e.loadedThreads);c={outlines:a,groupOutlines:new Map([...a.values()].map(nce)),groupOutlinesByGroup:new Map([...a.values()].map(tce)),toggleGroup:s,orderedThreadKeys:r.filter(e=>e===n||!a.get(e)?.collapsed)},t[2]=e.loadedThreads,t[3]=e.sections,t[4]=e.settledThreads,t[5]=n,t[6]=i,t[7]=r,t[8]=s,t[9]=c}else c=t[9];return c}',
+        'function ece(e){let t=(0,$.c)(12),{routeKey:n,threadKeys:r}=e,[i,a]=ur(Zse,$se,Qse),o;t[0]===a?o=t[1]:(o=(e,t)=>{let n=CY(e,t);a(e=>e.includes(n)?e.filter(e=>e!==n):[...e,n].slice(-200))},t[0]=a,t[1]=o);let s=o,c;if(t[2]!==e.loadedThreads||t[3]!==e.sections||t[4]!==e.settledThreads||t[5]!==n||t[6]!==i||t[7]!==r||t[8]!==s||t[10]!==e.draftKeys||t[11]!==e.orchestratorGroupsByKey){let a=Xse(e.sections,new Set(i),n,e.settledThreads,e.loadedThreads);c={outlines:a,groupOutlines:new Map([...a.values()].map(nce)),groupOutlinesByGroup:new Map([...a.values()].map(tce)),toggleGroup:s,orderedThreadKeys:r.filter(t=>t===n||!a.get(t)?.collapsed||Boolean(e.draftKeys?.has?.(t))||Boolean(e.orchestratorGroupsByKey?.get?.(t)?.hasDraftDescendant))},t[2]=e.loadedThreads,t[3]=e.sections,t[4]=e.settledThreads,t[5]=n,t[6]=i,t[7]=r,t[8]=s,t[10]=e.draftKeys,t[11]=e.orchestratorGroupsByKey,t[9]=c}else c=t[9];return c}',
+    )
+    replace_once(
+        '...r.collapsed&&n!==nn?{hidden:!0}:{}',
+        '...r.collapsed&&n!==nn&&!trialDraftKeys.has(n)&&!trialOrchestratorGroupsByKey.get(n)?.hasDraftDescendant?{hidden:!0}:{}',
+    )
+    replace_once(
+        'if(mr!==null&&e.section===`active`)continue;e.hidden||a.push(t(wr.get(e.key),e.section))',
+        'if(mr!==null&&trialEverythingExpanded&&e.section===`active`)continue;{const trialThread=wr.get(e.key)??qn.find(x=>RX(x)===e.key);e.hidden||!trialThread||a.push(t(trialThread,e.section))}',
+    )
+    replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",[...trialDraftKeys].sort().join(","),trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...trialVisibleChildKeys(g.visibleChildren)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.order),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),JSON.stringify(trialSections.sectionSortModes),...yo.slice(1)].join(`\\0`)')
+    replace_once('let Do=Eo.join(`:`)', 'let Do=[[...trialDraftKeys].sort().join(","),trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideWhenEmpty),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),JSON.stringify(trialSections.sectionSortModes),...Eo].join(`:`)')
     replace_once('s=r||!o?hY:gY,c;', 's=r==="all"?trialOrchestratorSortDisabled:r||!o?hY:gY,c;')
     # In xse, apply per-group "Hide 'Orchestrator' suffix" and widget_attention needs_input
     # pending indicator AFTER dg() resolves the live store thread so rows staying in a
@@ -389,7 +423,7 @@ def main(argv=None):
           const trialPendingLayout=trialPendingCompact?orchestratorCardLayout:void 0;
           for(const group of trialPendingGroups){
             const key=lc(Nd(group.ref.environmentId,group.ref.threadId)),thread=trialThreadByKey.get(key),orchGroup=trialOrchestratorGroupsByKey.get(key);
-            if(!trialPendingExpanded&&!shownInView(key,Vt)&&!orchGroup?.hasActiveDescendant)continue;
+            if(!trialPendingExpanded&&!shownInView(key,Vt)&&!orchGroup?.hasActiveDescendant&&!trialDraftKeys.has(key)&&!orchGroup?.hasDraftDescendant)continue;
             if(thread){
               const pendingThread=trialPendingThread(thread);
               if(isOrchestratorThread(pendingThread)||(orchGroup&&orchGroup.children.length>0)){
@@ -421,7 +455,7 @@ def main(argv=None):
           const visibleEntries=trialSearchActive
             ?(expanded?entries:[])
             :getVisibleCustomGroupEntries(entries,customGroup,{
-                routeKey:Vt,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,pendingKeys:trialAllPendingKeys,
+                routeKey:Vt,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,pendingKeys:trialAllPendingKeys,draftKeys:trialDraftKeys,
               });
           for(const entry of visibleEntries){
             const {key,thread,section}=entry;
@@ -506,7 +540,7 @@ def main(argv=None):
           trialHeader("everything","everything-else-header",
             r({$_hash:"eb4f2c6e1a9d7035",$_tree:"Everything else",context:"sidebar section"}),
             qn.length,trialEverythingExpanded,()=>toggleSection("everything")),
-          trialEverythingExpanded,Vt))if(e.kind==="trial-header")a.push(e.element);else ''')
+          trialEverythingExpanded,Vt,{draftKeys:trialDraftKeys,orchestratorGroupsByKey:trialOrchestratorGroupsByKey}))if(e.kind==="trial-header")a.push(e.element);else ''')
     # The trial's changed modules no longer correspond to upstream source maps.
     source_map = re.compile(r"\n//# sourceMappingURL=[^\n]+$")
     def write_changed(path, text):

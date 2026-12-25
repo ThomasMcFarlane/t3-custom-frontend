@@ -231,7 +231,7 @@ class PatcherTests(unittest.TestCase):
         self.assertNotIn("orchestrator-shelf-header", build_assets)
         self.assertNotIn("trialExpanded", build_assets)
         self.assertIn(
-            "trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return getVisibleCustomGroupEntries(entries,g,{routeKey:trialRouteKey,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,pendingKeys:trialPendingThreadKeys(trialPendingRequests)}).flatMap(({thread})=>trialExpandOrch(thread));})",
+            "trialCustomVisible=trialSections.customGroups.groups.flatMap(g=>{const entries=trialCustomGroupThreads.get(g.id)??[];return getVisibleCustomGroupEntries(entries,g,{routeKey:trialRouteKey,orchestratorGroupsByKey:trialOrchestratorGroupsByKey,pendingKeys:trialPendingThreadKeys(trialPendingRequests),draftKeys:trialDraftKeys}).flatMap(({thread})=>trialExpandOrch(thread));})",
             build_assets,
         )
         self.assertIn("routeRowThreadKey:nn,trialRouteThreadKey:Vt,", build_assets)
@@ -254,6 +254,9 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("onPointerEnter:()=>setSidebarHoverFrozen(true)", build_assets)
         self.assertIn("onPointerLeave:()=>setSidebarHoverFrozen(false)", build_assets)
         self.assertIn("isNestedChildShelf(inTrialShelf)?null:void 0", build_assets)
+        self.assertIn("if(mr!==null&&trialEverythingExpanded&&e.section===`active`)continue;{const trialThread=wr.get(e.key)??qn.find(x=>RX(x)===e.key);e.hidden||!trialThread||a.push(t(trialThread,e.section))}", build_assets)
+        self.assertIn("...r.collapsed&&n!==nn&&!trialDraftKeys.has(n)&&!trialOrchestratorGroupsByKey.get(n)?.hasDraftDescendant?{hidden:!0}:{}", build_assets)
+        self.assertIn("orderedThreadKeys:r.filter(t=>t===n||!a.get(t)?.collapsed||Boolean(e.draftKeys?.has?.(t))||Boolean(e.orchestratorGroupsByKey?.get?.(t)?.hasDraftDescendant))", build_assets)
 
         css = (SRC / "chat-splits.css").read_text()
         self.assertIn("--t3-sticky-top-index", css)
