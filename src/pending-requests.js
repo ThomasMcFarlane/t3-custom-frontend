@@ -570,9 +570,8 @@ export function createTrialPendingAtom(
     const metadataMap = getThreadMetadataMap();
     const projectById = buildProjectMap(projectsAtom ? get(projectsAtom) : null);
     const liveOrchestratorsByProjectId = new Map();
-    const liveOrchestratorsByToken = new Map();
-    const liveThreadsByProjectId = new Map();
-    const liveThreadsByToken = new Map();
+    const liveOrchestratorsByOrgRepo = new Map();
+    const liveOrchestratorsByBareNoOrg = new Map();
     const liveShellsNewestFirst = [];
     for (const [k, shell] of shellByKey.entries()) {
       if (archived.has(k) || !connected.has(shell.environmentId) || isShellSettled(shell)) continue;
@@ -580,17 +579,30 @@ export function createTrialPendingAtom(
     }
     liveShellsNewestFirst.sort((a, b) => b.ts - a.ts || a.key.localeCompare(b.key));
     for (const { key: k, shell } of liveShellsNewestFirst) {
+      if (!isShellOrchestrator(shell)) continue;
       const pid = shell?.projectId ?? shell?.source?.projectId ?? null;
       const pidStr = pid !== null && pid !== undefined && String(pid) ? String(pid) : null;
+      const proj = pidStr ? projectById.get(pidStr) : null;
+      if (proj?.isScratch === true) continue;
       const tokens = collectShellProjectTokens(shell, projectById, metadataMap.get(k));
-      const isOrch = isShellOrchestrator(shell);
-      if (pidStr) {
-        if (isOrch && !liveOrchestratorsByProjectId.has(pidStr)) liveOrchestratorsByProjectId.set(pidStr, shell);
-        if (!liveThreadsByProjectId.has(pidStr)) liveThreadsByProjectId.set(pidStr, shell);
-      }
+      const orgRepoTokens = [];
+      const bareTokens = [];
       for (const token of tokens) {
-        if (isOrch && !liveOrchestratorsByToken.has(token)) liveOrchestratorsByToken.set(token, shell);
-        if (!liveThreadsByToken.has(token)) liveThreadsByToken.set(token, shell);
+        if (token.includes("/")) orgRepoTokens.push(token);
+        else bareTokens.push(token);
+      }
+      if (pidStr && !liveOrchestratorsByProjectId.has(pidStr)) {
+        liveOrchestratorsByProjectId.set(pidStr, shell);
+      }
+      for (const token of orgRepoTokens) {
+        if (!liveOrchestratorsByOrgRepo.has(token)) liveOrchestratorsByOrgRepo.set(token, shell);
+      }
+      // Only register bare repo names for orchestrators that have no org/repo identity so
+      // an OrgB/repo question can never match an OrgA/repo orchestrator.
+      if (orgRepoTokens.length === 0) {
+        for (const token of bareTokens) {
+          if (!liveOrchestratorsByBareNoOrg.has(token)) liveOrchestratorsByBareNoOrg.set(token, shell);
+        }
       }
     }
 
@@ -632,20 +644,25 @@ export function createTrialPendingAtom(
         for (const t of extraTokens) queryTokens.add(t);
       }
       if (queryTokens.size > 0) {
-        // Prefer exact org/repo token over bare repo name when matching.
-        const orderedTokens = [...queryTokens].sort((a, b) => (b.includes("/") ? 1 : 0) - (a.includes("/") ? 1 : 0));
-        for (const token of orderedTokens) {
-          const orch = liveOrchestratorsByToken.get(token);
+        const queryOrgRepos = [];
+        const queryBare = [];
+        for (const token of queryTokens) {
+          if (token.includes("/")) queryOrgRepos.push(token);
+          else queryBare.push(token);
+        }
+        // If either side has an org/repo identity, require org/repo to match.
+        // Fall back to bare repo name only when neither side has an organisation.
+        if (queryOrgRepos.length > 0) {
+          for (const token of queryOrgRepos) {
+            const orch = liveOrchestratorsByOrgRepo.get(token);
+            if (orch) return orch;
+          }
+          return null;
+        }
+        for (const token of queryBare) {
+          const orch = liveOrchestratorsByBareNoOrg.get(token);
           if (orch) return orch;
         }
-        for (const token of orderedTokens) {
-          const thr = liveThreadsByToken.get(token);
-          if (thr) return thr;
-        }
-      }
-      if (fallbackProjectId !== null && fallbackProjectId !== undefined && String(fallbackProjectId)) {
-        const byPidThread = liveThreadsByProjectId.get(String(fallbackProjectId));
-        if (byPidThread) return byPidThread;
       }
       return null;
     };

@@ -122,6 +122,17 @@ function resolveTarget(rawTarget, { defaultChatKey = null, resolveThreadId = nul
   );
 
   if (!hasExplicit) {
+    if (defaultChatKey) {
+      const parsedDefault = parseChatKey(defaultChatKey);
+      if (parsedDefault) {
+        return {
+          chatKey: `${parsedDefault.environmentId}:${parsedDefault.threadId}`,
+          environmentId: parsedDefault.environmentId,
+          threadId: parsedDefault.threadId,
+          project,
+        };
+      }
+    }
     if (project) {
       return {
         chatKey: null,
@@ -131,15 +142,7 @@ function resolveTarget(rawTarget, { defaultChatKey = null, resolveThreadId = nul
         project,
       };
     }
-    if (!defaultChatKey) return null;
-    const parsedDefault = parseChatKey(defaultChatKey);
-    if (!parsedDefault) return null;
-    return {
-      chatKey: `${parsedDefault.environmentId}:${parsedDefault.threadId}`,
-      environmentId: parsedDefault.environmentId,
-      threadId: parsedDefault.threadId,
-      project: null,
-    };
+    return null;
   }
 
   const parsed = parseThreadTarget(rawTarget, { allowBareThreadId: true });

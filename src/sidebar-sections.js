@@ -2280,6 +2280,7 @@ export function getNormalizedProjectKeys(thread, projects = null) {
   if (project && project.isScratch !== true) {
     addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(project.title));
     addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(project.name));
+    addNormalizedNameCandidate(normalizedNames, seenNames, extractWorkspaceBasename(project.slug ?? project.repo));
     addNormalizedNameCandidate(
       normalizedNames,
       seenNames,
@@ -2304,7 +2305,14 @@ export function getNormalizedProjectKeys(thread, projects = null) {
   addNormalizedNameCandidate(
     normalizedNames,
     seenNames,
-    extractWorkspaceBasename(thread?.workspaceRoot ?? thread?.cwd),
+    extractWorkspaceBasename(
+      thread?.workspaceRoot
+      ?? thread?.worktreePath
+      ?? thread?.cwd
+      ?? thread?.source?.workspaceRoot
+      ?? thread?.source?.worktreePath
+      ?? thread?.source?.cwd,
+    ),
   );
 
   // An `<Project> Orchestrator` thread's stripped title also identifies its normalized project name.
@@ -2623,7 +2631,7 @@ export function getQualifyingSidebarSections({
     return sections;
   }
   if (isSnoozed) {
-    sections.add("snoozed");
+    sections.add(hasOpenQuestion ? "pending" : "snoozed");
     return sections;
   }
   if ((isPending || hasPendingDescendant) && keepPendingInGroup && typeof customGroupId === "string" && customGroupId) {
@@ -3093,7 +3101,6 @@ export function partitionSidebarThreads({
     : {};
   const validGroupIds = new Set(groups.map((g) => g.id));
   const keepPendingGroupIds = new Set(groups.filter((g) => g.keepPendingInGroup === true).map((g) => g.id));
-  const collapsedCustomGroupIds = new Set(groups.filter((g) => g.expanded === false).map((g) => g.id));
   const effectiveOrder = getEffectiveSectionOrder(
     Array.isArray(sectionOrder) ? sectionOrder : sectionIds,
     Array.isArray(pinnedGroups) ? pinnedGroups : [],
@@ -3639,15 +3646,6 @@ export function partitionSidebarThreads({
       : normaliseSectionId(owner.section);
     const ownerCustomId = parseCustomGroupId(ownerSec);
     const ownerIsKeepPendingCustom = Boolean(ownerCustomId && keepPendingGroupIds.has(ownerCustomId));
-    // Never swallow unsettled top-level Working / Everything else threads into an orchestrator
-    // inside a collapsed custom group (mo-a0bnxm), which would hide them and empty those sections.
-    if (
-      ownerCustomId &&
-      collapsedCustomGroupIds.has(ownerCustomId) &&
-      (entrySec === "everything" || entrySec === "working")
-    ) {
-      return false;
-    }
     if (ownerIsKeepPendingCustom) {
       const entryAssigned = assignments[entry.key];
       if (entryAssigned && validGroupIds.has(entryAssigned) && entryAssigned !== ownerCustomId) {

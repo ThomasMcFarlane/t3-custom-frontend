@@ -1965,3 +1965,133 @@ test("mo-kk423f: open Momento questions roll up from settled/cancelled child to 
 
   pendingAtom.dispose();
 });
+
+test("mo-kk423f R1: never leaks across orgs on bare repo name, never moves settled question to unrelated live thread, surfaces snoozed open question, and preserves defaultChatKey on project-only single clear", () => {
+  const atoms = new Map();
+  const makeAtom = (initial) => (typeof initial === "function" ? { read: initial } : { value: initial });
+  const get = (atom) => (atom.read ? atom.read(get) : atoms.has(atom) ? atoms.get(atom) : atom.value);
+  const registry = { set(atom, value) { atoms.set(atom, value); } };
+
+  const projects = [
+    { id: "proj-orga-kinetta", name: "kinetta", workspaceRoot: "/home/Storage/Projects/repositories/OrgA/kinetta" },
+    { id: "proj-orgb-kinetta", name: "kinetta", workspaceRoot: "/home/Storage/Projects/repositories/OrgB/kinetta" },
+    { id: "proj-scratch", name: "Scratch", isScratch: true },
+  ];
+  const orgAOrch = {
+    environmentId: "hq1",
+    id: "mcp:launch:orga-kinetta-orch",
+    title: "kinetta Orchestrator",
+    projectId: "proj-orga-kinetta",
+    settledOverride: null,
+    updatedAt: "2026-12-25T10:00:00Z",
+    source: {},
+  };
+  const orgBSettled = {
+    environmentId: "hq0",
+    id: "mcp:launch:orgb-kinetta-child",
+    title: "OrgB kinetta task",
+    projectId: "proj-orgb-kinetta",
+    settledOverride: "settled",
+    updatedAt: "2026-12-25T09:50:00Z",
+    source: {},
+  };
+  const orgBLiveWorker = {
+    environmentId: "hq0",
+    id: "mcp:launch:orgb-kinetta-live",
+    title: "OrgB unrelated worker",
+    projectId: "proj-orgb-kinetta",
+    settledOverride: null,
+    updatedAt: "2026-12-25T09:55:00Z",
+    source: {},
+  };
+  const scratchSettled = {
+    environmentId: "hq0",
+    id: "mcp:launch:scratch-settled",
+    title: "Settled scratch thread",
+    projectId: "proj-scratch",
+    settledOverride: "settled",
+    updatedAt: "2026-12-25T09:40:00Z",
+    source: {},
+  };
+  const scratchLive = {
+    environmentId: "hq0",
+    id: "mcp:launch:scratch-live",
+    title: "Unrelated live scratch thread",
+    projectId: "proj-scratch",
+    settledOverride: null,
+    updatedAt: "2026-12-25T09:59:00Z",
+    source: {},
+  };
+
+  const shellsAtom = makeAtom([orgAOrch, orgBSettled, orgBLiveWorker, scratchSettled, scratchLive]);
+  const connectedIdsAtom = makeAtom(new Set(["hq0", "hq1"]));
+  const detailAtom = makeAtom(new Map());
+  const knownIdsAtom = makeAtom(new Set(["hq0", "hq1"]));
+  const projectsAtom = makeAtom(projects);
+
+  const store = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  store.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      {
+        environmentId: "hq0",
+        threadId: orgBSettled.id,
+        project: "OrgB/kinetta",
+        state: "needs_input",
+        count: 1,
+        label: "OrgB question",
+      },
+      {
+        environmentId: "hq0",
+        threadId: scratchSettled.id,
+        state: "needs_input",
+        count: 1,
+        label: "Scratch question",
+      },
+    ],
+  });
+
+  const pendingAtom = createTrialPendingAtom(
+    makeAtom,
+    registry,
+    shellsAtom,
+    connectedIdsAtom,
+    detailAtom,
+    knownIdsAtom,
+    store,
+    projectsAtom,
+  );
+  const pending = get(pendingAtom);
+  assert.equal(pending.some((r) => r.ref.threadId === orgAOrch.id), false, "OrgB question must never leak to OrgA orchestrator");
+  assert.equal(pending.some((r) => r.ref.threadId === orgBLiveWorker.id), false, "OrgB settled question must not jump to unrelated live worker");
+  assert.equal(pending.some((r) => r.ref.threadId === orgBSettled.id), true, "OrgB settled question must stay on its own thread");
+  assert.equal(pending.some((r) => r.ref.threadId === scratchLive.id), false, "Scratch settled question must not jump to unrelated live scratch thread");
+  assert.equal(pending.some((r) => r.ref.threadId === scratchSettled.id), true, "Scratch settled question must stay on its own thread");
+
+  // Snoozed thread with open question surfaces in Pending instead of staying buried in Snoozed.
+  const snoozedOrch = { ...orgAOrch, id: "mcp:launch:snoozed-orch" };
+  const partSnoozed = partitionSidebarThreads({
+    snoozed: [snoozedOrch],
+    allThreads: [snoozedOrch],
+    projects,
+    connectedEnvironmentIds: ["hq1"],
+    pendingKeys: new Set([`hq1:${snoozedOrch.id}`]),
+    openQuestionKeys: new Set([`hq1:${snoozedOrch.id}`]),
+    sectionOrder: ["pending", "everything", "working", "snoozed", "settled"],
+  });
+  assert.equal(partSnoozed.pendingKeys.has(`hq1:${snoozedOrch.id}`), true);
+  assert.deepEqual(partSnoozed.snoozed, []);
+
+  // Single-item message with project + defaultChatKey targets defaultChatKey (so state="none" clears the chat).
+  const parsedClear = parseWidgetAttentionMessage(
+    { protocol: WIDGET_PROTOCOL, type: "t3:widget_attention", project: "OrgA/kinetta", state: "none" },
+    { defaultChatKey: "hq1:mcp:launch:orga-kinetta-orch" },
+  );
+  assert.equal(parsedClear.kind, "single");
+  assert.equal(parsedClear.item.chatKey, "hq1:mcp:launch:orga-kinetta-orch");
+  assert.equal(parsedClear.item.project, "OrgA/kinetta");
+
+  pendingAtom.dispose();
+});
