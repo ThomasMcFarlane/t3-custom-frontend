@@ -2,13 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  ALLOWED_APPROVAL_DECISIONS,
   TrialChildApprovalsBridge,
   WIDGET_PROTOCOL,
   buildApprovalResultMessage,
   buildHostApprovalsMessage,
   createHostApprovalsStore,
+  filterVisibleUserInputs,
+  isApprovalUserInput,
   isHostApprovalsReadyMessage,
+  serialiseApprovalUserInput,
   serialiseHostApproval,
+  usePublishThreadApprovals,
 } from "../src/host-approvals.mjs";
 import {
   ComposerWidgetSlot,
@@ -820,4 +825,332 @@ test("mo-8ufjw8 R1: TrialChildApprovalsBridge reactively updates canRespond when
   renderAll();
   renderAll();
   assert.equal(store.getApprovalsForChat("hq0:parent-1")[0].canRespond, true);
+});
+
+test("mo-vb06ul: isApprovalUserInput matches Keywarden, agent-resource, Cloudwarden, and MCP permission prompts while leaving normal questions alone", () => {
+  assert.ok(ALLOWED_APPROVAL_DECISIONS.includes("acceptAlways"));
+
+  const keywardenSsh = {
+    requestId: "req-kw-1",
+    responseCapability: "live",
+    questions: [
+      {
+        id: "ssh_approval",
+        header: "Keywarden T3 SSH approval v1",
+        question: "Approve SSH to hq0 for diagnostic check?",
+        options: [
+          {
+            label: "Approve this exact SSH request",
+            description: "Allow this one-time SSH command on hq0",
+          },
+          {
+            label: "Refuse this exact SSH request",
+            description: "Deny and block the SSH request",
+          },
+        ],
+      },
+    ],
+  };
+  assert.equal(isApprovalUserInput(keywardenSsh), true);
+
+  const agentResource = {
+    requestId: "req-ar-1",
+    responseCapability: "live",
+    questions: [
+      {
+        id: "raise",
+        header: "agent-resource",
+        question: "Raise cgroup memory limit to 16 GiB?",
+        options: [
+          { label: "Allow 16G" },
+          { label: "Deny" },
+        ],
+      },
+    ],
+  };
+  assert.equal(isApprovalUserInput(agentResource), true);
+
+  const mcpAccess = {
+    requestId: "req-mcp-1",
+    responseCapability: "live",
+    questions: [
+      {
+        id: "access",
+        header: "Allow access",
+        question: "Allow Matrix MCP server to read messages?",
+        options: [
+          { label: "Allow once" },
+          { label: "Always allow" },
+          { label: "Deny" },
+        ],
+      },
+    ],
+  };
+  assert.equal(isApprovalUserInput(mcpAccess), true);
+
+  const normalQuestion = {
+    requestId: "req-normal-1",
+    responseCapability: "live",
+    questions: [
+      {
+        id: "color",
+        header: "Theme",
+        question: "Which colour palette do you prefer?",
+        options: [
+          { label: "Dark slate" },
+          { label: "Warm parchment" },
+        ],
+      },
+    ],
+  };
+  assert.equal(isApprovalUserInput(normalQuestion), false);
+
+  const multiQuestion = {
+    requestId: "req-multi-1",
+    responseCapability: "live",
+    questions: [
+      {
+        id: "q1",
+        header: "Keywarden",
+        question: "Approve?",
+        options: [{ label: "Approve" }, { label: "Refuse" }],
+      },
+      {
+        id: "q2",
+        header: "Notes",
+        question: "Reason?",
+        options: [{ label: "Yes" }, { label: "No" }],
+      },
+    ],
+  };
+  assert.equal(isApprovalUserInput(multiQuestion), false);
+
+  // filterVisibleUserInputs only strips approval prompts when the custom pill is ready.
+  const mixed = [keywardenSsh, normalQuestion];
+  assert.equal(filterVisibleUserInputs(mixed, false), mixed);
+  assert.deepEqual(filterVisibleUserInputs(mixed, true), [normalQuestion]);
+  assert.equal(filterVisibleUserInputs([keywardenSsh], true).length, 0);
+});
+
+test("mo-vb06ul: usePublishThreadApprovals bridges Keywarden SSH userInputs to t3:host_approvals and translates decisions back to onRespondUserInput", async () => {
+  const store = createHostApprovalsStore();
+  const keywardenSsh = {
+    requestId: "req-kw-ssh-42",
+    responseCapability: "live",
+    questions: [
+      {
+        id: "keywarden_decision",
+        header: "Keywarden T3 SSH approval v1",
+        question: "Approve SSH to eu4 for journalctl inspection?",
+        options: [
+          {
+            label: "Approve this exact SSH request",
+            value: "Approve this exact SSH request",
+            description: "One-time approval for eu4",
+          },
+          {
+            label: "Refuse this exact SSH request",
+            value: "Refuse this exact SSH request",
+            description: "Reject SSH request",
+          },
+        ],
+      },
+    ],
+  };
+
+  const serialised = serialiseApprovalUserInput(keywardenSsh, {
+    chatKey: "hq0:t-cluster",
+    environmentId: "hq0",
+    threadId: "t-cluster",
+    canOperate: true,
+    isResponding: false,
+  });
+  assert.ok(serialised);
+  assert.equal(serialised.item.requestKind, "permission");
+  assert.equal(serialised.item.title, "Keywarden T3 SSH approval v1");
+  assert.equal(serialised.item.canRespond, true);
+  assert.deepEqual(serialised.item.options, [
+    { decision: "accept", label: "Approve this exact SSH request" },
+    { decision: "decline", label: "Refuse this exact SSH request" },
+  ]);
+
+  const userInputCalls = [];
+  const effects = [];
+  const slots = [];
+  let idx = 0;
+  let eIdx = 0;
+  const fakeReact = {
+    useRef(init) {
+      const i = idx++;
+      if (!(i in slots)) slots[i] = { current: init };
+      return slots[i];
+    },
+    useEffect(fn, deps) {
+      const i = eIdx++;
+      const prev = effects[i];
+      const changed = !prev || !deps || !prev.deps || deps.some((d, j) => !Object.is(d, prev.deps[j]));
+      if (changed) effects[i] = { fn, deps, cleanup: prev?.cleanup, dirty: true };
+    },
+  };
+  usePublishThreadApprovals(fakeReact, {
+    chatKey: "hq0:t-cluster",
+    environmentId: "hq0",
+    threadId: "t-cluster",
+    approvals: [],
+    respondingRequestIds: [],
+    userInputs: [keywardenSsh],
+    userInputRespondingRequestIds: [],
+    canOperate: true,
+    onRespond: async () => ({ _tag: "Success" }),
+    onRespondUserInput: async (reqId, answers) => {
+      userInputCalls.push({ reqId, answers });
+      return { _tag: "Success" };
+    },
+    store,
+  });
+  for (const e of effects) {
+    if (e.dirty) {
+      e.dirty = false;
+      e.fn();
+    }
+  }
+
+  const published = store.getApprovalsForChat("hq0:t-cluster");
+  assert.equal(published.length, 1);
+  assert.equal(published[0].requestId, "req-kw-ssh-42");
+  assert.equal(published[0].requestKind, "permission");
+
+  const res = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t-cluster",
+    targetChatKey: "hq0:t-cluster",
+    requestId: "req-kw-ssh-42",
+    decision: "accept",
+  });
+  assert.deepEqual(res, buildApprovalResultMessage({ requestId: "req-kw-ssh-42", ok: true }));
+  assert.deepEqual(userInputCalls, [
+    {
+      reqId: "req-kw-ssh-42",
+      answers: { keywarden_decision: "Approve this exact SSH request" },
+    },
+  ]);
+});
+
+test("mo-vb06ul R1: rejects ordinary questions, previews, message-mode, and unmappable extra options; preserves raw values and clean titles/descriptions", async () => {
+  // R1-F2 false-positive regressions: none of these should be captured as host approvals.
+  const falsePositives = [
+    {
+      requestId: "fp-1",
+      responseCapability: "live",
+      questions: [{
+        id: "deploy_gate",
+        header: "Deploy gate",
+        question: "Should the deploy job need manual approval?",
+        options: [{ label: "Yes, add a gate" }, { label: "No, deploy on green" }],
+      }],
+    },
+    {
+      requestId: "fp-2",
+      responseCapability: "live",
+      questions: [{
+        id: "inbound",
+        header: "Firewall",
+        question: "Default inbound policy?",
+        options: [{ label: "Allow all" }, { label: "Deny all" }],
+      }],
+    },
+    {
+      requestId: "fp-3",
+      responseCapability: "live",
+      questions: [{
+        id: "design",
+        header: "Design review",
+        question: "Is this design right?",
+        options: [{ label: "Approve" }, { label: "Reject" }, { label: "Approve with changes" }],
+      }],
+    },
+    {
+      requestId: "fp-4",
+      responseCapability: "live",
+      questions: [{
+        id: "order",
+        header: "Approval flow",
+        question: "Which part first?",
+        options: [
+          { label: "Acceptance tests first" },
+          { label: "Notification first" },
+          { label: "Cancel button first" },
+        ],
+      }],
+    },
+    // R1-F3: option with preview must remain in the native drawer.
+    {
+      requestId: "fp-preview",
+      responseCapability: "live",
+      questions: [{
+        id: "ssh",
+        header: "Keywarden T3 SSH approval v1",
+        question: "Approve SSH?",
+        options: [
+          { label: "Approve", preview: "ssh hq0 journalctl -u foo" },
+          { label: "Refuse" },
+        ],
+      }],
+    },
+    // R1 minor: message-mode prompts are natively dismissible.
+    {
+      requestId: "fp-message",
+      responseCapability: "message",
+      questions: [{
+        id: "ssh",
+        header: "Keywarden T3 SSH approval v1",
+        question: "Approve SSH?",
+        options: [{ label: "Approve" }, { label: "Refuse" }],
+      }],
+    },
+    // R1 minor: unmappable extra option ("Ask me later") stays in native drawer.
+    {
+      requestId: "fp-extra",
+      responseCapability: "live",
+      questions: [{
+        id: "ssh",
+        header: "Keywarden T3 SSH approval v1",
+        question: "Approve SSH?",
+        options: [
+          { label: "Approve" },
+          { label: "Refuse" },
+          { label: "Ask me later" },
+        ],
+      }],
+    },
+  ];
+
+  for (const candidate of falsePositives) {
+    assert.equal(isApprovalUserInput(candidate), false, `Expected ${candidate.requestId} to stay in native drawer`);
+    assert.equal(serialiseApprovalUserInput(candidate, { chatKey: "hq0:t-1" }), null);
+  }
+
+  // Concise two-option toolless prompt ("Allow 16G" / "Deny") still matches.
+  const conciseRaise = {
+    requestId: "ok-raise",
+    responseCapability: "live",
+    questions: [{
+      id: "mem",
+      header: "Question 1",
+      question: "Allow 16G memory limit?",
+      options: [
+        { label: "Allow 16G", value: "  Allow 16G  ", description: "Allow 16G" },
+        { label: "Deny", value: "Deny", description: "Keep current 8G cap" },
+      ],
+    }],
+  };
+  assert.equal(isApprovalUserInput(conciseRaise), true);
+  const serialised = serialiseApprovalUserInput(conciseRaise, { chatKey: "hq0:t-1" });
+  assert.ok(serialised);
+  // Generic "Question 1" header falls back to "Permission approval".
+  assert.equal(serialised.item.title, "Permission approval");
+  // Repeated description equal to label is skipped; distinct description is kept.
+  assert.equal(serialised.item.reason, "Deny: Keep current 8G cap");
+  // Raw untrimmed opt.value is preserved verbatim.
+  assert.equal(serialised.decisionToAnswerValue.accept, "  Allow 16G  ");
+  assert.equal(serialised.decisionToAnswerValue.decline, "Deny");
 });

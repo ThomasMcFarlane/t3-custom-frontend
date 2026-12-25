@@ -67,13 +67,15 @@ def patch_pending(patch, add_module):
     patch("ChatView", [
         ("setThreadError:d}=e,f;t[0]", "setThreadError:d}=e,f;"
          "const trialRequest=useTrialPendingTarget(Z,`${r}:${i}`);"
-         "watchTrialOpenCards(Z,r,i,a);t[0]"),
+         "watchTrialOpenCards(Z,r,i,a);"
+         "const trialChatKey=i&&r?`${r}:${i}`:null;"
+         "const trialPillHandlesApprovals=useHostApprovalsReady(Z,trialChatKey);t[0]"),
         ("if(t[7]!==i||t[8]!==r||t[9]!==O||t[10]!==a||t[11]!==o){let e=a",
-         "if(t[95]!==trialRequest||t[7]!==i||t[8]!==r||t[9]!==O||t[10]!==a||t[11]!==o){"
-         "t[95]=trialRequest;let e=a"),
-        ("function Bw(e){let t=(0,Q.c)(95)", "function Bw(e){let t=(0,Q.c)(96)"),
+         "if(t[95]!==trialRequest||t[96]!==trialPillHandlesApprovals||t[7]!==i||t[8]!==r||t[9]!==O||t[10]!==a||t[11]!==o){"
+         "t[95]=trialRequest;t[96]=trialPillHandlesApprovals;let e=a"),
+        ("function Bw(e){let t=(0,Q.c)(95)", "function Bw(e){let t=(0,Q.c)(97)"),
         ("I=e.userInputs.length===0?jw:gy(e.userInputs),N=I[0]",
-         "I=e.userInputs.length===0?jw:prioritizeTrialQuestion(gy(e.userInputs),trialRequest),N=I[0]"),
+         "I=e.userInputs.length===0?jw:prioritizeTrialQuestion(gy(e.userInputs),trialRequest),N=filterVisibleUserInputs(I,trialPillHandlesApprovals)[0]"),
         ("onDismiss:d}=e,f=mu(),p=n.responseCapability",
          "onDismiss:d}=e;const trialQuestion=useTrialPendingTarget(Z,"
          "i==null?null:`${i.environmentId}:${i.threadId}`);"
@@ -83,9 +85,15 @@ def patch_pending(patch, add_module):
         ("let fe=Y(de),pe;return t[81]!==z||t[82]!==R||t[83]!==N",
          "let fe=Y(de),pe;"
          "const trialCanOperate=Ni(r,Xi);"
-         "usePublishThreadApprovals(Z,{chatKey:i&&r?`${r}:${i}`:null,environmentId:r,threadId:i,"
-         "approvals:F,respondingRequestIds:T,canOperate:Boolean(r&&trialCanOperate),onRespond:V});"
+         "usePublishThreadApprovals(Z,{chatKey:trialChatKey,environmentId:r,threadId:i,"
+         "approvals:F,respondingRequestIds:T,userInputs:I,userInputRespondingRequestIds:O,"
+         "canOperate:Boolean(r&&trialCanOperate),onRespond:V,onRespondUserInput:U});"
+         "const trialVisibleUserInputs=Z.useMemo(()=>filterVisibleUserInputs(I,trialPillHandlesApprovals),[I,trialPillHandlesApprovals]);"
          "return t[81]!==z||t[82]!==R||t[83]!==N"),
+        ("||t[91]!==F||t[92]!==I||t[93]!==T?(pe={pendingApprovals:F,pendingUserInputs:I,activePendingApproval:z,activePendingUserInput:N,activePendingIsResponding:R,",
+         "||t[91]!==F||t[92]!==trialVisibleUserInputs||t[93]!==T?(pe={pendingApprovals:F,pendingUserInputs:trialVisibleUserInputs,activePendingApproval:z,activePendingUserInput:N,activePendingIsResponding:R,"),
+        (",t[81]=z,t[82]=R,t[83]=N,t[84]=le,t[85]=ue,t[86]=se,t[87]=W,t[88]=fe,t[89]=V,t[90]=ne,t[91]=F,t[92]=I,t[93]=T,t[94]=pe)",
+         ",t[81]=z,t[82]=R,t[83]=N,t[84]=le,t[85]=ue,t[86]=se,t[87]=W,t[88]=fe,t[89]=V,t[90]=ne,t[91]=F,t[92]=trialVisibleUserInputs,t[93]=T,t[94]=pe)"),
         ("function j5(e){let t=(0,Q.c)(6),{threadRef:n}=e,r;t[0]===n?r=t[1]:(r=ah(n),t[0]=n,t[1]=r);let i=hu(r);if(i.length===0)return null;",
          "const TRIAL_CHILD_APPROVAL_RPC_OPTS={reportFailure:!1};"
          "const trialUseChildOperate=envId=>Ni(envId,Xi);"
@@ -102,7 +110,7 @@ def patch_pending(patch, add_module):
          "(0,$.jsx)($.Fragment,{children:[trialChildBridge,trialPillHandlesApprovals?null:o]})}"),
     ], prefix='import {useTrialPendingTarget,watchTrialOpenCards,prioritizeTrialQuestion,'
     'focusTrialQuestion,trialQuestionKey} from "./trial-pending-requests.js";\n'
-    'import {useHostApprovalsReady,usePublishThreadApprovals,TrialChildApprovalsBridge}'
+    'import {filterVisibleUserInputs,useHostApprovalsReady,usePublishThreadApprovals,TrialChildApprovalsBridge}'
     ' from "./host-approvals.mjs";\n')
 
     patch("ReadOnlyThreadTimeline", [
