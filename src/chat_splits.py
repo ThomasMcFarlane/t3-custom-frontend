@@ -27,7 +27,7 @@ def replace_once(text: str, old: str, new: str) -> str:
 
 def patch_main(code: str) -> str:
     """Add an "Open in new panel" submenu to the sidebar thread context menu."""
-    code = 'import {openChatInPane} from "./chat-splits.mjs";\n' + code
+    code = 'import {findSplitFocusPane,openChatInPane} from "./chat-splits.mjs";\n' + code
     # _F builds the sidebar thread menu. Only the sidebar call sets trialSplit.
     code = replace_once(
         code,
@@ -56,10 +56,17 @@ def patch_main(code: str) -> str:
     )
     # Reopen Closed Tab (b_e): restore custom-panel surfaces via openCustomPanel
     # instead of falling through to n.open(r, i.kind) which crashes on unknown kinds.
-    return replace_once(
+    code = replace_once(
         code,
         'case`workflow-run`:return!1;default:n.open(r,i.kind)',
         'case`workflow-run`:return!1;case`custom-panel`:n.openCustomPanel(r,{id:i.panelId,title:i.title});break;default:n.open(r,i.kind)',
+    )
+    # Scope offcanvas sidebar close focus restore (wie) to the active split pane
+    # so closing the sidebar does not steal focus back to the top-left pane.
+    return replace_once(
+        code,
+        'e&&t&&Array.from(t.querySelectorAll(`[data-sidebar="trigger"]`)).find(t=>!e.contains(t))?.focus({preventScroll:!0})',
+        'e&&t&&((()=>{let p=findSplitFocusPane(document);return p&&Array.from(p.querySelectorAll(`[data-sidebar="trigger"]`)).find(n=>!e.contains(n))})()??Array.from(t.querySelectorAll(`[data-sidebar="trigger"]`)).find(t=>!e.contains(t)))?.focus({preventScroll:!0})',
     )
 
 
@@ -92,6 +99,7 @@ def patch_routes(code: str) -> str:
 def patch_right_panel_store(code: str) -> str:
     """Register `custom-panel` surfaces in T3's native right-panel Zustand store and voice transcript routing."""
     code = (
+        'import {findSplitFocusPane,isInSplitFocusScope} from "./chat-splits.mjs";\n'
         'import {beginActiveVoiceSession,endActiveVoiceSession,hasActiveVoiceSessionTarget,notifyActiveVoiceSessionState,routeActiveVoiceTranscript,updateActiveVoiceActivity}'
         ' from "./voice-dock.mjs";\n'
         + code
@@ -157,12 +165,51 @@ def patch_right_panel_store(code: str) -> str:
         'if(e.phase!==`recording`&&e.phase!==`transcribing`&&this.publishActivity(TR),e.phase===`error`)this.pendingSubmission=null;else if(e.phase===`idle`&&this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}',
         'if(e.phase!==`recording`&&e.phase!==`transcribing`&&(updateActiveVoiceActivity(this.target?.ownerKey??null,{transcript:null,level:null}),this.publishActivity(TR)),e.phase===`recording`)notifyActiveVoiceSessionState(this.target?.ownerKey??null,{phase:`listening`});else if(e.phase===`error`){endActiveVoiceSession(this.target?.ownerKey??null,{phase:`idle`,reason:e.errorCode===`no-speech`?`no-speech`:`error`,errorCode:e.errorCode??null,error:e.error??null});this.pendingSubmission=null}else if(e.phase===`idle`){endActiveVoiceSession(this.target?.ownerKey??null,{phase:`idle`,reason:`cancelled`});if(this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}}',
     )
+    # Scope workspace focus manager (IB/VB) to the target or active split pane so
+    # opening panels, closing popovers, or blur-to-body recovery never resets
+    # focus to the first (top-left) split pane in DOM order.
+    code = replace_once(
+        code,
+        'u=(t,n=!0,r,i=!1)=>{let a=Array.from(e.querySelectorAll(TB)).filter(jB),',
+        'u=(t,n=!0,r,i=!1,scopeHint)=>{let scopePane=findSplitFocusPane(e,scopeHint),a=Array.from(e.querySelectorAll(TB)).filter(el=>jB(el)&&isInSplitFocusScope(el,scopePane)),',
+    )
+    code = replace_once(
+        code,
+        'c=e=>e.closest(`[data-side-chat-pane]`)===s,',
+        'c=el=>el.closest(`[data-side-chat-pane]`)===s&&isInSplitFocusScope(el,findSplitFocusPane(e)),',
+    )
+    code = replace_once(
+        code,
+        'o&&(_?l(_,!0,!0,!0):u(o,!0,void 0,!0))||(r&&jB(r)&&r.focus({preventScroll:!0}),e.activeElement!==r&&u(`content`))',
+        'o&&(_&&isInSplitFocusScope(_,findSplitFocusPane(e))?l(_,!0,!0,!0):u(o,!0,void 0,!0))||(r&&isInSplitFocusScope(r,findSplitFocusPane(e))&&jB(r)&&r.focus({preventScroll:!0}),e.activeElement!==r&&u(`content`))',
+    )
+    code = replace_once(
+        code,
+        'p&&u(p.area,p.restore,p.selector)&&y()',
+        'p&&u(p.area,p.restore,p.selector,!1,p.chatKey)&&y()',
+    )
+    code = replace_once(
+        code,
+        'WB({area:`panel`},(e?Pi(e):void 0)?.document)',
+        'WB({area:`panel`,chatKey:n},(e?Pi(e):void 0)?.document)',
+    )
     return code
 
 
 def patch_right_panel_tabs(code: str) -> str:
     """Expose configured custom right panels natively in T3's 'Open a surface' picker, '+' menu, and tab bar."""
-    code = 'import {createRightPanelSurfaceIcon,getRightPanelIconComponent} from "./right-panel-slot.mjs";\n' + code
+    code = (
+        'import {findSplitScopedSelector} from "./chat-splits.mjs";\n'
+        'import {createRightPanelSurfaceIcon,getRightPanelIconComponent} from "./right-panel-slot.mjs";\n'
+        + code
+    )
+    # Scope right-panel unmount focus restore (yt) to the panel's own or active
+    # split pane instead of document.querySelector (which always picks top-left).
+    code = replace_once(
+        code,
+        'let r=n.querySelector(`[data-right-panel-toggle]`);',
+        'let r=findSplitScopedSelector(n,`[data-right-panel-toggle]`,e);',
+    )
     code = replace_once(
         code,
         'var X=e(f(),1),',

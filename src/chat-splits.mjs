@@ -361,6 +361,79 @@ export function ownsSplitEvent(key, target) {
   return chat === null || chat.dataset.t3SplitChat === key;
 }
 
+function findSplitPaneByKey(doc, chatKey) {
+  if (!doc || typeof chatKey !== "string" || !chatKey) return null;
+  const panes = doc.querySelectorAll?.("[data-t3-split-chat]");
+  if (!panes) return null;
+  for (const pane of panes) {
+    const key = pane?.dataset?.t3SplitChat ?? pane?.getAttribute?.("data-t3-split-chat") ?? null;
+    if (key === chatKey && pane.isConnected !== false) return pane;
+  }
+  return null;
+}
+
+// Resolve the split pane that should receive programmatic focus. Never falls
+// back to the first pane in DOM order when another split pane is active.
+export function findSplitFocusPane(doc, preferred = null) {
+  if (!doc || typeof doc.querySelector !== "function") return null;
+  if (typeof preferred === "string" && preferred) {
+    const byKey = findSplitPaneByKey(doc, preferred);
+    if (byKey) return byKey;
+  } else if (preferred && typeof preferred === "object") {
+    const directPane = typeof preferred.closest === "function"
+      ? preferred.closest("[data-t3-split-chat]")
+      : null;
+    if (directPane && directPane.isConnected !== false) return directPane;
+    const warmPane = typeof preferred.closest === "function"
+      ? preferred.closest("[data-t3-warm-embed-chat]")
+      : null;
+    const warmChatKey = warmPane?.dataset?.t3WarmEmbedChat
+      ?? warmPane?.getAttribute?.("data-t3-warm-embed-chat")
+      ?? null;
+    if (warmChatKey) {
+      const byWarmKey = findSplitPaneByKey(doc, warmChatKey);
+      if (byWarmKey) return byWarmKey;
+    }
+  }
+  const activePane = doc.querySelector("[data-t3-split-chat][data-split-active]");
+  if (activePane && activePane.isConnected !== false) return activePane;
+  const focusedChrome = doc.querySelector("[data-t3-split-pane][data-t3-split-focused]");
+  const focusedKey = focusedChrome?.dataset?.t3SplitPane
+    ?? focusedChrome?.getAttribute?.("data-t3-split-pane")
+    ?? null;
+  if (focusedKey) {
+    const byFocused = findSplitPaneByKey(doc, focusedKey);
+    if (byFocused) return byFocused;
+  }
+  const workspace = doc.querySelector("[data-t3-split-active]");
+  const activeKey = workspace?.dataset?.t3SplitActive
+    ?? workspace?.getAttribute?.("data-t3-split-active")
+    ?? null;
+  if (activeKey) {
+    const byWorkspace = findSplitPaneByKey(doc, activeKey);
+    if (byWorkspace) return byWorkspace;
+  }
+  return null;
+}
+
+export function isInSplitFocusScope(element, scopePane) {
+  if (!scopePane) return true;
+  const ownerPane = typeof element?.closest === "function"
+    ? element.closest("[data-t3-split-chat]")
+    : null;
+  return ownerPane === null || ownerPane === scopePane;
+}
+
+export function findSplitScopedSelector(doc, selector, preferred = null) {
+  if (!doc || typeof doc.querySelector !== "function" || !selector) return null;
+  const scopePane = findSplitFocusPane(doc, preferred);
+  if (scopePane && typeof scopePane.querySelector === "function") {
+    const scoped = scopePane.querySelector(selector);
+    if (scoped) return scoped;
+  }
+  return doc.querySelector(selector);
+}
+
 export function createSplitWorkspace({
   React,
   jsx,
@@ -769,6 +842,7 @@ export function createSplitWorkspace({
                     paneVisible: visible,
                     modalOpen,
                     box: rect,
+                    onActivate: () => activate(node.selected),
                     warmEmbedRegistry,
                     runtimeConfigStore,
                     themeStore,

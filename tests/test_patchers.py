@@ -1037,14 +1037,16 @@ class PatcherTests(unittest.TestCase):
             'x=await a(()=>o.contextMenu.show(_F({canOperate:!0})));'
             'if(x._tag!==`Failure`&&x.value!==null&&(!oF(x.value)||VX([u],cF(x.value),i))){}'
             'switch(i.kind){case`workflow-run`:return!1;default:n.open(r,i.kind)}'
+            'function wie(){let e=document.activeElement?.closest(`[data-slot="sidebar"][data-collapsible-mode="offcanvas"]`),t=e?.closest(`[data-slot="sidebar-wrapper"]`);e&&t&&Array.from(t.querySelectorAll(`[data-sidebar="trigger"]`)).find(t=>!e.contains(t))?.focus({preventScroll:!0})}'
         )
         patched_main = chat_splits.patch_main(sample_main)
         self.assertIn(
             'case`workflow-run`:return!1;case`custom-panel`:n.openCustomPanel(r,{id:i.panelId,title:i.title});break;default:n.open(r,i.kind)',
             patched_main,
         )
+        self.assertIn('findSplitFocusPane(document)', patched_main)
 
-        # 2. patch_right_panel_store registers custom-panel kind, persistence, openCustomPanel, and voice routing.
+        # 2. patch_right_panel_store registers custom-panel kind, persistence, openCustomPanel, voice routing, and split focus scoping.
         sample_store = (
             'const Lg=[`diff`,`files`,`file`,`preview`,`device`,`terminal`,`pull-request`,`pull-requests`,`subagents`,`issue`,`thread`,`linked-thread`,`workflow-run`];'
             'function S_(e){if(e.kind!==`terminal`)return[e];return[]}'
@@ -1060,6 +1062,11 @@ class PatcherTests(unittest.TestCase):
             'onText:e=>{this.disposed||this.publishActivity({...this.activity,preview:e})},'
             'onStateChange:e=>{if(e.phase!==`recording`&&e.phase!==`transcribing`&&this.publishActivity(TR),e.phase===`error`)this.pendingSubmission=null;else if(e.phase===`idle`&&this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}}'
             '}}}'
+            'function IB(e){let u=(t,n=!0,r,i=!1)=>{let a=Array.from(e.querySelectorAll(TB)).filter(jB),o=a[0];return o},'
+            'f=t=>{let n=t.target,s=n.closest(`[data-side-chat-pane]`),c=e=>e.closest(`[data-side-chat-pane]`)===s,d=0;'
+            'o&&(_?l(_,!0,!0,!0):u(o,!0,void 0,!0))||(r&&jB(r)&&r.focus({preventScroll:!0}),e.activeElement!==r&&u(`content`))},'
+            'b=()=>{p&&u(p.area,p.restore,p.selector)&&y()};}'
+            'function VB(){let n=`env:t2`;WB({area:`panel`},(e?Pi(e):void 0)?.document)}'
         )
         patched_store = chat_splits.patch_right_panel_store(sample_store)
         self.assertIn('`custom-panel`', patched_store)
@@ -1087,6 +1094,7 @@ class PatcherTests(unittest.TestCase):
         # 3. patch_right_panel_tabs uses unique menuKey, guards Browser profile menu, and omits empty aria-keyshortcuts.
         sample_tabs = (
             'var X=e(f(),1),Y=2;'
+            'function yt(e,t){let{ownerDocument:n}=e;let r=n.querySelector(`[data-right-panel-toggle]`);return r?.focus(),r!==null&&n.activeElement===r}'
             'function Wt(e,n){return e.find(e=>e.available&&e.shortcut.toLowerCase()===n)??null}'
             'function qt(e){t[0]===e.shortcut?o=t[1]:(o=(0,X.jsx)(c,{children:e.shortcut}),t[0]=e.shortcut,t[1]=o);'
             's=(0,X.jsxs)(M,{disabled:a,"aria-keyshortcuts":e.shortcut,children:[e.children,o]});}'
@@ -1108,6 +1116,7 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('t.menuKey??t.label', patched_tabs)
         self.assertIn('e.menuKey??e.label', patched_tabs)
         self.assertIn('function bn(e){let n=(0,Z.c)(181),', patched_tabs)
+        self.assertIn('findSplitScopedSelector(n,`[data-right-panel-toggle]`,e)', patched_tabs)
 
     def test_patch_collapsed_links_registers_module_and_transforms_summary_span(self):
         ns = runpy.run_path(str(SRC / "patch-collapsed-links.py"))
@@ -1477,6 +1486,11 @@ assert.equal(toggles, 2);
             + 'onText:e=>{this.disposed||this.publishActivity({...this.activity,preview:e})},'
             + 'onStateChange:e=>{if(e.phase!==`recording`&&e.phase!==`transcribing`&&this.publishActivity(TR),e.phase===`error`)this.pendingSubmission=null;else if(e.phase===`idle`&&this.pendingSubmission!==null){let e=this.pendingSubmission;this.pendingSubmission=null,e.text!==void 0&&e.submit(e.text)}}'
             + '}}}'
+            + 'function IB(e){let u=(t,n=!0,r,i=!1)=>{let a=Array.from(e.querySelectorAll(TB)).filter(jB),o=a[0];return o},'
+            + 'f=t=>{let n=t.target,s=n.closest(`[data-side-chat-pane]`),c=e=>e.closest(`[data-side-chat-pane]`)===s,d=0;'
+            + 'o&&(_?l(_,!0,!0,!0):u(o,!0,void 0,!0))||(r&&jB(r)&&r.focus({preventScroll:!0}),e.activeElement!==r&&u(`content`))},'
+            + 'b=()=>{p&&u(p.area,p.restore,p.selector)&&y()};}'
+            + 'function VB(){let n=`env:t2`;WB({area:`panel`},(e?Pi(e):void 0)?.document)}'
         )
         patched_store = chat_splits.patch_right_panel_store(sample_store)
         with tempfile.TemporaryDirectory() as tmp:
@@ -1488,6 +1502,7 @@ assert.equal(toggles, 2);
             # Execute patched snippet against real voice-dock.mjs to prove raw-audio bypass is fixed.
             harness = (
                 patched_store.replace('./voice-dock.mjs', str(SRC / 'voice-dock.mjs'))
+                .replace('./chat-splits.mjs', str(SRC / 'chat-splits.mjs'))
                 + '\nimport assert from "node:assert/strict";\n'
                 + f'import {{ getVoiceDockStore }} from {json.dumps(str(SRC / "voice-dock.mjs"))};\n'
                 + '''
