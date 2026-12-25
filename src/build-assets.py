@@ -203,7 +203,7 @@ def main(argv=None):
                  'pinningSupported:!1,multiplePullRequestsSupported:d.has(t.environmentId),isPinned:!1,'
                  'trialRowIcon:inTrialShelf==="inbox"?inboxTrayIcon(Q.jsx):isNestedChildShelf(inTrialShelf)?null:void 0,trialHideOrchestratorSuffix:trialHideSuffix,'
                  'trialSuppressSubagentPending:Boolean(trialSuppressSubagentPending),'
-                 'trialNeedsInput:trialAllPendingKeys.has(i),'
+                 'trialNeedsInput:shouldShowNeedsInputIndicator(i,trialAllPendingKeys,{inTrialShelf}),'
                  'trialSearchOptionId:trialSearchActive&&!isNestedChildShelf(inTrialShelf)&&trialSearchNav.keyToIndex.has(i)?GX(trialSearchNav.keyToIndex.get(i)):void 0,'
                  'trialSearchHighlighted:trialSearchActive&&!isNestedChildShelf(inTrialShelf)&&trialSearchNav.keyToIndex.get(i)===yi,')
     replace_once('onThreadClick:ea,onThreadActivate:Ii,onStartRename:Ji,',
@@ -421,6 +421,7 @@ def main(argv=None):
           if(trialSearchActive)trialSearchRenderedActive+=1;
           a.push(inboxTopRow(Q.jsx,trialInboxThread,{
             key:trialInboxKey,
+            hasPending:shouldShowNeedsInputIndicator(trialInboxKey,trialAllPendingKeys,{inTrialShelf:"inbox"}),
             row:trialBaseRow(trialInboxThread,"active",undefined,"inbox",orchestratorCardLayout),
           }));
         }
