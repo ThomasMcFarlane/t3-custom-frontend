@@ -2248,3 +2248,177 @@ test("mo-kk423f R2: node disconnect preserves open questions on their own thread
   assert.equal(snapAfter.length, 1, "project-only clear removes project-only entry but keeps thread-specific entry");
   assert.equal(snapAfter[0].chatKey, "hq0:t1");
 });
+
+test("mo-kk423f R3: orchestrator/parent node disconnect preserves rolled-up and project-only questions, and replace only sums project-only duplicates without cap", () => {
+  const atoms = new Map();
+  const makeAtom = (initial) => {
+    const atom = typeof initial === "function" ? { read: initial } : { value: initial };
+    atoms.set(atom, atom.value);
+    return atom;
+  };
+  const get = (atom) => (typeof atom.read === "function" ? atom.read(get) : atom.value);
+  const registry = { subscribe: () => () => {} };
+
+  const projects = [
+    { id: "proj-alpha", name: "alpha", slug: "OrgA/alpha", workspaceRoot: "/repos/OrgA/alpha" },
+    { id: "proj-beta", name: "beta", slug: "OrgA/beta", workspaceRoot: "/repos/OrgA/beta" },
+    { id: "proj-gamma", name: "gamma", slug: "OrgA/gamma", workspaceRoot: "/repos/OrgA/gamma" },
+  ];
+
+  // Alpha: single orchestrator on disconnected-but-known hq0 + archived child on hq1 + settled child on hq1
+  const alphaOrchHq0 = {
+    environmentId: "hq0",
+    id: "mcp:launch:alpha-orch-hq0",
+    projectId: "proj-alpha",
+    title: "Alpha Orchestrator",
+    createdAt: "2026-12-25T10:00:00Z",
+    source: { settled: false, archivedAt: null, projectId: "proj-alpha" },
+  };
+  const alphaArchivedOrchHq0 = {
+    environmentId: "hq0",
+    id: "mcp:launch:alpha-archived-orch-hq0",
+    projectId: "proj-alpha",
+    title: "Alpha Orchestrator",
+    createdAt: "2026-12-25T12:00:00Z",
+    source: { settled: false, archivedAt: "2026-12-25T12:05:00Z", projectId: "proj-alpha" },
+  };
+  const alphaArchivedChildHq1 = {
+    environmentId: "hq1",
+    id: "mcp:launch:alpha-archived-child-hq1",
+    projectId: "proj-alpha",
+    title: "Alpha Archived Child",
+    source: { settled: false, archivedAt: "2026-12-25T11:00:00Z", projectId: "proj-alpha" },
+  };
+  const alphaSettledChildHq1 = {
+    environmentId: "hq1",
+    id: "mcp:launch:alpha-settled-child-hq1",
+    projectId: "proj-alpha",
+    title: "Alpha Settled Child",
+    source: { settledOverride: "settled", archivedAt: null, projectId: "proj-alpha" },
+  };
+
+  // Beta: newer orchestrator on disconnected hq0 + older orchestrator on connected hq1
+  const betaOrchHq0Newer = {
+    environmentId: "hq0",
+    id: "mcp:launch:beta-orch-hq0",
+    projectId: "proj-beta",
+    title: "Beta Orchestrator",
+    createdAt: "2026-12-25T11:00:00Z",
+    source: { settled: false, archivedAt: null, projectId: "proj-beta" },
+  };
+  const betaOrchHq1Older = {
+    environmentId: "hq1",
+    id: "mcp:launch:beta-orch-hq1",
+    projectId: "proj-beta",
+    title: "Beta Orchestrator",
+    createdAt: "2026-12-25T09:00:00Z",
+    source: { settled: false, archivedAt: null, projectId: "proj-beta" },
+  };
+
+  // Gamma: live parent on disconnected hq0, settled child on hq1 with lineage to hq0 parent, plus orchestrator on hq1
+  const gammaParentHq0 = {
+    environmentId: "hq0",
+    id: "mcp:launch:gamma-parent-hq0",
+    projectId: "proj-gamma",
+    title: "Gamma Feature Driver",
+    source: { settled: false, archivedAt: null, projectId: "proj-gamma" },
+  };
+  const gammaSettledChildHq1 = {
+    environmentId: "hq1",
+    id: "mcp:launch:gamma-settled-child-hq1",
+    projectId: "proj-gamma",
+    title: "Gamma Subtask",
+    source: {
+      settledOverride: "settled",
+      archivedAt: null,
+      projectId: "proj-gamma",
+      delegatedFrom: { environmentId: "hq0", threadId: gammaParentHq0.id },
+    },
+  };
+  const gammaOrchHq1 = {
+    environmentId: "hq1",
+    id: "mcp:launch:gamma-orch-hq1",
+    projectId: "proj-gamma",
+    title: "Gamma Orchestrator",
+    source: { settled: false, archivedAt: null, projectId: "proj-gamma" },
+  };
+
+  const shellsAtom = makeAtom([
+    alphaOrchHq0,
+    alphaArchivedOrchHq0,
+    alphaArchivedChildHq1,
+    alphaSettledChildHq1,
+    betaOrchHq0Newer,
+    betaOrchHq1Older,
+    gammaParentHq0,
+    gammaSettledChildHq1,
+    gammaOrchHq1,
+  ]);
+  // hq0 is disconnected, but still in known environments.
+  const connectedIdsAtom = makeAtom(["hq1"]);
+  const knownIdsAtom = makeAtom(["hq0", "hq1"]);
+  const detailAtom = () => makeAtom(null);
+  const projectsAtom = makeAtom(projects);
+
+  const store = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  store.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      { project: "OrgA/alpha", state: "needs_input", count: 1, label: "Alpha Project Q" },
+      { environmentId: "hq1", threadId: alphaArchivedChildHq1.id, project: "OrgA/alpha", state: "needs_input", count: 1, label: "Alpha Archived Q" },
+      { environmentId: "hq1", threadId: alphaSettledChildHq1.id, project: "OrgA/alpha", state: "needs_input", count: 1, label: "Alpha Settled Q" },
+      { project: "OrgA/beta", state: "needs_input", count: 1, label: "Beta Project Q" },
+      { environmentId: "hq1", threadId: gammaSettledChildHq1.id, project: "OrgA/gamma", state: "needs_input", count: 1, label: "Gamma Child Q" },
+    ],
+  });
+
+  const pendingAtom = createTrialPendingAtom(
+    makeAtom,
+    registry,
+    shellsAtom,
+    connectedIdsAtom,
+    detailAtom,
+    knownIdsAtom,
+    store,
+    projectsAtom,
+  );
+  const pending = get(pendingAtom);
+  const pendingIds = new Set(pending.map((r) => `${r.ref.environmentId}:${r.ref.threadId}`));
+
+  // Alpha: project-only, archived child, and settled child all roll up to live alphaOrchHq0 (skipping archived alphaArchivedOrchHq0).
+  assert.equal(pendingIds.has(`hq0:${alphaOrchHq0.id}`), true, "alpha questions stay on disconnected-but-known hq0 orchestrator");
+  assert.equal(pendingIds.has(`hq0:${alphaArchivedOrchHq0.id}`), false, "archived orchestrator on disconnected node is skipped via archivedAt");
+  assert.equal(pendingIds.has(`hq1:${alphaSettledChildHq1.id}`), false, "settled child rolls up to hq0 orchestrator instead of staying on hq1");
+
+  // Beta: stays on newer hq0 orchestrator instead of jumping to older hq1 orchestrator.
+  assert.equal(pendingIds.has(`hq0:${betaOrchHq0Newer.id}`), true, "beta project-only question stays on newer hq0 orchestrator");
+  assert.equal(pendingIds.has(`hq1:${betaOrchHq1Older.id}`), false, "beta project-only question does not jump to hq1 orchestrator");
+
+  // Gamma: settled child rolls up to its live parent on hq0, not the hq1 orchestrator.
+  assert.equal(pendingIds.has(`hq0:${gammaParentHq0.id}`), true, "gamma settled child rolls up to live parent on disconnected hq0");
+  assert.equal(pendingIds.has(`hq1:${gammaOrchHq1.id}`), false, "gamma settled child does not jump to hq1 orchestrator");
+
+  pendingAtom.dispose();
+
+  // Duplicate thread-specific items in replace do NOT sum counts, and project-only sums are not arbitrarily capped at 999.
+  const store2 = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  store2.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      { chatKey: "hq0:t1", state: "needs_input", count: 2, label: "First" },
+      { chatKey: "hq0:t1", state: "needs_input", count: 2, label: "Second" },
+      { project: "OrgA/large", state: "needs_input", count: 1500, label: "Big 1" },
+      { project: "OrgA/large", state: "needs_input", count: 5, label: "Big 2" },
+    ],
+  });
+  const snap = store2.getSnapshot();
+  const threadEntry = snap.find((e) => e.chatKey === "hq0:t1");
+  const largeProjectEntry = snap.find((e) => !e.chatKey && !e.threadId && e.project === "OrgA/large");
+  assert.equal(threadEntry?.count, 2, "duplicate thread-specific entries in replace do not double-count");
+  assert.equal(threadEntry?.label, "Second", "duplicate thread-specific entries keep last label");
+  assert.equal(largeProjectEntry?.count, 1505, "project-only sums are not arbitrarily capped at 999");
+});

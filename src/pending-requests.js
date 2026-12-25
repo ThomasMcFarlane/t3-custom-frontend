@@ -574,7 +574,9 @@ export function createTrialPendingAtom(
     const liveOrchestratorsByBareNoOrg = new Map();
     const liveShellsNewestFirst = [];
     for (const [k, shell] of shellByKey.entries()) {
-      if (archived.has(k) || !connected.has(shell.environmentId) || isShellSettled(shell)) continue;
+      const isArchived = archived.has(k) || (shell.source?.archivedAt ?? null) !== null;
+      const envKnownOrConnected = known.has(shell.environmentId) || connected.has(shell.environmentId);
+      if (isArchived || !envKnownOrConnected || isShellSettled(shell)) continue;
       liveShellsNewestFirst.push({ key: k, shell, ts: shellTimestamp(shell) });
     }
     liveShellsNewestFirst.sort((a, b) => b.ts - a.ts || a.key.localeCompare(b.key));
@@ -622,7 +624,9 @@ export function createTrialPendingAtom(
         }
         if (!nextParent) break;
         const pk = keyFor({ environmentId: nextParent.environmentId, threadId: nextParent.id });
-        if (!archived.has(pk) && connected.has(nextParent.environmentId) && !isShellSettled(nextParent)) {
+        const isParentArchived = archived.has(pk) || (nextParent.source?.archivedAt ?? null) !== null;
+        const parentEnvKnownOrConnected = known.has(nextParent.environmentId) || connected.has(nextParent.environmentId);
+        if (!isParentArchived && parentEnvKnownOrConnected && !isShellSettled(nextParent)) {
           return nextParent;
         }
         cursor = nextParent;

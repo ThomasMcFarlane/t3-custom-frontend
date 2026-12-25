@@ -512,10 +512,11 @@ export function createWidgetAttentionStore({
         const existingInBatch = nextMap.get(tKey);
         const rawThreadId = item.rawThreadId ?? existingInBatch?.rawThreadId ?? prev?.rawThreadId ?? null;
         const project = item.project ?? existingInBatch?.project ?? null;
-        const count = existingInBatch
-          ? Math.min(999, (existingInBatch.count ?? 1) + (item.count ?? 1))
+        const isProjectOnly = !item.chatKey && !item.threadId;
+        const count = existingInBatch && isProjectOnly
+          ? (existingInBatch.count ?? 1) + (item.count ?? 1)
           : item.count;
-        const label = existingInBatch ? (existingInBatch.label ?? item.label) : item.label;
+        const label = existingInBatch && isProjectOnly ? (existingInBatch.label ?? item.label) : item.label;
         const candidate = Object.freeze({
           sourceId,
           chatKey: item.chatKey,
