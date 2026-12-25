@@ -57,7 +57,7 @@ def patch_pending(patch, add_module):
     'formatOrchestratorDisplayTitle,applyOrchestratorDisplayTitle,shouldHideOrchestratorSuffix,'
     'normaliseSectionId,applyPinnedAndManualThreadOrder,applySectionSortMode,inboxTopRow,isSectionCompact,'
     'orchestratorCardLayout,nestedChildCardLayout,isNestedChildShelf,orchestratorParentRow,'
-    'orchestratorChildrenGroup,orchestratorChildRow,renderOrchestratorTree,shouldSuppressSubagentPending,'
+    'orchestratorChildrenGroup,orchestratorChildRow,renderOrchestratorTree,shouldSuppressSubagentPending,shouldShowNeedsInputIndicator,'
     'appendCustomGroupContextMenu,assignThreadToCustomGroup,unassignThreadFromCustomGroup,'
     'toggleThreadPinInGroup,autoSeedOrchestratorThreads,isMultiSelectMode,toggleThreadSelected,'
     'executeBulkContextMenuAction,pruneSelectedThreadKeys,'

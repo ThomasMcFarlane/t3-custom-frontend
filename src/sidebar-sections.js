@@ -5158,16 +5158,35 @@ export function customGroupEmptyRow(jsx, groupId) {
   }, `custom-empty:${groupId}`);
 }
 
+// Determine whether a sidebar row should display the native needing-input (?) indicator.
+// Regular rows show it when their own key is present in pendingKeys.
+// The pinned top Inbox row also rolls up any open pending question or approval across
+// live threads so the user can see at a glance when Inbox has rolled-up input.
+export function shouldShowNeedsInputIndicator(threadKey, pendingKeys, { inTrialShelf = false } = {}) {
+  if (!pendingKeys) return false;
+  if (typeof pendingKeys.has === "function") {
+    if (threadKey && pendingKeys.has(threadKey)) return true;
+    return inTrialShelf === "inbox" && pendingKeys.size > 0;
+  }
+  if (Array.isArray(pendingKeys)) {
+    if (threadKey && pendingKeys.includes(threadKey)) return true;
+    return inTrialShelf === "inbox" && pendingKeys.length > 0;
+  }
+  return false;
+}
+
 // Permanent minimal single-line Inbox row pinned at the very top of the sidebar under Search.
 // Renders the native compact thread row directly so its status indicator is 100% native,
 // with a dedicated grey line-art Inbox tray icon and no Pin/Unpin controls.
 export function inboxTopRow(jsx, thread, {
   key,
   row = null,
+  hasPending = false,
 } = {}) {
   return jsx("li", {
     className: "list-none t3-inbox-row t3-compact-row",
     "data-t3-inbox-row": "true",
+    "data-t3-inbox-needs-input": hasPending ? "true" : undefined,
     "data-t3-thread-key": key,
     "data-t3-compact": "true",
     "data-thread-selection-safe": true,

@@ -45,6 +45,7 @@ import {
   setKeepPendingInGroup,
   shouldHideSectionWhenEmpty,
   shouldKeepPendingInGroup,
+  shouldShowNeedsInputIndicator,
   toggleHideSectionWhenEmpty,
   toggleKeepPendingInGroup,
   toggleSectionVisibilityMenu,
@@ -7649,4 +7650,59 @@ test("mo-6do47f R1: M1 no vanishing flagged thread, M3 no cross-org nesting, M4 
     (r2KeepRes.orchestratorGroupsByKey.get("hq0:orch-t3-inf")?.children ?? []).map((c) => c.thread.id),
     ["mcp:launch:t3inf-same-org"],
   );
+});
+
+test("mo-1afsq9: Inbox sidebar row rolls up needing-input badge from any live pending thread", () => {
+  const inboxKey = "hq0:inbox-thread";
+  const roamoraKey = "hq0:roamora-thread";
+  const workerKey = "hq1:worker-approval-thread";
+
+  // No pending questions or approvals anywhere -> neither Inbox nor regular threads show badge.
+  assert.equal(shouldShowNeedsInputIndicator(inboxKey, new Set(), { inTrialShelf: "inbox" }), false);
+  assert.equal(shouldShowNeedsInputIndicator(roamoraKey, new Set(), { inTrialShelf: false }), false);
+  assert.equal(shouldShowNeedsInputIndicator(inboxKey, null, { inTrialShelf: "inbox" }), false);
+
+  // Another live thread (e.g. roamora with open Momento question) is pending ->
+  // both roamora AND the pinned Inbox row show the needing-input indicator,
+  // while unrelated threads do not.
+  const roamoraPending = new Set([roamoraKey]);
+  assert.equal(shouldShowNeedsInputIndicator(roamoraKey, roamoraPending, { inTrialShelf: false }), true);
+  assert.equal(shouldShowNeedsInputIndicator(inboxKey, roamoraPending, { inTrialShelf: "inbox" }), true);
+  assert.equal(shouldShowNeedsInputIndicator(workerKey, roamoraPending, { inTrialShelf: false }), false);
+  assert.equal(shouldShowNeedsInputIndicator(inboxKey, roamoraPending, { inTrialShelf: false }), false);
+
+  // Cross-node worker with pending approval also rolls up into Inbox row.
+  const crossNodePending = new Set([workerKey]);
+  assert.equal(shouldShowNeedsInputIndicator(inboxKey, crossNodePending, { inTrialShelf: "inbox" }), true);
+  assert.equal(shouldShowNeedsInputIndicator(inboxKey, [workerKey], { inTrialShelf: "inbox" }), true);
+
+  // Inbox row itself carries data-t3-inbox-needs-input when hasPending is true and omits it when false.
+  const jsx = (type, props, key) => ({ type, props, key });
+  const inboxThread = { environmentId: "hq0", id: "inbox-thread", title: "Inbox" };
+  const rowWithPending = inboxTopRow(jsx, inboxThread, { key: inboxKey, hasPending: true, row: "child" });
+  assert.equal(rowWithPending.props["data-t3-inbox-row"], "true");
+  assert.equal(rowWithPending.props["data-t3-inbox-needs-input"], "true");
+
+  const rowWithoutPending = inboxTopRow(jsx, inboxThread, { key: inboxKey, hasPending: false, row: "child" });
+  assert.equal(rowWithoutPending.props["data-t3-inbox-needs-input"], undefined);
+
+  // Rolling up the badge does NOT duplicate Inbox into Pending or break its pinned top position.
+  const roamoraThread = {
+    environmentId: "hq0",
+    id: "roamora-thread",
+    title: "Roamora Orchestrator",
+    updatedAt: 5000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const part = partitionSidebarThreads({
+    active: [inboxThread, roamoraThread],
+    allThreads: [inboxThread, roamoraThread],
+    connectedEnvironmentIds: ["hq0"],
+    pendingKeys: roamoraPending,
+  });
+  assert.equal(part.inboxKey, inboxKey);
+  assert.equal(part.pendingKeys.has(inboxKey), false);
+  assert.equal(part.pendingKeys.has(roamoraKey), true);
+  assert.equal(part.active.some((t) => t.id === "inbox-thread"), false);
 });
