@@ -7568,4 +7568,85 @@ test("mo-6do47f R1: M1 no vanishing flagged thread, M3 no cross-org nesting, M4 
   );
   assert.equal(m5Res.claimedKeys.has("hq0:mcp:launch:fork-meta"), false);
   assert.equal(m5Res.claimedKeys.has("hq0:mcp:launch:sidechat-meta"), false);
+
+  // R2 Must Fix: Same-org, different-repo, same-project-title MUST still nest (and work with keepPendingInGroup).
+  // Live example: t3-infinity Orchestrator hosted in ThomasMcFarlane/t3-custom-frontend vs ThomasMcFarlane/t3-infinity worker.
+  const r2Projects = [
+    {
+      environmentId: "hq0",
+      id: "proj-custom-fe",
+      name: "t3-infinity",
+      repositoryIdentity: { owner: "ThomasMcFarlane", name: "t3-custom-frontend" },
+    },
+    {
+      environmentId: "hq1",
+      id: "proj-t3-inf",
+      name: "t3-infinity",
+      repositoryIdentity: { owner: "ThomasMcFarlane", name: "t3-infinity" },
+    },
+    {
+      environmentId: "hq1",
+      id: "proj-other-org-inf",
+      name: "t3-infinity",
+      repositoryIdentity: { canonicalKey: "github.com/OtherOrg/t3-infinity" },
+    },
+  ];
+  const r2Orch = {
+    environmentId: "hq0",
+    id: "orch-t3-inf",
+    title: "t3-infinity Orchestrator",
+    projectId: "proj-custom-fe",
+    updatedAt: 9900,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const r2SameOrgWorker = {
+    environmentId: "hq1",
+    id: "mcp:launch:t3inf-same-org",
+    title: "Same-org different-repo worker",
+    projectId: "proj-t3-inf",
+    updatedAt: 9800,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const r2OtherOrgWorker = {
+    environmentId: "hq1",
+    id: "mcp:launch:t3inf-other-org",
+    title: "Other-org canonicalKey worker",
+    projectId: "proj-other-org-inf",
+    updatedAt: 9700,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const r2Res = partitionSidebarThreads({
+    active: [r2Orch, r2SameOrgWorker, r2OtherOrgWorker],
+    allThreads: [r2Orch, r2SameOrgWorker, r2OtherOrgWorker],
+    projects: r2Projects,
+    connectedEnvironmentIds: ["hq0", "hq1"],
+    pendingKeys: new Set(),
+  });
+  assert.deepEqual(
+    (r2Res.orchestratorGroupsByKey.get("hq0:orch-t3-inf")?.children ?? []).map((c) => c.thread.id),
+    ["mcp:launch:t3inf-same-org"],
+  );
+  assert.equal(r2Res.active.some((t) => t.id === "mcp:launch:t3inf-other-org"), true);
+  assert.equal(r2Res.active.some((t) => t.id === "mcp:launch:t3inf-same-org"), false);
+
+  // R2 keepPendingInGroup: same-org different-repo worker stays in the custom group with its orchestrator.
+  const r2KeepRes = partitionSidebarThreads({
+    active: [r2Orch, r2SameOrgWorker],
+    allThreads: [r2Orch, r2SameOrgWorker],
+    projects: r2Projects,
+    connectedEnvironmentIds: ["hq0", "hq1"],
+    pendingKeys: new Set(["hq1:mcp:launch:t3inf-same-org"]),
+    customGroups: {
+      groups: [{ id: "g-t3", name: "T3", keepPendingInGroup: true }],
+      assignments: { "hq0:orch-t3-inf": "g-t3" },
+    },
+  });
+  assert.equal(r2KeepRes.pendingKeys.has("hq1:mcp:launch:t3inf-same-org"), false);
+  assert.deepEqual(
+    (r2KeepRes.orchestratorGroupsByKey.get("hq0:orch-t3-inf")?.children ?? []).map((c) => c.thread.id),
+    ["mcp:launch:t3inf-same-org"],
+  );
 });

@@ -666,7 +666,11 @@ export function createTrialPendingAtom(
         }
         // If an unsettled shell advertises pending approval/input flags before its projection loads
         // and no real request is present, synthesize a transient entry rebuilt purely from live flags.
-        const hasFlagPending = Boolean(thread.hasPendingApprovals || thread.hasPendingUserInput);
+        // Skip internal runtime requests (e.g. auth_refresh, dynamic_tool_call) that are not user approvals.
+        const runtimeKind = thread.source?.pendingRuntimeRequest?.kind ?? null;
+        const isInternalRuntimeRequest = Boolean(runtimeKind && runtimeKind !== "approval" && runtimeKind !== "question");
+        const hasSyntheticApproval = Boolean(thread.hasPendingApprovals && !isInternalRuntimeRequest);
+        const hasFlagPending = Boolean(hasSyntheticApproval || thread.hasPendingUserInput);
         if (
           hasFlagPending
           && !isShellSettled(thread)
@@ -674,7 +678,7 @@ export function createTrialPendingAtom(
           && !(previousByThread.get(key)?.length)
           && !(cardsByThread.get(key)?.length)
         ) {
-          const fallbackKind = thread.hasPendingApprovals ? "approval" : "question";
+          const fallbackKind = hasSyntheticApproval ? "approval" : "question";
           const fallbackTs = shellTimestamp(thread) || 0;
           const synthetic = {
             ...scopedRequest(
