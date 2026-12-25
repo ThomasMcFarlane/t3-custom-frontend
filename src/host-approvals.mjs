@@ -22,7 +22,7 @@ const APPROVAL_KIND_LABELS = Object.freeze({
 // an access, secret, resource, or permission approval (Keywarden SSH approvals,
 // agent-resource raise prompts, Cloudwarden secret_request, MCP allow-access).
 const APPROVAL_PROMPT_TITLE_RE =
-  /\b(keywarden|cloudwarden|agent-resource|ssh approval|command approval|host approval|allow access|secret[_\s-]?request|raise\s+(?:limit|quota|memory|ram|cpu|disk)|permission\s+(?:request|prompt|approval)|asks\s+to\s+(?:read|write|delete|rotate|create|update|access|run|execute|connect|modify|raise)|allow\s+(?:it\s+)?once)\b/i;
+  /\b(keywarden|cloudwarden|agent-resource|ssh approval|command approval|host approval|allow access|secret[_\s-]?request|raise\s+(?:limit|quota|memory|ram|cpu|disk)|permission\s+(?:request|prompt|approval)|session\s+\S+\s+asks\s+to\s+(?:read|write|delete|rotate|create|update|access|run|execute|connect|modify|raise))\b/i;
 
 const APPROVAL_OPTION_POSITIVE_RE =
   /^\s*(?:always\s+)?(?:approve|allow|grant|permit|accept|yes)\b/i;
@@ -32,14 +32,15 @@ const APPROVAL_OPTION_SESSION_RE =
   /\b(always|for\s+this\s+session|for\s+session|remember|persist)\b/i;
 
 // Concise two-option fallback when a prompt omits tool names (e.g. "Allow 16G" / "Deny",
-// "Allow access" / "Deny", "Approve" / "Refuse", or Cloudwarden "Allow write <project> <key> ..."),
+// "Allow access" / "Deny", "Approve" / "Refuse", or Cloudwarden "Allow write <project> <key> request <hex>"),
 // excluding broad policy/design questions such as "Allow all" / "Deny all" or 3-option design approvals.
+const MAX_CONCISE_OPTION_LABEL_LEN = 256;
 const CONCISE_APPROVE_OPTION_RE =
-  /^\s*(?:allow|approve|grant|permit)(?:\s+(?:access|once|this|request|command|\d+(?:\.\d+)?\s*(?:[kmgt]i?b?|[kmgt]|%|mb|gb|tb|mib|gib|tib)?))?\s*$/i;
+  /^\s*(?:allow|approve|grant|permit)(?:[ \t]+(?:access|once|this|this[ \t]+exact[ \t]+command|request|command|\d+(?:\.\d+)?[ \t]?(?:[kmgt]i?b?|[kmgt]|%|mb|gb|tb|mib|gib|tib)?))?\s*$/i;
 const ACTION_APPROVE_OPTION_RE =
-  /^\s*(?:allow|approve|grant|permit)\s+(?:read|write|delete|rotate|create|update|access|ssh|exec|run|command|secret|key|this\s+exact)\b/i;
+  /^\s*(?:allow|approve|grant|permit)\s+(?:read|write|delete|rotate|create|update|access|ssh|exec|run|command|secret|key)\b[^\n]{0,200}\brequest\s+[0-9a-f]{8,}\s*$/i;
 const CONCISE_DENY_OPTION_RE =
-  /^\s*(?:deny|refuse|decline|reject)(?:\s+(?:access|this|request|command))?\s*$/i;
+  /^\s*(?:deny|refuse|decline|reject)(?:[ \t]+(?:access|this|request|command))?\s*$/i;
 
 const GENERIC_QUESTION_HEADER_RE = /^question\s+\d+$/i;
 
@@ -136,12 +137,16 @@ export function isApprovalUserInput(userInput) {
   }
 
   // Concise two-option fallback for toolless resource/access/secret prompts (e.g. "Allow 16G" / "Deny",
-  // "Allow write appswitcher KEY request ..." / "Deny").
+  // "Allow write appswitcher KEY request <hex>" / "Deny").
   if (mapped.length === 2) {
     const concisePos = mapped.some(
-      (entry) => CONCISE_APPROVE_OPTION_RE.test(entry.label) || ACTION_APPROVE_OPTION_RE.test(entry.label),
+      (entry) =>
+        entry.label.length <= MAX_CONCISE_OPTION_LABEL_LEN &&
+        (CONCISE_APPROVE_OPTION_RE.test(entry.label) || ACTION_APPROVE_OPTION_RE.test(entry.label)),
     );
-    const conciseNeg = mapped.some((entry) => CONCISE_DENY_OPTION_RE.test(entry.label));
+    const conciseNeg = mapped.some(
+      (entry) => entry.label.length <= MAX_CONCISE_OPTION_LABEL_LEN && CONCISE_DENY_OPTION_RE.test(entry.label),
+    );
     return concisePos && conciseNeg;
   }
   return false;

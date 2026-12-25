@@ -1204,7 +1204,7 @@ test("mo-henhgu: captures Cloudwarden secret_request write/read/delete prompts i
   );
   assert.equal(serialised.decisionToAnswerValue.decline, "Deny");
 
-  // Variant without "asks to" or "Allow it once" still matches via scoped action-grant option + Deny.
+  // Variant without "Session ... asks to" still matches via scoped action-grant request-<hex> option + Deny.
   const cloudwardenReadActionOnly = {
     requestId: "req-cw-read-2",
     responseCapability: "live",
@@ -1222,6 +1222,109 @@ test("mo-henhgu: captures Cloudwarden secret_request write/read/delete prompts i
   };
   assert.equal(isApprovalUserInput(cloudwardenReadActionOnly), true);
   assert.equal(filterVisibleUserInputs([cloudwardenReadActionOnly], true).length, 0);
+
+  // Cloudwarden delete prompt also matches cleanly.
+  const cloudwardenDelete = {
+    requestId: "req-cw-delete-3",
+    responseCapability: "live",
+    questions: [
+      {
+        id: "decision",
+        header: "Question 1",
+        question: "Session run-99aa88 asks to delete 1 key(s) (OLD_TOKEN) in project demo. Allow it once?",
+        options: [
+          { label: "Allow delete demo OLD_TOKEN request 9876543210abcdef" },
+          { label: "Deny" },
+        ],
+      },
+    ],
+  };
+  assert.equal(isApprovalUserInput(cloudwardenDelete), true);
+  assert.equal(filterVisibleUserInputs([cloudwardenDelete], true).length, 0);
+
+  // R1 M1: Ordinary questions with "asks to", "allow once", or unscoped "Allow read/write/Approve update"
+  // options must NOT be misclassified as approvals.
+  const nonApprovalQuestions = [
+    {
+      requestId: "fp-issue-asks-create",
+      responseCapability: "live",
+      questions: [{
+        id: "q1",
+        header: "Question 1",
+        question: "The issue asks to create a new endpoint. Should I include tests?",
+        options: [{ label: "Yes, include tests" }, { label: "No, endpoint only" }],
+      }],
+    },
+    {
+      requestId: "fp-ticket-asks-delete",
+      responseCapability: "live",
+      questions: [{
+        id: "q1",
+        header: "Question 1",
+        question: "The ticket asks to delete the legacy table. How should I proceed?",
+        options: [{ label: "Yes, drop it now" }, { label: "Allow a grace period" }, { label: "No, keep it" }],
+      }],
+    },
+    {
+      requestId: "fp-rate-limiter-allow-once",
+      responseCapability: "live",
+      questions: [{
+        id: "q1",
+        header: "Question 1",
+        question: "Should the rate limiter allow once per minute or block?",
+        options: [{ label: "Yes, once per minute" }, { label: "No, block" }],
+      }],
+    },
+    {
+      requestId: "fp-proxy-read-replicas",
+      responseCapability: "live",
+      questions: [{
+        id: "q1",
+        header: "Question 1",
+        question: "How should the proxy treat replica traffic?",
+        options: [{ label: "Allow read replicas" }, { label: "Deny" }],
+      }],
+    },
+    {
+      requestId: "fp-default-role-policy",
+      responseCapability: "live",
+      questions: [{
+        id: "q1",
+        header: "Question 1",
+        question: "Default role policy?",
+        options: [{ label: "Allow write for all members" }, { label: "Deny" }],
+      }],
+    },
+    {
+      requestId: "fp-rollout-design",
+      responseCapability: "live",
+      questions: [{
+        id: "q1",
+        header: "Question 1",
+        question: "Is this rollout design right?",
+        options: [{ label: "Approve update strategy" }, { label: "Reject" }],
+      }],
+    },
+  ];
+  for (const candidate of nonApprovalQuestions) {
+    assert.equal(isApprovalUserInput(candidate), false, `Expected ${candidate.requestId} to stay in native drawer`);
+    assert.equal(filterVisibleUserInputs([candidate], true).length, 1);
+  }
+
+  // R1 Minor 3: Guard against ReDoS on pathological whitespace-padded option labels.
+  const redosCandidate = {
+    requestId: "fp-redos-spaces",
+    responseCapability: "live",
+    questions: [{
+      id: "q1",
+      header: "Question 1",
+      question: "Proceed?",
+      options: [{ label: `allow 1${" ".repeat(100000)}x` }, { label: "Deny" }],
+    }],
+  };
+  const t0 = performance.now();
+  assert.equal(isApprovalUserInput(redosCandidate), false);
+  assert.ok(performance.now() - t0 < 50, "isApprovalUserInput must complete in linear/bounded time");
 });
 
 test("mo-c7idxc: extractProjectionApprovals extracts pending approvals and bridged userInputs from thread projections", () => {
