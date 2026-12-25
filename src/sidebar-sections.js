@@ -2301,20 +2301,29 @@ export function getNormalizedProjectKeys(thread, projects = null) {
 
   // Thread-level project metadata fallbacks (when callers inline metadata without a projects list).
   if (project?.isScratch !== true) {
+    // Preserve canonical repo/org+repo identity from inline metadata and standard worktree paths.
+    const repoSlug = extractWorkspaceBasename(thread?.repo ?? thread?.source?.repo);
+    addNormalizedNameCandidate(normalizedNames, seenNames, repoSlug);
+    const paths = [
+      project?.workspaceRoot,
+      project?.cwd,
+      thread?.workspaceRoot,
+      thread?.worktreePath,
+      thread?.cwd,
+      thread?.source?.workspaceRoot,
+      thread?.source?.worktreePath,
+      thread?.source?.cwd,
+      thread?.metadata?.workspaceRoot,
+      thread?.metadata?.worktreePath,
+      thread?.metadata?.cwd,
+    ];
+    for (const rawPath of paths) {
+      addNormalizedNameCandidate(normalizedNames, seenNames, extractWorkspaceBasename(rawPath));
+    }
     addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.projectTitle));
     addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.projectName));
-    addNormalizedNameCandidate(
-      normalizedNames,
-      seenNames,
-      extractWorkspaceBasename(
-        thread?.workspaceRoot
-        ?? thread?.worktreePath
-        ?? thread?.cwd
-        ?? thread?.source?.workspaceRoot
-        ?? thread?.source?.worktreePath
-        ?? thread?.source?.cwd,
-      ),
-    );
+    addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.source?.projectTitle));
+    addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.source?.projectName));
   }
 
   // An `<Project> Orchestrator` thread's stripped title also identifies its normalized project name.
@@ -2440,12 +2449,33 @@ export function isForkThread(thread) {
   return lineage?.relationshipToParent === "fork" || lineage?.kind === "fork";
 }
 
+function extractDelegatedFromCandidates(thread) {
+  return [
+    thread?.delegatedFrom,
+    thread?.source?.delegatedFrom,
+    thread?.metadata?.delegatedFrom,
+    thread?.source?.metadata?.delegatedFrom,
+    thread?.lineage?.delegatedFrom,
+    thread?.source?.lineage?.delegatedFrom,
+  ];
+}
+
+function extractLineageCandidates(thread) {
+  return [
+    thread?.lineage,
+    thread?.source?.lineage,
+    thread?.metadata?.lineage,
+    thread?.source?.metadata?.lineage,
+  ];
+}
+
 function hasDelegatedFromParent(thread) {
-  const delegatedFrom = thread?.delegatedFrom ?? thread?.source?.delegatedFrom;
-  if (typeof delegatedFrom === "string" && delegatedFrom) return true;
-  if (delegatedFrom && typeof delegatedFrom === "object") {
-    const parentId = delegatedFrom.threadId ?? delegatedFrom.parentThreadId ?? delegatedFrom.id;
-    return Boolean(parentId);
+  for (const delegatedFrom of extractDelegatedFromCandidates(thread)) {
+    if (typeof delegatedFrom === "string" && delegatedFrom.trim()) return true;
+    if (delegatedFrom && typeof delegatedFrom === "object") {
+      const parentId = delegatedFrom.threadId ?? delegatedFrom.parentThreadId ?? delegatedFrom.id;
+      if (typeof parentId === "string" && parentId.trim()) return true;
+    }
   }
   return false;
 }
@@ -2468,20 +2498,34 @@ export function isSubagentThread(thread) {
 
 function getDirectParentLookupKeys(thread) {
   const keys = [];
-  const delegatedFrom = thread?.delegatedFrom ?? thread?.source?.delegatedFrom;
-  if (typeof delegatedFrom === "string" && delegatedFrom) {
-    keys.push(delegatedFrom);
-  } else if (delegatedFrom && typeof delegatedFrom === "object") {
-    const parentEnv = delegatedFrom.environmentId ?? delegatedFrom.parentEnvironmentId ?? thread?.environmentId;
-    const parentId = delegatedFrom.threadId ?? delegatedFrom.parentThreadId ?? delegatedFrom.id;
-    if (parentEnv && parentId) keys.push(`${parentEnv}:${parentId}`);
+  const addKey = (key) => {
+    if (typeof key !== "string") return;
+    const trimmed = key.trim();
+    if (trimmed && !keys.includes(trimmed)) keys.push(trimmed);
+  };
+  for (const delegatedFrom of extractDelegatedFromCandidates(thread)) {
+    if (typeof delegatedFrom === "string") {
+      const trimmed = delegatedFrom.trim();
+      if (!trimmed) continue;
+      if (trimmed.includes(":")) {
+        addKey(trimmed);
+      } else if (thread?.environmentId) {
+        addKey(`${thread.environmentId}:${trimmed}`);
+      } else {
+        addKey(trimmed);
+      }
+    } else if (delegatedFrom && typeof delegatedFrom === "object") {
+      const parentEnv = delegatedFrom.environmentId ?? delegatedFrom.parentEnvironmentId ?? thread?.environmentId;
+      const parentId = delegatedFrom.threadId ?? delegatedFrom.parentThreadId ?? delegatedFrom.id;
+      if (parentEnv && parentId) addKey(`${parentEnv}:${parentId}`);
+    }
   }
-  const lineage = thread?.lineage ?? thread?.source?.lineage;
-  if (lineage?.parentThreadId) {
-    const parentEnv = lineage.parentEnvironmentId ?? thread?.environmentId;
-    if (parentEnv) {
-      const key = `${parentEnv}:${lineage.parentThreadId}`;
-      if (!keys.includes(key)) keys.push(key);
+  for (const lineage of extractLineageCandidates(thread)) {
+    if (lineage && typeof lineage === "object" && lineage.parentThreadId) {
+      const parentEnv = lineage.parentEnvironmentId ?? thread?.environmentId;
+      if (parentEnv) {
+        addKey(`${parentEnv}:${lineage.parentThreadId}`);
+      }
     }
   }
   return keys;
@@ -3058,7 +3102,21 @@ export function partitionSidebarThreads({
   draftKeys = null,
   getKey = (thread) => `${thread.environmentId}:${thread.id}`,
 } = {}) {
-  const rawPendingSet = pendingKeys instanceof Set ? pendingKeys : new Set(pendingKeys);
+  const rawPendingSet = new Set(pendingKeys instanceof Set ? pendingKeys : pendingKeys);
+  const allList = Array.isArray(allThreads) ? allThreads : [];
+  for (const pool of [pinned, active, working, snoozed, settled, allList]) {
+    if (!Array.isArray(pool)) continue;
+    for (const thread of pool) {
+      if (!thread || isArchivedThread(thread)) continue;
+      if (
+        thread.hasPendingApprovals
+        || thread.hasPendingUserInput
+        || thread.source?.pendingRuntimeRequest
+      ) {
+        rawPendingSet.add(getKey(thread));
+      }
+    }
+  }
   const openQuestionSet = openQuestionKeys instanceof Set
     ? openQuestionKeys
     : Array.isArray(openQuestionKeys)
@@ -3072,7 +3130,6 @@ export function partitionSidebarThreads({
   const settledList = Array.isArray(settled) ? settled : [];
   const snoozedList = Array.isArray(snoozed) ? snoozed : [];
   const workingList = Array.isArray(working) ? working : [];
-  const allList = Array.isArray(allThreads) ? allThreads : [];
   const allListByKey = new Map();
   for (const thread of allList) {
     if (!thread) continue;
@@ -3232,23 +3289,38 @@ export function partitionSidebarThreads({
     };
     const keepPendingOrchKeyByProjectId = new Map();
     const keepPendingGroupByProjectId = new Map();
+    const keepPendingOrchKeyByName = new Map();
+    const keepPendingGroupByName = new Map();
     for (const [k, t] of candidateByKey.entries()) {
       const assigned = assignments[k];
       if (!assigned || !validGroupIds.has(assigned) || !keepPendingGroupIds.has(assigned)) continue;
       if (isArchivedThread(t) || isSettledThread(t) || settledByKey.has(k) || isSnoozed(t) || snoozedByKey.has(k)) continue;
       const proj = resolveThreadProject(t, projectLookup);
       if (proj?.isScratch === true) continue;
-      const pid = t?.projectId != null && t.projectId !== "" ? String(t.projectId) : null;
-      if (!pid) continue;
+      const { projectId: pid, normalizedNames } = getNormalizedProjectKeys(t, projectLookup);
       const rank = groupOrderRank(assigned);
-      const prevGroup = keepPendingGroupByProjectId.get(pid);
-      if (!prevGroup || rank < prevGroup.rank) {
-        keepPendingGroupByProjectId.set(pid, { groupId: assigned, rank });
+      if (pid) {
+        const prevGroup = keepPendingGroupByProjectId.get(pid);
+        if (!prevGroup || rank < prevGroup.rank) {
+          keepPendingGroupByProjectId.set(pid, { groupId: assigned, rank });
+        }
+        if (resolveIsOrchestrator(t, k)) {
+          const prevOrch = keepPendingOrchKeyByProjectId.get(pid);
+          if (!prevOrch || rank < prevOrch.rank) {
+            keepPendingOrchKeyByProjectId.set(pid, { key: k, groupId: assigned, rank });
+          }
+        }
       }
-      if (resolveIsOrchestrator(t, k)) {
-        const prevOrch = keepPendingOrchKeyByProjectId.get(pid);
-        if (!prevOrch || rank < prevOrch.rank) {
-          keepPendingOrchKeyByProjectId.set(pid, { key: k, groupId: assigned, rank });
+      for (const name of normalizedNames) {
+        const prevGroup = keepPendingGroupByName.get(name);
+        if (!prevGroup || rank < prevGroup.rank) {
+          keepPendingGroupByName.set(name, { groupId: assigned, rank });
+        }
+        if (resolveIsOrchestrator(t, k)) {
+          const prevOrch = keepPendingOrchKeyByName.get(name);
+          if (!prevOrch || rank < prevOrch.rank) {
+            keepPendingOrchKeyByName.set(name, { key: k, groupId: assigned, rank });
+          }
         }
       }
     }
@@ -3329,15 +3401,31 @@ export function partitionSidebarThreads({
       }
       if (!matchedLineageAncestor && !hasLiveLineageParent) {
         const proj = resolveThreadProject(startThread, projectLookup);
-        const pid = proj?.isScratch !== true && startThread?.projectId != null && startThread.projectId !== ""
-          ? String(startThread.projectId)
-          : null;
-        if (pid) {
-          const orchMatch = keepPendingOrchKeyByProjectId.get(pid);
+        if (proj?.isScratch !== true) {
+          const { projectId: pid, normalizedNames } = getNormalizedProjectKeys(startThread, projectLookup);
+          let orchMatch = pid ? keepPendingOrchKeyByProjectId.get(pid) : null;
+          if (!orchMatch) {
+            for (const name of normalizedNames) {
+              const candidate = keepPendingOrchKeyByName.get(name);
+              if (candidate) {
+                orchMatch = candidate;
+                break;
+              }
+            }
+          }
           if (orchMatch) {
             keepPendingAncestorKeys.add(orchMatch.key);
           } else {
-            const inheritedGroup = keepPendingGroupByProjectId.get(pid);
+            let inheritedGroup = pid ? keepPendingGroupByProjectId.get(pid) : null;
+            if (!inheritedGroup) {
+              for (const name of normalizedNames) {
+                const candidate = keepPendingGroupByName.get(name);
+                if (candidate) {
+                  inheritedGroup = candidate;
+                  break;
+                }
+              }
+            }
             if (inheritedGroup) {
               keepPendingInheritedGroupByKey.set(startKey, inheritedGroup.groupId);
             }
@@ -3350,7 +3438,7 @@ export function partitionSidebarThreads({
   for (const [key, thread] of candidateByKey.entries()) {
     const isSettledCandidate = settledByKey.has(key) || isSettledThread(thread);
     const isSnoozedCandidate = !isSettledCandidate && (snoozedByKey.has(key) || Boolean(isSnoozed(thread)));
-    const isPendingCandidate = rawPendingSet.has(key);
+      const isPendingCandidate = rawPendingSet.has(key);
     const assignedGroupId = assignments[key];
     const explicitCustomGroupId = assignedGroupId && validGroupIds.has(assignedGroupId) ? assignedGroupId : null;
     const validCustomGroupId = explicitCustomGroupId ?? keepPendingInheritedGroupByKey.get(key) ?? null;
@@ -3948,6 +4036,7 @@ export function partitionSidebarThreads({
 
   // Second pass (D): fallback for any remaining ungrouped/pending threads whose ungrouped parent
   // stayed outside the orchestrator tree (e.g. parent stayed in a higher section or unrelated project).
+  // Also preserve explicit pending status for threads advertising native input/approval flags.
   const pendingTreeRootKeySet = new Set(pendingTreeRootEntries.map((entry) => entry.key));
   for (const entry of pendingUngrouped) {
     if (nestedChildKeys.has(entry.key) || pendingTreeRootKeySet.has(entry.key)) continue;

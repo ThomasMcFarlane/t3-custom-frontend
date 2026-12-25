@@ -2422,3 +2422,95 @@ test("mo-kk423f R3: orchestrator/parent node disconnect preserves rolled-up and 
   assert.equal(threadEntry?.label, "Second", "duplicate thread-specific entries keep last label");
   assert.equal(largeProjectEntry?.count, 1505, "project-only sums are not arbitrarily capped at 999");
 });
+
+test("mo-6do47f: pending atom preserves shell hasPendingUserInput/hasPendingApprovals before projection loads and parses nested delegatedFrom", () => {
+  const atomStore = new Map();
+  const makeAtom = (val) => {
+    const token = { val };
+    if (typeof val === "function") {
+      token.fn = val;
+    }
+    atomStore.set(token, typeof val === "function" ? null : val);
+    return token;
+  };
+  const registry = {
+    get: (token) => (token.fn ? token.fn(registry.get) : atomStore.get(token)),
+    set: (token, val) => { atomStore.set(token, val); },
+  };
+  const attention = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  const shellsAtom = makeAtom([
+    {
+      environmentId: "hq1",
+      id: "orch-gamma",
+      title: "Gamma Orchestrator",
+      projectId: "proj-gamma-hq1",
+      updatedAt: 1000,
+      source: { archivedAt: null },
+    },
+    {
+      environmentId: "hq0",
+      id: "mcp:launch:g-1",
+      title: "Gamma remote worker",
+      projectId: "proj-gamma-hq0",
+      hasPendingUserInput: true,
+      updatedAt: 2000,
+      source: {
+        archivedAt: null,
+        metadata: { delegatedFrom: { parentEnvironmentId: "hq1", parentThreadId: "orch-gamma" } },
+      },
+    },
+    {
+      environmentId: "hq0",
+      id: "mcp:launch:g-2",
+      title: "Gamma settled child",
+      projectId: "proj-gamma-hq0",
+      updatedAt: 3000,
+      source: {
+        archivedAt: null,
+        settledOverride: "settled",
+        lineage: { delegatedFrom: "hq1:orch-gamma" },
+      },
+    },
+  ]);
+  const connectedAtom = makeAtom(["hq0", "hq1"]);
+  const knownAtom = makeAtom(["hq0", "hq1"]);
+  const detailAtom = () => makeAtom(null);
+  const projectsAtom = makeAtom([
+    { id: "proj-gamma-hq1", environmentId: "hq1", name: "Gamma", workspaceRoot: "/home/Storage/Projects/repositories/ExampleOrg/Gamma" },
+    { id: "proj-gamma-hq0", environmentId: "hq0", name: "Gamma", workspaceRoot: "/home/Storage/Projects/repositories/ExampleOrg/Gamma" },
+  ]);
+
+  const pendingAtom = createTrialPendingAtom(
+    makeAtom,
+    registry,
+    shellsAtom,
+    connectedAtom,
+    detailAtom,
+    knownAtom,
+    attention,
+    projectsAtom,
+  );
+
+  // Worker g-1 has hasPendingUserInput=true with no loaded projection yet -> must appear in Pending.
+  const first = registry.get(pendingAtom);
+  assert.equal(first.some((r) => r.threadKey === "hq0:mcp:launch:g-1" && r.kind === "question"), true);
+
+  // Open Momento question on settled worker g-2 with lineage.delegatedFrom string -> rolls up to hq1:orch-gamma.
+  attention.applyMessage("feed:mo-6do47f", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      {
+        chatKey: "hq0:mcp:launch:g-2",
+        state: "needs_input",
+        count: 1,
+        label: "Question on settled child",
+      },
+    ],
+  });
+  const second = registry.get(pendingAtom);
+  assert.equal(second.some((r) => r.threadKey === "hq1:orch-gamma" && r.kind === "widget_attention"), true);
+  assert.equal(second.some((r) => r.threadKey === "hq0:mcp:launch:g-1" && r.kind === "question"), true);
+  pendingAtom.dispose?.();
+});

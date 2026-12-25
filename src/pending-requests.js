@@ -87,16 +87,49 @@ function getShellDirectParentKeys(thread) {
       keys.push(k);
     }
   };
-  const delegated = thread?.delegatedFrom ?? thread?.source?.delegatedFrom ?? null;
-  if (delegated && typeof delegated === "object") {
-    add(delegated.environmentId ?? thread?.environmentId, delegated.threadId);
-  }
-  const lineage = thread?.lineage ?? thread?.source?.lineage ?? null;
-  if (lineage && typeof lineage === "object" && lineage.parentThreadId) {
-    add(
-      lineage.parentEnvironmentId ?? delegated?.environmentId ?? thread?.environmentId,
-      lineage.parentThreadId,
-    );
+  const addDelegated = (delegated) => {
+    if (!delegated) return;
+    if (typeof delegated === "string") {
+      const trimmed = delegated.trim();
+      if (!trimmed) return;
+      if (trimmed.includes(":")) {
+        if (!seen.has(trimmed)) {
+          seen.add(trimmed);
+          keys.push(trimmed);
+        }
+      } else {
+        add(thread?.environmentId, trimmed);
+      }
+      return;
+    }
+    if (typeof delegated === "object") {
+      const parentEnv = delegated.environmentId ?? delegated.parentEnvironmentId ?? thread?.environmentId;
+      const parentId = delegated.threadId ?? delegated.parentThreadId ?? delegated.id;
+      add(parentEnv, parentId);
+    }
+  };
+  const delegatedCandidates = [
+    thread?.delegatedFrom,
+    thread?.source?.delegatedFrom,
+    thread?.metadata?.delegatedFrom,
+    thread?.source?.metadata?.delegatedFrom,
+    thread?.lineage?.delegatedFrom,
+    thread?.source?.lineage?.delegatedFrom,
+  ];
+  for (const candidate of delegatedCandidates) addDelegated(candidate);
+  const lineageCandidates = [
+    thread?.lineage,
+    thread?.source?.lineage,
+    thread?.metadata?.lineage,
+    thread?.source?.metadata?.lineage,
+  ];
+  for (const lineage of lineageCandidates) {
+    if (lineage && typeof lineage === "object" && lineage.parentThreadId) {
+      add(
+        lineage.parentEnvironmentId ?? thread?.environmentId,
+        lineage.parentThreadId,
+      );
+    }
   }
   return keys;
 }
@@ -156,8 +189,12 @@ function buildProjectMap(rawProjects) {
   const register = (project, fallbackId = null) => {
     if (!project || typeof project !== "object") return;
     const id = project.id ?? project.projectId ?? fallbackId;
+    const envId = project.environmentId ?? null;
+    if (envId !== null && envId !== undefined && String(envId) && id !== null && id !== undefined && String(id)) {
+      byId.set(`${String(envId)}:${String(id)}`, project);
+    }
     if (id !== null && id !== undefined && String(id)) {
-      byId.set(String(id), project);
+      if (!byId.has(String(id))) byId.set(String(id), project);
     }
   };
   if (Array.isArray(rawProjects)) {
@@ -172,8 +209,11 @@ function buildProjectMap(rawProjects) {
 
 function collectShellProjectTokens(thread, projectById, meta) {
   const tokens = new Set();
+  const envId = thread?.environmentId != null && thread.environmentId !== "" ? String(thread.environmentId) : null;
   const pid = thread?.projectId ?? thread?.source?.projectId ?? null;
-  const project = pid !== null && pid !== undefined ? projectById.get(String(pid)) : null;
+  const project = pid !== null && pid !== undefined
+    ? (envId ? projectById.get(`${envId}:${pid}`) : null) ?? projectById.get(String(pid))
+    : null;
   if (project) {
     addProjectTokensFromString(project.slug, tokens);
     addProjectTokensFromString(project.repo, tokens);
@@ -183,9 +223,13 @@ function collectShellProjectTokens(thread, projectById, meta) {
     addProjectTokensFromString(project.cwd, tokens);
     addProjectTokensFromString(project.path, tokens);
   }
+  addProjectTokensFromString(meta?.repo, tokens);
+  addProjectTokensFromString(meta?.projectName, tokens);
   addProjectTokensFromString(meta?.workspaceRoot, tokens);
   addProjectTokensFromString(meta?.worktreePath, tokens);
   addProjectTokensFromString(meta?.cwd, tokens);
+  addProjectTokensFromString(thread?.repo ?? thread?.source?.repo, tokens);
+  addProjectTokensFromString(thread?.projectName ?? thread?.source?.projectName, tokens);
   addProjectTokensFromString(thread?.workspaceRoot ?? thread?.source?.workspaceRoot, tokens);
   addProjectTokensFromString(thread?.worktreePath ?? thread?.source?.worktreePath, tokens);
   addProjectTokensFromString(thread?.cwd ?? thread?.source?.cwd, tokens);
@@ -564,8 +608,20 @@ export function createTrialPendingAtom(
         archived.add(key);
         continue;
       }
-      if (thread.source?.pendingRuntimeRequest || watched.has(key)) {
-        watched.set(key, { ref, id: thread.id, title: thread.title, source: thread.source });
+      if (
+        thread.source?.pendingRuntimeRequest
+        || thread.hasPendingApprovals
+        || thread.hasPendingUserInput
+        || watched.has(key)
+      ) {
+        watched.set(key, {
+          ref,
+          id: thread.id,
+          title: thread.title,
+          source: thread.source,
+          hasPendingApprovals: Boolean(thread.hasPendingApprovals),
+          hasPendingUserInput: Boolean(thread.hasPendingUserInput),
+        });
       }
     }
     if (metadataChanged) notifyThreadMetadataChanged();
@@ -584,6 +640,25 @@ export function createTrialPendingAtom(
         // while the thread still exists, until its data returns.
         if (thread.source) {
           for (const request of previousByThread.get(key) ?? empty) requests.set(request.key, request);
+        }
+        // If a shell advertises pending approval/input flags before its projection loads
+        // and no prior request is cached, synthesize a transient entry so it surfaces in
+        // Pending (or under its keepPendingInGroup orchestrator) instead of flashing in Everything else.
+        const hasFlagPending = Boolean(thread.hasPendingApprovals || thread.hasPendingUserInput);
+        if (
+          hasFlagPending
+          && !thread.source?.pendingRuntimeRequest
+          && !(previousByThread.get(key)?.length)
+          && !(cardsByThread.get(key)?.length)
+        ) {
+          const fallbackKind = thread.hasPendingApprovals ? "approval" : "question";
+          const fallbackTs = shellTimestamp(thread) || 0;
+          const synthetic = scopedRequest(
+            { id: `shell-pending:${fallbackKind}`, kind: fallbackKind, createdAt: fallbackTs },
+            thread.ref,
+            thread.title ?? thread.id,
+          );
+          requests.set(synthetic.key, synthetic);
         }
       } else {
         const extracted = extractProjectionApprovals(projection);
