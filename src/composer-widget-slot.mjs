@@ -3205,6 +3205,7 @@ export function WarmComposerEmbedLayer({
   paneVisible = true,
   modalOpen = false,
   box = null,
+  onActivate = null,
   warmEmbedRegistry = getWarmEmbedHostRegistry(),
   runtimeConfigStore = getRuntimeConfigStore(),
   themeStore = getThemeStore(),
@@ -3290,6 +3291,8 @@ export function WarmComposerEmbedLayer({
     "data-pane-visible": isPaneActive ? "true" : "false",
     "aria-hidden": !isPaneActive || undefined,
     inert: !isPaneActive || undefined,
+    onPointerDownCapture: typeof onActivate === "function" ? onActivate : undefined,
+    onFocusCapture: typeof onActivate === "function" ? onActivate : undefined,
     style: layerStyle,
     children: [
       ...widgetsList.map((def) => {

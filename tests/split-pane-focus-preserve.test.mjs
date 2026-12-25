@@ -1,0 +1,268 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  findSplitFocusPane,
+  findSplitScopedSelector,
+  isInSplitFocusScope,
+} from "../src/chat-splits.mjs";
+import {
+  WarmComposerEmbedLayer,
+  createEmbedWidgetStateCache,
+  createThemeStore,
+  createWarmEmbedHostRegistry,
+} from "../src/composer-widget-slot.mjs";
+
+function makeElement(attrs = {}, children = []) {
+  const el = {
+    attrs: { ...attrs },
+    dataset: {},
+    children: [],
+    parentElement: null,
+    isConnected: true,
+    focused: false,
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+    },
+    hasAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, name);
+    },
+    matches(selector) {
+      return selector.split(",").some((part) => {
+        const trimmed = part.trim();
+        const attrMatches = [...trimmed.matchAll(/\[([^\]=]+)(?:="([^"]*)")?\]/g)];
+        if (attrMatches.length === 0) return false;
+        return attrMatches.every(([, attr, val]) => {
+          if (!Object.prototype.hasOwnProperty.call(this.attrs, attr)) return false;
+          return val === undefined || this.attrs[attr] === val;
+        });
+      });
+    },
+    closest(selector) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches(selector)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    },
+    querySelectorAll(selector) {
+      const results = [];
+      const walk = (node) => {
+        for (const child of node.children) {
+          if (child.matches(selector)) results.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return results;
+    },
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] ?? null;
+    },
+    focus() {
+      this.focused = true;
+    },
+  };
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("data-")) {
+      const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+      el.dataset[camel] = v;
+    }
+  }
+  for (const child of children) {
+    child.parentElement = el;
+    el.children.push(child);
+  }
+  return el;
+}
+
+function makeSplitDom({ activePane = "env:pane-2", transientRoute = false } = {}) {
+  const sidebarArea = makeElement({ "data-workspace-area": "sidebar" });
+
+  const pane1Toggle = makeElement({ "data-right-panel-toggle": "true", "data-id": "toggle-1" });
+  const pane1Panel = makeElement({ "data-workspace-area": "panel", "data-id": "panel-1" });
+  const pane1Composer = makeElement({ "data-workspace-area": "composer", "data-id": "composer-1" });
+  const pane1Details = makeElement({ "data-workspace-area": "details", "data-id": "details-1" });
+  const pane1 = makeElement(
+    {
+      "data-t3-split-chat": "env:pane-1",
+      ...(!transientRoute && activePane === "env:pane-1" ? { "data-split-active": "true" } : {}),
+    },
+    [pane1Toggle, pane1Panel, pane1Composer, pane1Details],
+  );
+
+  const pane2Toggle = makeElement({ "data-right-panel-toggle": "true", "data-id": "toggle-2" });
+  const pane2Panel = makeElement({ "data-workspace-area": "panel", "data-id": "panel-2" });
+  const pane2Composer = makeElement({ "data-workspace-area": "composer", "data-id": "composer-2" });
+  const pane2Details = makeElement({ "data-workspace-area": "details", "data-id": "details-2" });
+  const pane2 = makeElement(
+    {
+      "data-t3-split-chat": "env:pane-2",
+      ...(!transientRoute && activePane === "env:pane-2" ? { "data-split-active": "true" } : {}),
+    },
+    [pane2Toggle, pane2Panel, pane2Composer, pane2Details],
+  );
+
+  const chrome1 = makeElement({
+    "data-t3-split-pane": "env:pane-1",
+    ...(activePane === "env:pane-1" ? { "data-t3-split-focused": "true" } : {}),
+  });
+  const chrome2 = makeElement({
+    "data-t3-split-pane": "env:pane-2",
+    ...(activePane === "env:pane-2" ? { "data-t3-split-focused": "true" } : {}),
+  });
+
+  const warmIframe2 = makeElement({ "data-id": "warm-iframe-2" });
+  const warmPane2 = makeElement(
+    { "data-t3-warm-embed-pane": "second", "data-t3-warm-embed-chat": "env:pane-2" },
+    [warmIframe2],
+  );
+
+  const workspace = makeElement(
+    {
+      ...(!transientRoute && activePane ? { "data-t3-split-active": activePane } : {}),
+    },
+    [sidebarArea, pane1, chrome1, pane2, chrome2, warmPane2],
+  );
+
+  return {
+    doc: workspace,
+    sidebarArea,
+    pane1,
+    pane1Toggle,
+    pane1Panel,
+    pane1Composer,
+    pane1Details,
+    pane2,
+    pane2Toggle,
+    pane2Panel,
+    pane2Composer,
+    pane2Details,
+    warmPane2,
+    warmIframe2,
+  };
+}
+
+test("mo-n20adp: findSplitFocusPane resolves explicit chatKey, pane element, warm embed iframe, active pane, and transient focused chrome", () => {
+  const dom = makeSplitDom({ activePane: "env:pane-2" });
+  assert.equal(findSplitFocusPane(dom.doc), dom.pane2);
+  assert.equal(findSplitFocusPane(dom.doc, "env:pane-2"), dom.pane2);
+  assert.equal(findSplitFocusPane(dom.doc, "env:pane-1"), dom.pane1);
+  assert.equal(findSplitFocusPane(dom.doc, dom.pane2Composer), dom.pane2);
+  assert.equal(findSplitFocusPane(dom.doc, dom.warmIframe2), dom.pane2);
+
+  // During 1-frame route transitions, data-split-active is transiently absent
+  // while data-t3-split-focused remains set on the focused pane chrome.
+  const transientDom = makeSplitDom({ activePane: "env:pane-2", transientRoute: true });
+  assert.equal(findSplitFocusPane(transientDom.doc), transientDom.pane2);
+
+  // Single non-split view has no split panes; returns null so global queries work normally.
+  const singleDoc = makeElement({}, [makeElement({ "data-workspace-area": "composer" })]);
+  assert.equal(findSplitFocusPane(singleDoc), null);
+});
+
+test("mo-n20adp: isInSplitFocusScope blocks inactive top-left pane while keeping target pane and global shell areas", () => {
+  const dom = makeSplitDom({ activePane: "env:pane-2" });
+  const scope = findSplitFocusPane(dom.doc, "env:pane-2");
+
+  // Top-left pane areas must be excluded when pane-2 is focused.
+  assert.equal(isInSplitFocusScope(dom.pane1Panel, scope), false);
+  assert.equal(isInSplitFocusScope(dom.pane1Composer, scope), false);
+  assert.equal(isInSplitFocusScope(dom.pane1Details, scope), false);
+
+  // Target pane areas and global shell areas (sidebar outside any split pane) are allowed.
+  assert.equal(isInSplitFocusScope(dom.pane2Panel, scope), true);
+  assert.equal(isInSplitFocusScope(dom.pane2Composer, scope), true);
+  assert.equal(isInSplitFocusScope(dom.pane2Details, scope), true);
+  assert.equal(isInSplitFocusScope(dom.sidebarArea, scope), true);
+
+  // Simulated IB workspace area query: even though pane1Panel comes first in DOM order,
+  // filtering with isInSplitFocusScope picks pane2Panel and never pane1Panel.
+  const visibleAreas = dom.doc
+    .querySelectorAll("[data-workspace-area]")
+    .filter((el) => isInSplitFocusScope(el, scope));
+  assert.equal(
+    visibleAreas.find((el) => el.dataset.workspaceArea === "panel"),
+    dom.pane2Panel,
+  );
+  assert.equal(
+    visibleAreas.find((el) => el.dataset.workspaceArea === "composer"),
+    dom.pane2Composer,
+  );
+  assert.equal(
+    visibleAreas.find((el) => el.dataset.workspaceArea === "details"),
+    dom.pane2Details,
+  );
+  assert.equal(
+    visibleAreas.find((el) => el.dataset.workspaceArea === "sidebar"),
+    dom.sidebarArea,
+  );
+});
+
+test("mo-n20adp: findSplitScopedSelector resolves pane-2 right-panel toggle even after panel element detaches", () => {
+  const dom = makeSplitDom({ activePane: "env:pane-2" });
+  // Connected panel inside pane-2 resolves pane-2's toggle (not pane-1's first-in-DOM toggle).
+  assert.equal(
+    findSplitScopedSelector(dom.doc, "[data-right-panel-toggle]", dom.pane2Panel),
+    dom.pane2Toggle,
+  );
+
+  // Detached panel (queueMicrotask after React unmount) falls back to active pane-2, still not pane-1.
+  const detachedPanel = makeElement({ "data-workspace-area": "panel" });
+  detachedPanel.isConnected = false;
+  assert.equal(
+    findSplitScopedSelector(dom.doc, "[data-right-panel-toggle]", detachedPanel),
+    dom.pane2Toggle,
+  );
+});
+
+test("mo-n20adp: WarmComposerEmbedLayer wires onPointerDownCapture and onFocusCapture to activate its owning pane", () => {
+  let activated = 0;
+  const fakeReact = {
+    useCallback: (fn) => fn,
+    useRef: (initial) => ({ current: initial }),
+    useSyncExternalStore: (_sub, getSnap) => getSnap(),
+  };
+  const runtimeConfigStore = {
+    subscribe: () => () => {},
+    getSnapshot: () => [
+      {
+        widgetId: "momento-feed",
+        kind: "url",
+        title: "Momento",
+        url: "https://momento.example.test/embed/pinned-feed",
+        height: 44,
+      },
+    ],
+  };
+  const themeStore = createThemeStore();
+  const embedStateCache = createEmbedWidgetStateCache();
+  const warmEmbedRegistry = createWarmEmbedHostRegistry();
+
+  const tree = WarmComposerEmbedLayer({
+    React: fakeReact,
+    jsx: (type, props, key) => ({ type, props, key }),
+    paneId: "second",
+    chatKey: "env:pane-2",
+    paneVisible: true,
+    modalOpen: false,
+    box: { x: 50, y: 0, width: 50, height: 100 },
+    onActivate: () => {
+      activated += 1;
+    },
+    warmEmbedRegistry,
+    runtimeConfigStore,
+    themeStore,
+    embedStateCache,
+  });
+
+  assert.equal(tree.type, "div");
+  assert.equal(tree.props["data-t3-warm-embed-chat"], "env:pane-2");
+  assert.equal(typeof tree.props.onPointerDownCapture, "function");
+  assert.equal(typeof tree.props.onFocusCapture, "function");
+
+  tree.props.onPointerDownCapture();
+  tree.props.onFocusCapture();
+  assert.equal(activated, 2);
+});
