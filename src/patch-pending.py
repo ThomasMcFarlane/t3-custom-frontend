@@ -89,6 +89,8 @@ def patch_pending(patch, add_module):
         ("let fe=Y(de),pe;return t[81]!==z||t[82]!==R||t[83]!==N",
          "let fe=Y(de),pe;"
          "const trialCanOperate=Ni(r,Xi);"
+         "useRegisterGlobalApprovalResponders(Z,{respondToApproval:p,respondToUserInput:g,"
+         "canOperateEnv:envId=>Boolean(envId&&He(envId,`orchestration:operate`))});"
          "usePublishThreadApprovals(Z,{chatKey:trialChatKey,environmentId:r,threadId:i,"
          "approvals:F,respondingRequestIds:T,userInputs:I,userInputRespondingRequestIds:O,"
          "canOperate:Boolean(r&&trialCanOperate),onRespond:V,onRespondUserInput:U});"
@@ -106,15 +108,17 @@ def patch_pending(patch, add_module):
          "const trialParentKey=n?`${n.environmentId}:${n.threadId}`:null;"
          "const trialChildRespond=vl(Ig.respondToApproval,TRIAL_CHILD_APPROVAL_RPC_OPTS);"
          "const trialPillHandlesApprovals=useHostApprovalsReady(Z,trialParentKey);"
-         "if(i.length===0)return null;"
+         "const trialGlobalEnvBridge=(0,$.jsx)(TrialGlobalEnvPermissionBridge,{React:Z,jsx:$.jsx,useCanOperate:trialUseChildOperate});"
+         "if(i.length===0)return trialGlobalEnvBridge;"
          "const trialChildBridge=(0,$.jsx)(TrialChildApprovalsBridge,{React:Z,jsx:$.jsx,parentChatKey:trialParentKey,entries:i,"
          "useCanOperate:trialUseChildOperate,fallbackCanOperateEnv:trialFallbackChildOperate,respondRpc:trialChildRespond});"),
         ("return t[4]===a?o=t[5]:(o=(0,$.jsx)(`div`,{className:`mb-2 flex max-h-80 flex-col gap-2 overflow-auto`,children:a}),t[4]=a,t[5]=o),o}",
          "return t[4]===a?o=t[5]:(o=(0,$.jsx)(`div`,{className:`mb-2 flex max-h-80 flex-col gap-2 overflow-auto`,children:a}),t[4]=a,t[5]=o),"
-         "(0,$.jsx)($.Fragment,{children:[trialChildBridge,trialPillHandlesApprovals?null:o]})}"),
+         "(0,$.jsx)($.Fragment,{children:[trialGlobalEnvBridge,trialChildBridge,trialPillHandlesApprovals?null:o]})}"),
     ], prefix='import {useTrialPendingTarget,watchTrialOpenCards,prioritizeTrialQuestion,'
     'focusTrialQuestion,trialQuestionKey} from "./trial-pending-requests.js";\n'
-    'import {filterVisibleUserInputs,useHostApprovalsReady,usePublishThreadApprovals,TrialChildApprovalsBridge}'
+    'import {filterVisibleUserInputs,useHostApprovalsReady,usePublishThreadApprovals,'
+    'useRegisterGlobalApprovalResponders,TrialChildApprovalsBridge,TrialGlobalEnvPermissionBridge}'
     ' from "./host-approvals.mjs";\n')
 
     patch("ReadOnlyThreadTimeline", [

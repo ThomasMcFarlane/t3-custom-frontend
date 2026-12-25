@@ -1847,6 +1847,7 @@ export function handleEmbedWidgetMessage(event, {
   widgetOrigin,
   widgetId = null,
   chatKey = null,
+  scope = "thread",
   onReady = null,
   onState = null,
   onUnpin = null,
@@ -2036,6 +2037,7 @@ export function handleEmbedWidgetMessage(event, {
     };
     const outcome = store?.submitApprovalDecision?.({
       owningChatKey: chatKey,
+      owningScope: scope,
       targetChatKey: data.chatKey,
       requestId: data.requestId,
       decision: data.decision,
@@ -2567,7 +2569,9 @@ export function EmbedWidgetFrame({
   useEffect(() => {
     if (!widget.isDefault || !hostApprovalsSupported || suspendContext || !context.chatKey) return undefined;
     const pushLatest = () => {
-      const latest = hostApprovalsStore?.getApprovalsForChat?.(context.chatKey) ?? EMPTY_LIST;
+      const latest = hostApprovalsStore?.getApprovalsForScope
+        ? hostApprovalsStore.getApprovalsForScope(context.chatKey, context.scope)
+        : (hostApprovalsStore?.getApprovalsForChat?.(context.chatKey) ?? EMPTY_LIST);
       postHostApprovals(context.chatKey, latest);
     };
     pushLatest();
@@ -2577,6 +2581,7 @@ export function EmbedWidgetFrame({
     hostApprovalsSupported,
     suspendContext,
     context.chatKey,
+    context.scope,
     context.projectKey,
     context.projectName,
     context.projectIconUrl,
@@ -2607,6 +2612,7 @@ export function EmbedWidgetFrame({
   forceHiddenRef.current = Boolean(forceHidden);
   const activeContextRef = useRef({
     chatKey: context.chatKey,
+    scope: context.scope,
     stateKey,
     widget,
     embedStateCache,
@@ -2614,6 +2620,7 @@ export function EmbedWidgetFrame({
   });
   activeContextRef.current = {
     chatKey: context.chatKey,
+    scope: context.scope,
     stateKey,
     widget,
     embedStateCache,
@@ -2658,6 +2665,7 @@ export function EmbedWidgetFrame({
     const onMessage = (event) => {
       const {
         chatKey: activeChatKey,
+        scope: activeScope,
         stateKey: activeStateKey,
         widget: activeWidget,
         embedStateCache: cache,
@@ -2670,6 +2678,7 @@ export function EmbedWidgetFrame({
         widgetOrigin: activeWidget.origin,
         widgetId: activeWidget.widgetId,
         chatKey: activeChatKey,
+        scope: activeScope,
         onReady: (readyData) => {
           postContext();
           if (activeWidget.isDefault) {
@@ -2690,7 +2699,9 @@ export function EmbedWidgetFrame({
                 : { src: currentSrc, hostApprovals: supportsApprovals }
             ));
             if (supportsApprovals && !suspendContextRef.current && activeChatKey) {
-              const latestApprovals = hostApprovalsStore?.getApprovalsForChat?.(activeChatKey) ?? EMPTY_LIST;
+              const latestApprovals = hostApprovalsStore?.getApprovalsForScope
+                ? hostApprovalsStore.getApprovalsForScope(activeChatKey, activeScope)
+                : (hostApprovalsStore?.getApprovalsForChat?.(activeChatKey) ?? EMPTY_LIST);
               postHostApprovals(activeChatKey, latestApprovals);
             }
           }

@@ -105,7 +105,9 @@ export function isApprovalUserInput(userInput) {
   if (!userInput || typeof userInput !== "object") return false;
   if (!cleanString(userInput.requestId)) return false;
   // Message-mode prompts are dismissible natively and have no pill dismiss action.
-  if (cleanString(userInput.responseCapability) === "message") return false;
+  if (cleanString(userInput.responseCapability) === "message" || cleanString(userInput.responseMode) === "message") {
+    return false;
+  }
   const questions = Array.isArray(userInput.questions) ? userInput.questions : null;
   if (!questions || questions.length !== 1) return false;
   const q = questions[0];
@@ -274,6 +276,98 @@ function normaliseOptions(options) {
   return result.length > 0 ? Object.freeze(result) : null;
 }
 
+function normaliseTimestampIso(value) {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed || null;
+  }
+  if (value && typeof value === "object") {
+    if (Number.isFinite(value.epochMilliseconds)) {
+      try {
+        return new Date(value.epochMilliseconds).toISOString();
+      } catch {
+        // Fall through to toString.
+      }
+    }
+    if (typeof value.toString === "function") {
+      const str = value.toString();
+      if (typeof str === "string" && str.trim() && str !== "[object Object]") {
+        return str.trim();
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts pending runtime approvals and user-input prompts from a T3 thread
+ * projection, matching upstream ChatView's projection selector so background
+ * threads can publish their pending approvals into the host store.
+ */
+export function extractProjectionApprovals(projection) {
+  if (!projection || typeof projection !== "object") {
+    return { approvals: EMPTY_APPROVALS, userInputs: EMPTY_APPROVALS };
+  }
+  const runtimeRequests = Array.isArray(projection.runtimeRequests) ? projection.runtimeRequests : null;
+  if (!runtimeRequests || runtimeRequests.length === 0) {
+    return { approvals: EMPTY_APPROVALS, userInputs: EMPTY_APPROVALS };
+  }
+  const turnItems = Array.isArray(projection.turnItems) ? projection.turnItems : EMPTY_APPROVALS;
+  const findLastTurnItem = (type, requestId) => {
+    for (let i = turnItems.length - 1; i >= 0; i -= 1) {
+      const item = turnItems[i];
+      if (item && item.type === type && item.requestId === requestId) return item;
+    }
+    return undefined;
+  };
+  const approvals = [];
+  const userInputs = [];
+  for (const request of runtimeRequests) {
+    if (!request || request.status !== "pending") continue;
+    const requestId = cleanString(request.id);
+    if (!requestId) continue;
+    const capabilityType = cleanString(request.responseCapability?.type) ?? "not_resumable";
+    const createdAt = normaliseTimestampIso(request.createdAt);
+    if (request.kind === "user_input") {
+      const turnItem = findLastTurnItem("user_input_request", requestId);
+      if (!turnItem) continue;
+      const isMessageMode = turnItem.responseMode === "message" || capabilityType === "message";
+      userInputs.push({
+        requestId,
+        createdAt,
+        questions: Array.isArray(turnItem.questions)
+          ? turnItem.questions.map((q) => ({ ...q, multiSelect: Boolean(q?.multiSelect) }))
+          : [],
+        responseCapability: capabilityType,
+        dismissible: isMessageMode,
+        ...(isMessageMode ? { responseMode: "message" } : {}),
+      });
+      continue;
+    }
+    if (request.kind === "auth_refresh" || request.kind === "dynamic_tool_call") continue;
+    const turnItem = findLastTurnItem("approval_request", requestId);
+    approvals.push({
+      requestId,
+      requestKind: request.kind,
+      createdAt,
+      ...(turnItem?.prompt ? { detail: turnItem.prompt } : {}),
+      ...(turnItem?.reason ? { reason: turnItem.reason } : {}),
+      ...(turnItem?.fullAccessOverride ? { fullAccessOverride: turnItem.fullAccessOverride } : {}),
+      ...(turnItem?.appName ? { appName: turnItem.appName } : {}),
+      ...(turnItem?.pushHooks ? { pushHooks: turnItem.pushHooks } : {}),
+      ...(turnItem?.options !== undefined ? { options: turnItem.options } : {}),
+      responseCapability: capabilityType === "live" ? "live" : "not_resumable",
+      ...(capabilityType === "live" && request.responseCapability?.supportsFeedback
+        ? { supportsFeedback: true }
+        : {}),
+    });
+  }
+  return {
+    approvals: approvals.length > 0 ? approvals : EMPTY_APPROVALS,
+    userInputs: userInputs.length > 0 ? userInputs : EMPTY_APPROVALS,
+  };
+}
+
 export function serialiseHostApproval(
   approval,
   {
@@ -416,10 +510,64 @@ export function createHostApprovalsStore() {
   const threadSources = new Map();
   // Map<parentChatKey, Map<ownerToken, { approvals, signature, respond }>>
   const childSources = new Map();
+  // Global pending approvals snapshot across all connected environments (for Inbox rollup).
+  let globalEntries = EMPTY_APPROVALS;
+  let globalSignature = "[]";
+  let globalEnvIds = EMPTY_APPROVALS;
+  // Token-keyed global RPC responders registered by mounted ChatView instances.
+  const globalResponders = new Map();
+  // Token-keyed reactive environment permission overrides from TrialGlobalEnvPermissionBridge.
+  // Map<ownerToken, Map<envId, boolean>>
+  const globalEnvPermissions = new Map();
   // Cached merged frozen arrays per chatKey for referential stability in useSyncExternalStore.
   const mergedCache = new Map();
   // Guard against duplicate concurrent submissions for the same requestId.
   const inFlightRequests = new Set();
+  // Keep succeeded requests marked as responding until the host snapshot removes them.
+  const resolvedRequests = new Set();
+
+  const getActiveGlobalResponders = () => {
+    let latest = null;
+    for (const entry of globalResponders.values()) {
+      latest = entry;
+    }
+    return latest;
+  };
+
+  const getReactiveGlobalEnvPermission = (envId) => {
+    const key = cleanString(envId);
+    if (!key) return null;
+    let resolved = null;
+    for (const perms of globalEnvPermissions.values()) {
+      if (perms.has(key)) {
+        resolved = Boolean(perms.get(key));
+      }
+    }
+    return resolved;
+  };
+
+  const pruneResolvedRequests = () => {
+    if (resolvedRequests.size === 0) return;
+    const activeIds = new Set();
+    for (const chatKey of threadSources.keys()) {
+      const entry = getActiveOwnerEntry(threadSources, chatKey);
+      if (entry) {
+        for (const a of entry.approvals) activeIds.add(a.requestId);
+      }
+    }
+    for (const parentKey of childSources.keys()) {
+      const entry = getActiveOwnerEntry(childSources, parentKey);
+      if (entry) {
+        for (const a of entry.approvals) activeIds.add(a.requestId);
+      }
+    }
+    for (const entry of globalEntries) {
+      if (entry?.item?.requestId) activeIds.add(entry.item.requestId);
+    }
+    for (const id of [...resolvedRequests]) {
+      if (!activeIds.has(id)) resolvedRequests.delete(id);
+    }
+  };
 
   const getActiveOwnerEntry = (sourceMap, chatKey) => {
     const owners = sourceMap.get(chatKey);
@@ -536,6 +684,7 @@ export function createHostApprovalsStore() {
       const nextActive = getActiveOwnerEntry(sourceMap, key);
       if ((prevActive?.signature ?? "[]") !== (nextActive?.signature ?? "[]")) {
         recomputeMerged(key);
+        pruneResolvedRequests();
         notifyApprovals();
       }
       return;
@@ -553,6 +702,7 @@ export function createHostApprovalsStore() {
     });
     if ((prevActive?.signature ?? "[]") !== signature) {
       recomputeMerged(key);
+      pruneResolvedRequests();
       notifyApprovals();
     }
   };
@@ -570,6 +720,7 @@ export function createHostApprovalsStore() {
     const nextActive = getActiveOwnerEntry(sourceMap, key);
     if ((prevActive?.signature ?? "[]") !== (nextActive?.signature ?? "[]")) {
       recomputeMerged(key);
+      pruneResolvedRequests();
       notifyApprovals();
     }
   };
@@ -596,14 +747,170 @@ export function createHostApprovalsStore() {
     return mergedCache.get(key) ?? EMPTY_APPROVALS;
   };
 
+  const applyLiveGlobalState = (item) => {
+    if (!item) return item;
+    const reactivePerm = item.environmentId ? getReactiveGlobalEnvPermission(item.environmentId) : null;
+    const responders = getActiveGlobalResponders();
+    const canOp = reactivePerm !== null
+      ? reactivePerm
+      : (typeof responders?.canOperateEnv === "function" && item.environmentId
+        ? Boolean(responders.canOperateEnv(item.environmentId))
+        : null);
+    const nextCanRespond = canOp === false ? false : item.canRespond;
+    const nextIsResponding = Boolean(
+      item.isResponding || inFlightRequests.has(item.requestId) || resolvedRequests.has(item.requestId),
+    );
+    if (nextCanRespond === item.canRespond && nextIsResponding === item.isResponding) {
+      return item;
+    }
+    return Object.freeze({
+      ...item,
+      canRespond: nextCanRespond,
+      isResponding: nextIsResponding,
+    });
+  };
+
+  const publishGlobalApprovals = (entries) => {
+    const rawList = Array.isArray(entries) ? entries : EMPTY_APPROVALS;
+    const seen = new Set();
+    const deduped = [];
+    const itemsOnly = [];
+    const envSet = new Set();
+    for (const entry of rawList) {
+      const item = entry?.item ?? entry;
+      if (!item || typeof item !== "object" || !cleanString(item.requestId)) continue;
+      if (seen.has(item.requestId)) continue;
+      seen.add(item.requestId);
+      deduped.push({
+        item,
+        bridged: entry?.bridged ?? null,
+      });
+      itemsOnly.push(item);
+      if (cleanString(item.environmentId)) envSet.add(cleanString(item.environmentId));
+    }
+    const nextSignature = JSON.stringify(itemsOnly);
+    if (nextSignature === globalSignature) return;
+    globalSignature = nextSignature;
+    globalEntries = deduped.length > 0 ? Object.freeze(deduped) : EMPTY_APPROVALS;
+    const sortedEnvs = [...envSet].sort();
+    const envIdsChanged = sortedEnvs.length !== globalEnvIds.length
+      || sortedEnvs.some((id, idx) => id !== globalEnvIds[idx]);
+    if (envIdsChanged) {
+      globalEnvIds = sortedEnvs.length > 0 ? Object.freeze(sortedEnvs) : EMPTY_APPROVALS;
+    }
+    pruneResolvedRequests();
+    notifyApprovals();
+  };
+
+  const getGlobalEnvironmentIds = () => globalEnvIds;
+
+  const setGlobalEnvPermission = (ownerToken, envId, allowed) => {
+    const token = ownerToken ?? DEFAULT_OWNER_TOKEN;
+    const key = cleanString(envId);
+    if (!key) return;
+    const prevEffective = getReactiveGlobalEnvPermission(key);
+    let perms = globalEnvPermissions.get(token);
+    if (!perms) {
+      perms = new Map();
+      globalEnvPermissions.set(token, perms);
+    }
+    const nextBool = Boolean(allowed);
+    if (perms.get(key) === nextBool) return;
+    perms.set(key, nextBool);
+    const nextEffective = getReactiveGlobalEnvPermission(key);
+    if (prevEffective !== nextEffective && globalEntries.length > 0) {
+      notifyApprovals();
+    }
+  };
+
+  const clearGlobalEnvPermissions = (ownerToken) => {
+    const token = ownerToken ?? DEFAULT_OWNER_TOKEN;
+    if (!globalEnvPermissions.has(token)) return;
+    const prevPerms = globalEnvPermissions.get(token);
+    globalEnvPermissions.delete(token);
+    if (globalEntries.length > 0 && prevPerms && prevPerms.size > 0) {
+      notifyApprovals();
+    }
+  };
+
+  const registerGlobalResponders = (ownerToken, responders) => {
+    const token = ownerToken ?? DEFAULT_OWNER_TOKEN;
+    if (!responders || typeof responders !== "object") {
+      if (globalResponders.delete(token)) notifyApprovals();
+      return;
+    }
+    const hadAny = globalResponders.size > 0;
+    globalResponders.delete(token);
+    globalResponders.set(token, {
+      respondToApproval: typeof responders.respondToApproval === "function" ? responders.respondToApproval : null,
+      respondToUserInput: typeof responders.respondToUserInput === "function" ? responders.respondToUserInput : null,
+      canOperateEnv: typeof responders.canOperateEnv === "function" ? responders.canOperateEnv : null,
+    });
+    if (!hadAny && globalEntries.length > 0) {
+      notifyApprovals();
+    }
+  };
+
+  const unregisterGlobalResponders = (ownerToken) => {
+    const token = ownerToken ?? DEFAULT_OWNER_TOKEN;
+    globalResponders.delete(token);
+  };
+
+  const getApprovalsForInbox = (inboxChatKey = null) => {
+    const ownKey = cleanString(inboxChatKey);
+    const seen = new Set();
+    const merged = [];
+    const pushItem = (item, applyGlobal = false) => {
+      if (!item || !item.requestId || seen.has(item.requestId)) return;
+      seen.add(item.requestId);
+      const next = applyGlobal
+        ? applyLiveGlobalState(item)
+        : ((inFlightRequests.has(item.requestId) || resolvedRequests.has(item.requestId)) && !item.isResponding
+          ? Object.freeze({ ...item, isResponding: true })
+          : item);
+      merged.push(next);
+    };
+
+    if (ownKey) {
+      for (const item of getApprovalsForChat(ownKey)) {
+        pushItem(item, false);
+      }
+    }
+    for (const [chatKey] of threadSources.entries()) {
+      if (chatKey === ownKey) continue;
+      const entry = getActiveOwnerEntry(threadSources, chatKey);
+      if (!entry) continue;
+      for (const item of entry.approvals) pushItem(item, false);
+    }
+    for (const [parentKey] of childSources.entries()) {
+      if (parentKey === ownKey) continue;
+      const entry = getActiveOwnerEntry(childSources, parentKey);
+      if (!entry) continue;
+      for (const item of entry.approvals) pushItem(item, false);
+    }
+    for (const entry of globalEntries) {
+      pushItem(entry.item, true);
+    }
+    return merged.length > 0 ? Object.freeze(merged) : EMPTY_APPROVALS;
+  };
+
+  const getApprovalsForScope = (chatKey, scope = "thread") => {
+    if (cleanString(scope) === "inbox") {
+      return getApprovalsForInbox(chatKey);
+    }
+    return getApprovalsForChat(chatKey);
+  };
+
   const submitApprovalDecision = async ({
     owningChatKey = null,
+    owningScope = "thread",
     targetChatKey = null,
     requestId = null,
     decision = null,
     feedback = undefined,
   } = {}) => {
     const ownerKey = cleanString(owningChatKey);
+    const isInboxOwner = cleanString(owningScope) === "inbox";
     const hasExplicitTarget = targetChatKey !== null && targetChatKey !== undefined;
     const targetKey = cleanString(targetChatKey);
     const reqId = cleanString(requestId);
@@ -627,7 +934,8 @@ export function createHostApprovalsStore() {
     const normalisedFeedback = typeof feedback === "string" ? feedback : undefined;
 
     // Only allow resolving approvals that belong to owningChatKey's active thread
-    // or owningChatKey's child approval tray (strict multi-pane isolation).
+    // or owningChatKey's child approval tray (strict multi-pane isolation), unless
+    // the caller is explicitly the Inbox rollup frame (owningScope === "inbox").
     let matchedApproval = null;
     let matchedRespond = null;
 
@@ -665,6 +973,100 @@ export function createHostApprovalsStore() {
       }
     }
 
+    if (!matchedApproval && isInboxOwner) {
+      if (!targetKey) {
+        return buildApprovalResultMessage({
+          requestId: reqId,
+          ok: false,
+          error: "Missing approval target chatKey.",
+        });
+      }
+      // Search other mounted threads first so live ChatView responders handle them.
+      for (const chatKey of threadSources.keys()) {
+        if (chatKey === ownerKey) continue;
+        const entry = getActiveOwnerEntry(threadSources, chatKey);
+        const candidate = entry?.approvals?.find((a) => a.requestId === reqId) ?? null;
+        if (candidate) {
+          if (targetKey !== candidate.chatKey) {
+            return buildApprovalResultMessage({
+              requestId: reqId,
+              ok: false,
+              error: "Approval target thread mismatch.",
+            });
+          }
+          matchedApproval = candidate;
+          matchedRespond = entry.respond;
+          break;
+        }
+      }
+    }
+
+    if (!matchedApproval && isInboxOwner) {
+      for (const parentKey of childSources.keys()) {
+        if (parentKey === ownerKey) continue;
+        const entry = getActiveOwnerEntry(childSources, parentKey);
+        const candidate = entry?.approvals?.find((a) => a.requestId === reqId) ?? null;
+        if (candidate) {
+          if (targetKey !== candidate.chatKey) {
+            return buildApprovalResultMessage({
+              requestId: reqId,
+              ok: false,
+              error: "Approval target thread mismatch.",
+            });
+          }
+          matchedApproval = candidate;
+          matchedRespond = entry.respond;
+          break;
+        }
+      }
+    }
+
+    if (!matchedApproval && isInboxOwner) {
+      const globalMatch = globalEntries.find((entry) => entry?.item?.requestId === reqId) ?? null;
+      if (globalMatch) {
+        const candidate = applyLiveGlobalState(globalMatch.item);
+        if (targetKey !== candidate.chatKey) {
+          return buildApprovalResultMessage({
+            requestId: reqId,
+            ok: false,
+            error: "Approval target thread mismatch.",
+          });
+        }
+        matchedApproval = candidate;
+        const responders = getActiveGlobalResponders();
+        if (globalMatch.bridged) {
+          matchedRespond = responders?.respondToUserInput
+            ? (id, decisionVal) => {
+              const answerValue = globalMatch.bridged.decisionToAnswerValue[decisionVal];
+              if (!answerValue) {
+                return { ok: false, error: `Unsupported approval decision: ${decisionVal}` };
+              }
+              return responders.respondToUserInput({
+                environmentId: candidate.environmentId,
+                input: {
+                  threadId: candidate.threadId,
+                  requestId: id,
+                  answers: { [globalMatch.bridged.questionId]: answerValue },
+                },
+              });
+            }
+            : null;
+        } else {
+          matchedRespond = responders?.respondToApproval
+            ? (id, decisionVal, feedbackVal) => responders.respondToApproval({
+              environmentId: candidate.environmentId,
+              input: {
+                threadId: candidate.threadId,
+                requestId: id,
+                decision: decisionVal,
+                ...(feedbackVal === undefined ? {} : { feedback: feedbackVal }),
+              },
+            })
+            : null;
+        }
+      }
+    }
+
     if (!matchedApproval) {
       return buildApprovalResultMessage({
         requestId: reqId,
@@ -691,7 +1093,7 @@ export function createHostApprovalsStore() {
       });
     }
 
-    if (matchedApproval.isResponding || inFlightRequests.has(reqId)) {
+    if (matchedApproval.isResponding || inFlightRequests.has(reqId) || resolvedRequests.has(reqId)) {
       return buildApprovalResultMessage({
         requestId: reqId,
         ok: false,
@@ -708,6 +1110,7 @@ export function createHostApprovalsStore() {
     }
 
     inFlightRequests.add(reqId);
+    notifyApprovals();
     try {
       const result = await matchedRespond(reqId, dec, normalisedFeedback, matchedApproval);
       const err = extractRpcError(result);
@@ -721,6 +1124,7 @@ export function createHostApprovalsStore() {
           error: "Approval decision could not be submitted.",
         });
       }
+      resolvedRequests.add(reqId);
       return buildApprovalResultMessage({ requestId: reqId, ok: true });
     } catch (err) {
       return buildApprovalResultMessage({
@@ -730,6 +1134,7 @@ export function createHostApprovalsStore() {
       });
     } finally {
       inFlightRequests.delete(reqId);
+      notifyApprovals();
     }
   };
 
@@ -741,7 +1146,15 @@ export function createHostApprovalsStore() {
     clearThreadApprovals,
     publishChildApprovals,
     clearChildApprovals,
+    publishGlobalApprovals,
+    getGlobalEnvironmentIds,
+    setGlobalEnvPermission,
+    clearGlobalEnvPermissions,
+    registerGlobalResponders,
+    unregisterGlobalResponders,
     getApprovalsForChat,
+    getApprovalsForInbox,
+    getApprovalsForScope,
     submitApprovalDecision,
     subscribeReadiness(listener) {
       if (typeof listener !== "function") return () => {};
@@ -774,6 +1187,42 @@ export function useHostApprovalsReady(React, chatKey, store = getHostApprovalsSt
     [store, chatKey],
   );
   return useSyncExternalStore(subscribe, getSnapshot, () => false);
+}
+
+export function useRegisterGlobalApprovalResponders(
+  React,
+  {
+    respondToApproval = null,
+    respondToUserInput = null,
+    canOperateEnv = null,
+    store = getHostApprovalsStore(),
+  } = {},
+) {
+  const { useEffect, useRef } = React;
+  const ownerTokenRef = useRef(null);
+  if (!ownerTokenRef.current) ownerTokenRef.current = Symbol("global-approval-responders");
+  const respondToApprovalRef = useRef(respondToApproval);
+  respondToApprovalRef.current = respondToApproval;
+  const respondToUserInputRef = useRef(respondToUserInput);
+  respondToUserInputRef.current = respondToUserInput;
+  const canOperateEnvRef = useRef(canOperateEnv);
+  canOperateEnvRef.current = canOperateEnv;
+
+  useEffect(() => {
+    const token = ownerTokenRef.current;
+    store.registerGlobalResponders(token, {
+      respondToApproval: (args) => respondToApprovalRef.current?.(args),
+      respondToUserInput: (args) => respondToUserInputRef.current?.(args),
+      canOperateEnv: (envId) => (
+        typeof canOperateEnvRef.current === "function"
+          ? Boolean(canOperateEnvRef.current(envId))
+          : true
+      ),
+    });
+    return () => {
+      store.unregisterGlobalResponders(token);
+    };
+  }, [store]);
 }
 
 export function usePublishThreadApprovals(
@@ -1038,6 +1487,49 @@ export function TrialChildApprovalsBridge({
 
   if (typeof jsx !== "function" || uniqueEnvIds.length === 0) return null;
   return uniqueEnvIds.map((envId) => jsx(ChildEnvPermissionWatcher, {
+    React,
+    envId,
+    useCanOperate,
+    onPermissionChange: handlePermissionChange,
+  }, envId));
+}
+
+export function TrialGlobalEnvPermissionBridge({
+  React,
+  jsx,
+  useCanOperate = null,
+  store = getHostApprovalsStore(),
+}) {
+  const { useCallback, useEffect, useRef, useSyncExternalStore } = React;
+  const ownerTokenRef = useRef(null);
+  if (!ownerTokenRef.current) ownerTokenRef.current = Symbol("global-env-permissions");
+
+  const subscribe = useCallback(
+    (listener) => store.subscribeApprovals(listener),
+    [store],
+  );
+  const getSnapshot = useCallback(
+    () => store.getGlobalEnvironmentIds(),
+    [store],
+  );
+  const envIds = useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_APPROVALS);
+
+  const handlePermissionChange = useCallback(
+    (envId, allowed) => {
+      store.setGlobalEnvPermission(ownerTokenRef.current, envId, allowed);
+    },
+    [store],
+  );
+
+  useEffect(() => {
+    const token = ownerTokenRef.current;
+    return () => {
+      store.clearGlobalEnvPermissions(token);
+    };
+  }, [store]);
+
+  if (typeof jsx !== "function" || envIds.length === 0) return null;
+  return envIds.map((envId) => jsx(ChildEnvPermissionWatcher, {
     React,
     envId,
     useCanOperate,
