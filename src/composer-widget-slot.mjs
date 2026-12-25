@@ -1866,6 +1866,7 @@ export function handleEmbedWidgetMessage(event, {
   allowHostApprovals = false,
   allowRightPanel = false,
   openRightPanel = undefined,
+  onUserInteract = null,
 } = {}) {
   if (!iframeWindow || event?.source !== iframeWindow) return false;
   if (event.origin !== widgetOrigin) return false;
@@ -1886,6 +1887,7 @@ export function handleEmbedWidgetMessage(event, {
     if (!isDefault && typeof onUnpin === "function") {
       const targetId = resolveWidgetId(data);
       if (!targetId || targetId === widgetId) {
+        onUserInteract?.("unpin_widget", data);
         onUnpin();
         return true;
       }
@@ -1941,6 +1943,7 @@ export function handleEmbedWidgetMessage(event, {
     data.type === "t3:composer_submit"
   ) {
     if (!claimComposerMessageEvent(event)) return true;
+    onUserInteract?.(data.type, data);
     const requestId = normaliseRequestId(data.requestId);
     const outcome = deliverComposerMessage({
       action: data.type === "t3:draft_message" ? "draft" : "send",
@@ -1988,6 +1991,9 @@ export function handleEmbedWidgetMessage(event, {
 
   if (data.type === "t3:voice_target") {
     if (!allowVoice) return false;
+    if (data.active === true) {
+      onUserInteract?.("voice_target", data);
+    }
     const store = voiceDockStore ?? getVoiceDockStore();
     return Boolean(store?.handleVoiceTargetMessage?.(data, {
       iframeWindow,
@@ -2000,6 +2006,7 @@ export function handleEmbedWidgetMessage(event, {
 
   if (data.type === "t3:voice_request") {
     if (!allowVoice) return false;
+    onUserInteract?.("voice_request", data);
     const store = voiceDockStore ?? getVoiceDockStore();
     const res = store?.handleVoiceRequestMessage?.(data, {
       iframeWindow,
@@ -2022,6 +2029,7 @@ export function handleEmbedWidgetMessage(event, {
 
   if (data.type === "t3:approval_decision") {
     if (!allowHostApprovals) return false;
+    onUserInteract?.("approval_decision", data);
     const store = hostApprovalsStore ?? getHostApprovalsStore();
     const sendResult = (result) => {
       safePostToEmbed(iframeWindow, widgetOrigin, result);
@@ -2137,6 +2145,7 @@ export function handleEmbedWidgetMessage(event, {
         error = err?.message || "open_right_panel failed";
       }
     }
+    onUserInteract?.("open_right_panel", data);
     safePostToEmbed(
       iframeWindow,
       widgetOrigin,
@@ -2196,6 +2205,7 @@ export function EmbedWidgetFrame({
   onUnpin,
   onToggle = null,
   openThread,
+  onUserInteract = null,
   embedStateCache = getEmbedWidgetStateCache(),
   voiceDockStore = getVoiceDockStore(),
   hostApprovalsStore = getHostApprovalsStore(),
@@ -2591,6 +2601,10 @@ export function EmbedWidgetFrame({
   openThreadRef.current = openThread;
   const onUnpinRef = useRef(onUnpin);
   onUnpinRef.current = onUnpin;
+  const onUserInteractRef = useRef(onUserInteract);
+  onUserInteractRef.current = onUserInteract;
+  const forceHiddenRef = useRef(Boolean(forceHidden));
+  forceHiddenRef.current = Boolean(forceHidden);
   const activeContextRef = useRef({
     chatKey: context.chatKey,
     stateKey,
@@ -2607,15 +2621,27 @@ export function EmbedWidgetFrame({
   };
 
   useEffect(() => {
+    const notifyUserInteract = (kind, data) => {
+      if (forceHiddenRef.current || suspendContextRef.current) return;
+      onUserInteractRef.current?.(kind, data);
+    };
+
     const applyWidgetState = (data, { activeChatKey, activeStateKey, activeWidget, cache }) => {
       const prev = stateRecordRef.current;
-      const base = prev && prev.key === activeStateKey
+      const hadLiveState = Boolean(prev && prev.key === activeStateKey);
+      const base = hadLiveState
         ? prev.state
         : (activeWidget.isDefault && activeChatKey
           ? (cache?.get?.(activeChatKey, activeWidget.widgetId) ?? buildDefaultEmbedState(activeWidget))
           : buildDefaultEmbedState(activeWidget));
       const next = parseWidgetStateMessage(data, base);
       if (!next) return;
+      const isUserExpandToggle = Boolean(
+        hadLiveState
+        && base.visible
+        && next.visible
+        && Boolean(base.expanded) !== Boolean(next.expanded),
+      );
       const nextRecord = { key: activeStateKey, state: next };
       stateRecordRef.current = nextRecord;
       if (next !== base || !prev || prev.key !== activeStateKey) {
@@ -2623,6 +2649,9 @@ export function EmbedWidgetFrame({
       }
       if (activeWidget.isDefault && activeChatKey) {
         cache?.set?.(activeChatKey, activeWidget.widgetId, next);
+      }
+      if (isUserExpandToggle) {
+        notifyUserInteract("widget_state_toggle", data);
       }
     };
 
@@ -2729,6 +2758,7 @@ export function EmbedWidgetFrame({
         allowHostApprovals: Boolean(activeWidget.isDefault),
         allowRightPanel: Boolean(activeWidget.isDefault),
         openRightPanel: activeRightPanelBridge?.open,
+        onUserInteract: notifyUserInteract,
         voiceDockStore,
         hostApprovalsStore,
       });
@@ -2920,6 +2950,7 @@ function WarmEmbedOverlayItem({
   forceHidden,
   suspendContext,
   openThread,
+  onUserInteract = null,
   embedStateCache,
   voiceDockStore,
   now,
@@ -3186,6 +3217,7 @@ function WarmEmbedOverlayItem({
       onVisibilityChange: handleVisibilityChange,
       onUnpin: null,
       openThread,
+      onUserInteract,
       embedStateCache,
       voiceDockStore,
       forceHidden,
@@ -3195,6 +3227,15 @@ function WarmEmbedOverlayItem({
       untaggedStateGraceMs,
     }, "frame"),
   });
+}
+
+export function isIframeFocusedInContainer(containerEl, doc = globalThis.document) {
+  if (!containerEl || !doc) return false;
+  const activeEl = doc.activeElement ?? null;
+  if (!activeEl || typeof activeEl !== "object") return false;
+  if (String(activeEl.tagName || "").toUpperCase() !== "IFRAME") return false;
+  if (activeEl.isConnected === false) return false;
+  return typeof containerEl.contains === "function" && containerEl.contains(activeEl);
 }
 
 export function WarmComposerEmbedLayer({
@@ -3214,8 +3255,10 @@ export function WarmComposerEmbedLayer({
   now = () => Date.now(),
   untaggedStateGraceMs = DEFAULT_UNTAGGED_STATE_GRACE_MS,
 }) {
-  const { useCallback, useRef, useSyncExternalStore } = React;
+  const { useCallback, useEffect, useRef, useSyncExternalStore } = React;
   const layerRef = useRef(null);
+  const onActivateRef = useRef(onActivate);
+  onActivateRef.current = onActivate;
 
   const subscribeConfig = useCallback((listener) => runtimeConfigStore.subscribe(listener), [runtimeConfigStore]);
   const getConfigSnapshot = useCallback(() => runtimeConfigStore.getSnapshot(), [runtimeConfigStore]);
@@ -3252,6 +3295,52 @@ export function WarmComposerEmbedLayer({
   const slot = warmEmbedRegistry?.getSlot?.(paneId) ?? null;
   const slotMatchesChat = Boolean(slot && slot.chatKey === chatKey);
   const isPaneActive = Boolean(paneVisible && !modalOpen);
+  const hasActivate = typeof onActivate === "function";
+  if (typeof useEffect === "function") {
+    useEffect(() => {
+      if (!isPaneActive || !hasActivate) return undefined;
+      const win = globalThis.window;
+      const doc = globalThis.document;
+      if (!win || typeof win.addEventListener !== "function" || !doc) return undefined;
+      let timerId = null;
+      const clearTimer = () => {
+        if (timerId !== null) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+      };
+      const checkActiveIframe = () => {
+        if (isIframeFocusedInContainer(layerRef.current, doc)) {
+          onActivateRef.current?.();
+          return true;
+        }
+        return false;
+      };
+      const onWindowBlur = () => {
+        if (checkActiveIframe()) return;
+        clearTimer();
+        timerId = setTimeout(() => {
+          timerId = null;
+          checkActiveIframe();
+        }, 0);
+      };
+      const onWindowFocus = () => {
+        clearTimer();
+        checkActiveIframe();
+      };
+      win.addEventListener("blur", onWindowBlur);
+      win.addEventListener("focus", onWindowFocus);
+      return () => {
+        clearTimer();
+        win.removeEventListener("blur", onWindowBlur);
+        win.removeEventListener("focus", onWindowFocus);
+      };
+    }, [isPaneActive, hasActivate, paneId, chatKey]);
+  }
+  const handleEmbedUserInteract = useCallback(() => {
+    if (!isPaneActive || !isIframeFocusedInContainer(layerRef.current)) return;
+    onActivateRef.current?.();
+  }, [isPaneActive]);
   const showHostedTranscript = Boolean(isPaneActive && slotMatchesChat && slot.transcriptOpen);
   const widgetsList = Array.isArray(defaultWidgets) ? defaultWidgets : EMPTY_LIST;
   if (widgetsList.length === 0 && !showHostedTranscript) {
@@ -3315,6 +3404,7 @@ export function WarmComposerEmbedLayer({
           forceHidden,
           suspendContext,
           openThread: slot?.openThread,
+          onUserInteract: hasActivate ? handleEmbedUserInteract : null,
           embedStateCache,
           voiceDockStore,
           now,

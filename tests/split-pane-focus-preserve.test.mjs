@@ -2,15 +2,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  findSplitChatKeyForElement,
   findSplitFocusPane,
   findSplitScopedSelector,
   isInSplitFocusScope,
 } from "../src/chat-splits.mjs";
 import {
+  EmbedWidgetFrame,
+  WIDGET_PROTOCOL,
   WarmComposerEmbedLayer,
   createEmbedWidgetStateCache,
   createThemeStore,
   createWarmEmbedHostRegistry,
+  handleEmbedWidgetMessage,
+  isIframeFocusedInContainer,
 } from "../src/composer-widget-slot.mjs";
 
 function makeElement(attrs = {}, children = []) {
@@ -265,4 +270,360 @@ test("mo-n20adp: WarmComposerEmbedLayer wires onPointerDownCapture and onFocusCa
   tree.props.onPointerDownCapture();
   tree.props.onFocusCapture();
   assert.equal(activated, 2);
+});
+
+test("mo-myngw2: findSplitChatKeyForElement and isIframeFocusedInContainer identify split-pane iframes accurately", () => {
+  const dom = makeSplitDom({ activePane: "env:pane-1" });
+  assert.equal(findSplitChatKeyForElement(dom.pane2Composer), "env:pane-2");
+  assert.equal(findSplitChatKeyForElement(dom.warmIframe2), "env:pane-2");
+  assert.equal(findSplitChatKeyForElement(dom.sidebarArea), null);
+
+  const iframe = { tagName: "IFRAME", isConnected: true };
+  const button = { tagName: "BUTTON", isConnected: true };
+  const otherIframe = { tagName: "IFRAME", isConnected: true };
+  const disconnectedIframe = { tagName: "IFRAME", isConnected: false };
+  const container = {
+    contains: (el) => el === iframe || el === button || el === disconnectedIframe,
+  };
+
+  assert.equal(isIframeFocusedInContainer(container, { activeElement: iframe }), true);
+  assert.equal(isIframeFocusedInContainer(container, { activeElement: button }), false);
+  assert.equal(isIframeFocusedInContainer(container, { activeElement: otherIframe }), false);
+  assert.equal(isIframeFocusedInContainer(container, { activeElement: disconnectedIframe }), false);
+  assert.equal(isIframeFocusedInContainer(container, { activeElement: null }), false);
+});
+
+test("mo-myngw2: WarmComposerEmbedLayer activates its pane on window blur/focus when its iframe receives focus", async () => {
+  const origWindow = globalThis.window;
+  const origDocument = globalThis.document;
+  const listeners = new Map();
+  const fakeWindow = {
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatch(type) {
+      for (const fn of [...(listeners.get(type) ?? [])]) fn();
+    },
+  };
+  const iframeB = { tagName: "IFRAME", isConnected: true };
+  const iframeA = { tagName: "IFRAME", isConnected: true };
+  const layerEl = {
+    contains: (el) => el === iframeB,
+  };
+  const fakeDoc = { activeElement: null };
+  globalThis.window = fakeWindow;
+  globalThis.document = fakeDoc;
+
+  const cleanups = [];
+  let activated = 0;
+  try {
+    const refs = [];
+    const fakeReact = {
+      useCallback: (fn) => fn,
+      useEffect: (fn) => {
+        const cleanup = fn();
+        if (typeof cleanup === "function") cleanups.push(cleanup);
+      },
+      useRef: (initial) => {
+        const ref = { current: initial };
+        refs.push(ref);
+        return ref;
+      },
+      useSyncExternalStore: (_sub, getSnap) => getSnap(),
+    };
+    const runtimeConfigStore = {
+      subscribe: () => () => {},
+      getSnapshot: () => [
+        {
+          widgetId: "momento-feed",
+          kind: "url",
+          title: "Momento",
+          url: "https://momento.example.test/embed/pinned-feed",
+          height: 44,
+        },
+      ],
+    };
+
+    const tree = WarmComposerEmbedLayer({
+      React: fakeReact,
+      jsx: (type, props, key) => ({ type, props, key }),
+      paneId: "second",
+      chatKey: "env:pane-2",
+      paneVisible: true,
+      modalOpen: false,
+      box: { x: 50, y: 0, width: 50, height: 100 },
+      onActivate: () => {
+        activated += 1;
+      },
+      warmEmbedRegistry: createWarmEmbedHostRegistry(),
+      runtimeConfigStore,
+      themeStore: createThemeStore(),
+      embedStateCache: createEmbedWidgetStateCache(),
+    });
+    // Attach the simulated DOM container to layerRef (first ref in WarmComposerEmbedLayer).
+    tree.props.ref.current = layerEl;
+
+    // Clicking pane-1's iframe does not activate pane-2.
+    fakeDoc.activeElement = iframeA;
+    fakeWindow.dispatch("blur");
+    assert.equal(activated, 0);
+
+    // Clicking pane-2's iframe synchronously updates activeElement on window blur -> activates pane-2.
+    fakeDoc.activeElement = iframeB;
+    fakeWindow.dispatch("blur");
+    assert.equal(activated, 1);
+
+    // Deferred activeElement update (browser updates activeElement on next macrotask after blur).
+    fakeDoc.activeElement = null;
+    fakeWindow.dispatch("blur");
+    fakeDoc.activeElement = iframeB;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(activated, 2);
+
+    // Alt-tabbing back directly into pane-2's iframe triggers window focus with activeElement = iframeB.
+    fakeDoc.activeElement = iframeB;
+    fakeWindow.dispatch("focus");
+    assert.equal(activated, 3);
+
+    for (const cleanup of cleanups) cleanup();
+    fakeWindow.dispatch("blur");
+    assert.equal(activated, 3, "cleanup removes window listeners");
+  } finally {
+    globalThis.window = origWindow;
+    globalThis.document = origDocument;
+  }
+});
+
+test("mo-myngw2: handleEmbedWidgetMessage invokes onUserInteract only for user-initiated actions", () => {
+  const origin = "https://momento.example.test";
+  const iframeWindow = { postMessage() {} };
+  const interactions = [];
+  const baseOpts = {
+    iframeWindow,
+    widgetOrigin: origin,
+    widgetId: "momento-feed",
+    chatKey: "env:pane-2",
+    isDefault: true,
+    allowVoice: true,
+    allowHostApprovals: true,
+    allowRightPanel: true,
+    openRightPanel: () => true,
+    hostApprovalsStore: { submitApprovalDecision: () => ({ ok: true }) },
+    voiceDockStore: {
+      handleVoiceTargetMessage: () => true,
+      handleVoiceRequestMessage: () => ({ handled: true }),
+    },
+    onUserInteract: (kind) => interactions.push(kind),
+  };
+
+  const send = (payload) => handleEmbedWidgetMessage(
+    { source: iframeWindow, origin, data: { protocol: WIDGET_PROTOCOL, ...payload } },
+    baseOpts,
+  );
+
+  // Background / non-interactive messages must NOT activate the pane.
+  send({ type: "t3:widget_ready" });
+  send({ type: "t3:widget_attention", state: "needs_input" });
+  send({ type: "t3:voice_target", active: false });
+  assert.deepEqual(interactions, []);
+
+  // User-initiated messages MUST invoke onUserInteract.
+  send({ type: "t3:approval_decision", requestId: "req-1", decision: "accept" });
+  send({ type: "t3:open_right_panel", requestId: "rp-1", path: "/embed/panel" });
+  send({ type: "t3:voice_target", active: true });
+  send({ type: "t3:voice_request", action: "start" });
+  assert.deepEqual(interactions, [
+    "approval_decision",
+    "open_right_panel",
+    "voice_target",
+    "voice_request",
+  ]);
+});
+
+test("mo-myngw2: EmbedWidgetFrame triggers onUserInteract on live expanded toggle, never on hydration or badge updates", () => {
+  const origWindow = globalThis.window;
+  const listeners = new Set();
+  globalThis.window = {
+    addEventListener(type, fn) {
+      if (type === "message") listeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === "message") listeners.delete(fn);
+    },
+  };
+
+  const cleanups = [];
+  const interactions = [];
+  try {
+    const iframeWindow = { postMessage() {} };
+    const stateSlots = [];
+    let stateIdx = 0;
+    const refs = [];
+    let refIdx = 0;
+    const fakeReact = {
+      useCallback: (fn) => fn,
+      useEffect: (fn) => {
+        const cleanup = fn();
+        if (typeof cleanup === "function") cleanups.push(cleanup);
+      },
+      useRef: (initial) => {
+        if (!refs[refIdx]) refs[refIdx] = { current: initial };
+        return refs[refIdx++];
+      },
+      useState: (initial) => {
+        const idx = stateIdx++;
+        if (!(idx in stateSlots)) {
+          stateSlots[idx] = typeof initial === "function" ? initial() : initial;
+        }
+        return [
+          stateSlots[idx],
+          (next) => {
+            stateSlots[idx] = typeof next === "function" ? next(stateSlots[idx]) : next;
+          },
+        ];
+      },
+    };
+    const widget = {
+      widgetId: "momento-feed",
+      kind: "url",
+      title: "Momento",
+      url: "https://momento.example.test/embed/pinned-feed",
+      origin: "https://momento.example.test",
+      height: 44,
+      isDefault: true,
+    };
+    const embedStateCache = createEmbedWidgetStateCache();
+    const tree = EmbedWidgetFrame({
+      React: fakeReact,
+      jsx: (type, props, key) => ({ type, props, key }),
+      widget,
+      context: { chatKey: "env:pane-2", threadId: "pane-2", environmentId: "env", theme: "dark" },
+      onVisibilityChange: () => {},
+      onUnpin: null,
+      openThread: () => ({ ok: true }),
+      onUserInteract: (kind) => interactions.push(kind),
+      embedStateCache,
+      forceHidden: false,
+      suspendContext: false,
+    });
+    // Wire iframe ref so event.source === iframeRef.current.contentWindow matches.
+    const iframeNode = tree.props.children[0];
+    iframeNode.props.ref({ contentWindow: iframeWindow });
+
+    const emit = (payload) => {
+      for (const fn of [...listeners]) {
+        fn({
+          source: iframeWindow,
+          origin: widget.origin,
+          data: { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", chatKey: "env:pane-2", ...payload },
+        });
+      }
+    };
+
+    // 1. Initial hydration (visible: false -> true, collapsed) must NOT trigger onUserInteract.
+    emit({ visible: true, expanded: false, height: 44 });
+    assert.deepEqual(interactions, []);
+
+    // 2. Background badge/height update while collapsed must NOT trigger onUserInteract.
+    emit({ visible: true, expanded: false, height: 46, badge: "2" });
+    assert.deepEqual(interactions, []);
+
+    // 3. User clicks pill to expand (expanded: false -> true) MUST trigger onUserInteract.
+    emit({ visible: true, expanded: true, height: 320 });
+    assert.deepEqual(interactions, ["widget_state_toggle"]);
+
+    // 4. Background height update while expanded must NOT trigger onUserInteract.
+    emit({ visible: true, expanded: true, height: 360 });
+    assert.deepEqual(interactions, ["widget_state_toggle"]);
+
+    // 5. User clicks pill header to collapse (expanded: true -> false) MUST trigger onUserInteract.
+    emit({ visible: true, expanded: false, height: 44 });
+    assert.deepEqual(interactions, ["widget_state_toggle", "widget_state_toggle"]);
+
+    for (const cleanup of cleanups) cleanup();
+  } finally {
+    globalThis.window = origWindow;
+  }
+});
+
+test("mo-myngw2 R1: WarmComposerEmbedLayer blocks delayed widget_state collapse and delayed send_message when focus has moved back to Pane A", () => {
+  const origWindow = globalThis.window;
+  const origDocument = globalThis.document;
+  const fakeWindow = {
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const iframeB = { tagName: "IFRAME", isConnected: true };
+  const composerA = { tagName: "TEXTAREA", isConnected: true };
+  const layerEl = {
+    contains: (el) => el === iframeB,
+  };
+  const fakeDoc = { activeElement: composerA };
+  globalThis.window = fakeWindow;
+  globalThis.document = fakeDoc;
+
+  let activated = 0;
+  try {
+    const fakeReact = {
+      useCallback: (fn) => fn,
+      useEffect: () => {},
+      useRef: (initial) => ({ current: initial }),
+      useSyncExternalStore: (_sub, getSnap) => getSnap(),
+    };
+    const runtimeConfigStore = {
+      subscribe: () => () => {},
+      getSnapshot: () => [
+        {
+          widgetId: "momento-feed",
+          kind: "url",
+          title: "Momento",
+          url: "https://momento.example.test/embed/pinned-feed",
+          height: 44,
+        },
+      ],
+    };
+
+    const tree = WarmComposerEmbedLayer({
+      React: fakeReact,
+      jsx: (type, props, key) => ({ type, props, key }),
+      paneId: "second",
+      chatKey: "env:pane-2",
+      paneVisible: true,
+      modalOpen: false,
+      box: { x: 50, y: 0, width: 50, height: 100 },
+      onActivate: () => {
+        activated += 1;
+      },
+      warmEmbedRegistry: createWarmEmbedHostRegistry(),
+      runtimeConfigStore,
+      themeStore: createThemeStore(),
+      embedStateCache: createEmbedWidgetStateCache(),
+    });
+    tree.props.ref.current = layerEl;
+    const overlayItem = tree.props.children[0];
+    const onUserInteract = overlayItem.props.onUserInteract;
+    assert.equal(typeof onUserInteract, "function");
+
+    // 1. Late collapse (e.g. 220ms after user clicked back to Pane A composer) must NOT steal active pane.
+    fakeDoc.activeElement = composerA;
+    onUserInteract("widget_state_toggle");
+    assert.equal(activated, 0, "delayed collapse must not steal active pane when focus is in Pane A");
+
+    // 2. Late send_message (API response after user returned to Pane A composer) must NOT steal active pane.
+    onUserInteract("t3:send_message");
+    assert.equal(activated, 0, "delayed send_message must not steal active pane when focus is in Pane A");
+
+    // 3. When Pane B's iframe actually holds focus (e.g. direct iframe-A -> iframe-B click), activation succeeds.
+    fakeDoc.activeElement = iframeB;
+    onUserInteract("widget_state_toggle");
+    onUserInteract("approval_decision");
+    assert.equal(activated, 2, "focused Pane B iframe interactions still activate Pane B");
+  } finally {
+    globalThis.window = origWindow;
+    globalThis.document = origDocument;
+  }
 });

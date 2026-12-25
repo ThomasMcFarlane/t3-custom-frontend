@@ -372,6 +372,24 @@ function findSplitPaneByKey(doc, chatKey) {
   return null;
 }
 
+export function findSplitChatKeyForElement(element) {
+  if (!element || typeof element !== "object" || typeof element.closest !== "function") {
+    return null;
+  }
+  if (element.isConnected === false) return null;
+  const directPane = element.closest("[data-t3-split-chat]");
+  const directKey = directPane?.dataset?.t3SplitChat
+    ?? directPane?.getAttribute?.("data-t3-split-chat")
+    ?? null;
+  if (directKey && directPane.isConnected !== false) return directKey;
+  const warmPane = element.closest("[data-t3-warm-embed-chat]");
+  const warmKey = warmPane?.dataset?.t3WarmEmbedChat
+    ?? warmPane?.getAttribute?.("data-t3-warm-embed-chat")
+    ?? null;
+  if (warmKey && warmPane.isConnected !== false) return warmKey;
+  return null;
+}
+
 // Resolve the split pane that should receive programmatic focus. Never falls
 // back to the first pane in DOM order when another split pane is active.
 export function findSplitFocusPane(doc, preferred = null) {
@@ -695,7 +713,43 @@ export function createSplitWorkspace({
       window.addEventListener("t3-split-pointer-drag", pointerDrag);
       window.addEventListener("t3-split-add-chat", add);
       window.addEventListener("t3-split-pane-command", command);
+      let iframeFocusTimer = null;
+      const clearIframeFocusTimer = () => {
+        if (iframeFocusTimer !== null) {
+          clearTimeout(iframeFocusTimer);
+          iframeFocusTimer = null;
+        }
+      };
+      const activateFocusedPaneIframe = () => {
+        const activeEl = document.activeElement ?? null;
+        if (!activeEl || String(activeEl.tagName || "").toUpperCase() !== "IFRAME") return false;
+        if (!root.current?.contains?.(activeEl)) return false;
+        if (typeof activeEl.closest === "function" && activeEl.closest("[data-t3-warm-embed-chat]")) {
+          return false;
+        }
+        const key = findSplitChatKeyForElement(activeEl);
+        if (!key || key === layout.active || !findLeaf(layout.tree, key)) return false;
+        activate(key);
+        return true;
+      };
+      const onWindowBlur = () => {
+        if (activateFocusedPaneIframe()) return;
+        clearIframeFocusTimer();
+        iframeFocusTimer = setTimeout(() => {
+          iframeFocusTimer = null;
+          activateFocusedPaneIframe();
+        }, 0);
+      };
+      const onWindowFocus = () => {
+        clearIframeFocusTimer();
+        activateFocusedPaneIframe();
+      };
+      window.addEventListener("blur", onWindowBlur);
+      window.addEventListener("focus", onWindowFocus);
       return () => {
+        clearIframeFocusTimer();
+        window.removeEventListener("blur", onWindowBlur);
+        window.removeEventListener("focus", onWindowFocus);
         window.removeEventListener("t3-split-pointer-drag", pointerDrag);
         window.removeEventListener("t3-split-add-chat", add);
         window.removeEventListener("t3-split-pane-command", command);
