@@ -552,6 +552,9 @@ def apply_splits(dist: Path, write_changed) -> None:
         "reply-chips.css",
         "composer-widget-slot.mjs",
         "composer-widget-slot.css",
+        "momento-api-client.mjs",
+        "native-bottom-pill.mjs",
+        "native-bottom-pill.css",
         "right-panel-slot.mjs",
         "right-panel-slot.css",
         "momento-bridge.mjs",
@@ -567,6 +570,7 @@ def apply_splits(dist: Path, write_changed) -> None:
         '    <link rel="stylesheet" href="/assets/chat-splits.css">\n'
         '    <link rel="stylesheet" href="/assets/reply-chips.css">\n'
         '    <link rel="stylesheet" href="/assets/composer-widget-slot.css">\n'
+        '    <link rel="stylesheet" href="/assets/native-bottom-pill.css">\n'
         '    <link rel="stylesheet" href="/assets/right-panel-slot.css">\n'
         '    <link rel="stylesheet" href="/assets/reload-guard.css">\n'
         '    <link rel="stylesheet" href="/assets/transcript-rail.css">\n'
