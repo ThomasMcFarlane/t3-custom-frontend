@@ -428,7 +428,7 @@ export function createWidgetAttentionStore({
         (target.chatKey && existing.chatKey === target.chatKey) ||
         (existing.rawThreadId && aliasIds.has(existing.rawThreadId)) ||
         (!target.chatKey && target.threadId && existing.threadId === target.threadId) ||
-        (!target.chatKey && !target.threadId && target.project && existing.project && existing.project.toLowerCase() === target.project.toLowerCase())
+        (!target.chatKey && !target.threadId && target.project && !existing.chatKey && !existing.threadId && existing.project && existing.project.toLowerCase() === target.project.toLowerCase())
       ) {
         sourceMap.delete(k);
         removed = true;
@@ -509,8 +509,13 @@ export function createWidgetAttentionStore({
         const tKey = entryTargetKey(item);
         if (!tKey) continue;
         const prev = prevMap.get(tKey);
-        const rawThreadId = item.rawThreadId ?? prev?.rawThreadId ?? null;
-        const project = item.project ?? null;
+        const existingInBatch = nextMap.get(tKey);
+        const rawThreadId = item.rawThreadId ?? existingInBatch?.rawThreadId ?? prev?.rawThreadId ?? null;
+        const project = item.project ?? existingInBatch?.project ?? null;
+        const count = existingInBatch
+          ? Math.min(999, (existingInBatch.count ?? 1) + (item.count ?? 1))
+          : item.count;
+        const label = existingInBatch ? (existingInBatch.label ?? item.label) : item.label;
         const candidate = Object.freeze({
           sourceId,
           chatKey: item.chatKey,
@@ -519,9 +524,9 @@ export function createWidgetAttentionStore({
           rawThreadId,
           project,
           state: "needs_input",
-          count: item.count,
-          label: item.label,
-          updatedAt: prev && entriesEqual(prev, { ...item, rawThreadId, project, sourceId }) ? prev.updatedAt : now(),
+          count,
+          label,
+          updatedAt: prev && entriesEqual(prev, { ...item, count, label, rawThreadId, project, sourceId }) ? prev.updatedAt : now(),
         });
         nextMap.set(tKey, candidate);
       }

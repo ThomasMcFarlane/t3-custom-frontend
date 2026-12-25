@@ -2095,3 +2095,156 @@ test("mo-kk423f R1: never leaks across orgs on bare repo name, never moves settl
 
   pendingAtom.dispose();
 });
+
+test("mo-kk423f R2: node disconnect preserves open questions on their own thread, project-only clears spare thread-specific items, and duplicate project-only replace items sum counts", () => {
+  const atoms = new Map();
+  const makeAtom = (initial) => {
+    const atom = typeof initial === "function" ? { read: initial } : { value: initial };
+    atoms.set(atom, atom);
+    return atom;
+  };
+  const get = (atom) => (typeof atom.read === "function" ? atom.read(get) : atom.value);
+  const registry = { subscribe: () => () => {} };
+
+  const projects = [
+    { id: "proj-kin", name: "kinetta", slug: "OrgA/kinetta", workspaceRoot: "/repos/OrgA/kinetta" },
+    { id: "proj-solo", name: "solo", slug: "OrgA/solo", workspaceRoot: "/repos/OrgA/solo" },
+  ];
+  const orchOnHq1 = {
+    environmentId: "hq1",
+    id: "mcp:launch:orga-kinetta-orch",
+    projectId: "proj-kin",
+    title: "Kinetta Orchestrator",
+    source: { settled: false, archivedAt: null, projectId: "proj-kin" },
+  };
+  const liveWorkerOnHq0 = {
+    environmentId: "hq0",
+    id: "mcp:launch:kin-worker-hq0",
+    projectId: "proj-kin",
+    title: "Kinetta Worker",
+    source: { settled: false, archivedAt: null, projectId: "proj-kin" },
+  };
+  const liveSoloOnHq0 = {
+    environmentId: "hq0",
+    id: "mcp:launch:solo-worker-hq0",
+    projectId: "proj-solo",
+    title: "Solo Worker",
+    source: { settled: false, archivedAt: null, projectId: "proj-solo" },
+  };
+  const archivedOnHq0 = {
+    environmentId: "hq0",
+    id: "mcp:launch:kin-archived-hq0",
+    projectId: "proj-kin",
+    title: "Archived Worker",
+    source: { settled: false, archivedAt: "2026-12-25T10:00:00Z", projectId: "proj-kin" },
+  };
+
+  const shellsAtom = makeAtom([orchOnHq1, liveWorkerOnHq0, liveSoloOnHq0, archivedOnHq0]);
+  // hq0 is temporarily disconnected, but still in known environments.
+  const connectedIdsAtom = makeAtom(["hq1"]);
+  const knownIdsAtom = makeAtom(["hq0", "hq1"]);
+  const detailAtom = () => makeAtom(null);
+  const projectsAtom = makeAtom(projects);
+
+  const store = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  store.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      {
+        environmentId: "hq0",
+        threadId: liveWorkerOnHq0.id,
+        project: "OrgA/kinetta",
+        state: "needs_input",
+        count: 1,
+        label: "Worker Q",
+      },
+      {
+        environmentId: "hq0",
+        threadId: liveSoloOnHq0.id,
+        project: "OrgA/solo",
+        state: "needs_input",
+        count: 1,
+        label: "Solo Q",
+      },
+      {
+        environmentId: "hq0",
+        threadId: archivedOnHq0.id,
+        project: "OrgA/kinetta",
+        state: "needs_input",
+        count: 1,
+        label: "Archived Q",
+      },
+    ],
+  });
+
+  const pendingAtom = createTrialPendingAtom(
+    makeAtom,
+    registry,
+    shellsAtom,
+    connectedIdsAtom,
+    detailAtom,
+    knownIdsAtom,
+    store,
+    projectsAtom,
+  );
+  const pendingDisconnected = get(pendingAtom);
+  // 1) Live unsettled threads on disconnected-but-known hq0 MUST stay on their own threads
+  //    (neither disappear nor jump to hq1 orchestrator).
+  assert.equal(
+    pendingDisconnected.some((r) => r.ref.threadId === liveWorkerOnHq0.id),
+    true,
+    "disconnected live worker keeps its own question",
+  );
+  assert.equal(
+    pendingDisconnected.some((r) => r.ref.threadId === liveSoloOnHq0.id),
+    true,
+    "disconnected solo thread with no orchestrator stays in Pending",
+  );
+  // 2) Archived thread on disconnected hq0 is still detected via archivedAt and rolls up to hq1 orchestrator.
+  assert.equal(
+    pendingDisconnected.some((r) => r.ref.threadId === archivedOnHq0.id),
+    false,
+    "archived thread on disconnected node does not stay directly",
+  );
+  assert.equal(
+    pendingDisconnected.some((r) => r.ref.threadId === orchOnHq1.id),
+    true,
+    "archived thread on disconnected node rolls up to live orchestrator",
+  );
+
+  // Reconnecting hq0 keeps identical ownership for the live threads.
+  connectedIdsAtom.value = ["hq0", "hq1"];
+  const pendingReconnected = get(pendingAtom);
+  assert.equal(pendingReconnected.some((r) => r.ref.threadId === liveWorkerOnHq0.id), true);
+  assert.equal(pendingReconnected.some((r) => r.ref.threadId === liveSoloOnHq0.id), true);
+  assert.equal(pendingReconnected.some((r) => r.ref.threadId === orchOnHq1.id), true);
+  pendingAtom.dispose();
+
+  // 3) Project-only state:"none" patch clears ONLY project-only entries and spares thread-specific items.
+  const store2 = createWidgetAttentionStore({ storage: makeMemoryStorage() });
+  store2.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      { chatKey: "hq0:t1", project: "OrgA/kin", state: "needs_input", count: 1, label: "Thread Q" },
+      { project: "OrgA/kin", state: "needs_input", count: 1, label: "Project Q1" },
+      { project: "OrgA/kin", state: "needs_input", count: 2, label: "Project Q2" },
+    ],
+  });
+  const snapBefore = store2.getSnapshot();
+  const projectOnlyBefore = snapBefore.find((e) => !e.chatKey && !e.threadId && e.project === "OrgA/kin");
+  assert.equal(projectOnlyBefore?.count, 3, "duplicate project-only items in replace sum their counts");
+
+  store2.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "patch",
+    items: [{ project: "OrgA/kin", state: "none", count: 0 }],
+  });
+  const snapAfter = store2.getSnapshot();
+  assert.equal(snapAfter.length, 1, "project-only clear removes project-only entry but keeps thread-specific entry");
+  assert.equal(snapAfter[0].chatKey, "hq0:t1");
+});

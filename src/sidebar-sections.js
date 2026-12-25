@@ -2300,20 +2300,22 @@ export function getNormalizedProjectKeys(thread, projects = null) {
   }
 
   // Thread-level project metadata fallbacks (when callers inline metadata without a projects list).
-  addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.projectTitle));
-  addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.projectName));
-  addNormalizedNameCandidate(
-    normalizedNames,
-    seenNames,
-    extractWorkspaceBasename(
-      thread?.workspaceRoot
-      ?? thread?.worktreePath
-      ?? thread?.cwd
-      ?? thread?.source?.workspaceRoot
-      ?? thread?.source?.worktreePath
-      ?? thread?.source?.cwd,
-    ),
-  );
+  if (project?.isScratch !== true) {
+    addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.projectTitle));
+    addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.projectName));
+    addNormalizedNameCandidate(
+      normalizedNames,
+      seenNames,
+      extractWorkspaceBasename(
+        thread?.workspaceRoot
+        ?? thread?.worktreePath
+        ?? thread?.cwd
+        ?? thread?.source?.workspaceRoot
+        ?? thread?.source?.worktreePath
+        ?? thread?.source?.cwd,
+      ),
+    );
+  }
 
   // An `<Project> Orchestrator` thread's stripped title also identifies its normalized project name.
   if (isOrchestratorThread(thread)) {

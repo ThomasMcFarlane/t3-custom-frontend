@@ -718,23 +718,25 @@ export function createTrialPendingAtom(
         const directKey = keyFor(ref);
         const directShell = shellByKey.get(directKey) ?? null;
         if (directShell) {
-          const isDirectArchived = archived.has(directKey);
+          const isDirectArchived = archived.has(directKey)
+            || (directShell.source?.archivedAt ?? directShell.archivedAt ?? null) !== null;
           const isDirectSettled = isShellSettled(directShell);
-          const isDirectConnected = connected.has(directShell.environmentId);
-          if (!isDirectArchived && !isDirectSettled && isDirectConnected) {
+          const isDirectKnown = known.has(directShell.environmentId)
+            || connected.has(directShell.environmentId);
+          if (!isDirectArchived && !isDirectSettled && isDirectKnown) {
             targetShell = directShell;
             targetRef = { environmentId: directShell.environmentId, threadId: directShell.id };
           } else {
-            // Originating child thread was settled, cancelled, archived, or disconnected:
-            // roll up to its live parent/orchestrator, then project orchestrator, else keep
-            // non-archived settled thread visible in Pending.
+            // Originating child thread was settled, cancelled, archived, or from an unknown
+            // environment: roll up to its live parent/orchestrator, then project orchestrator,
+            // else keep non-archived settled thread visible in Pending while its environment is known.
             const directTokens = collectShellProjectTokens(directShell, projectById, metadataMap.get(directKey));
             const rolledUp = findLiveLineageAncestor(directShell)
               ?? findLiveProjectTarget(entry.project, directShell.projectId ?? directShell.source?.projectId, directTokens);
             if (rolledUp) {
               targetShell = rolledUp;
               targetRef = { environmentId: rolledUp.environmentId, threadId: rolledUp.id };
-            } else if (!isDirectArchived && isDirectConnected) {
+            } else if (!isDirectArchived && isDirectKnown) {
               targetShell = directShell;
               targetRef = { environmentId: directShell.environmentId, threadId: directShell.id };
             }
@@ -752,7 +754,10 @@ export function createTrialPendingAtom(
 
       if (!targetShell || !targetRef) continue;
       const targetKey = keyFor(targetRef);
-      if (archived.has(targetKey)) continue;
+      if (
+        archived.has(targetKey)
+        || (targetShell.source?.archivedAt ?? targetShell.archivedAt ?? null) !== null
+      ) continue;
       const title = targetShell.title ?? metadataMap.get(targetKey)?.title ?? targetRef.threadId;
       const scoped = scopedRequest({
         id: `widget-attention:${entry.sourceId}`,
