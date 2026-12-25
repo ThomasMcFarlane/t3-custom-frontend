@@ -1321,7 +1321,9 @@ test("mo-sgieg3: voiceSlotRect parsing, computeInsetVoiceDockStyle, unregisterDo
   });
   assert.equal(noRect, null);
 
-  // 4b. measureNaturalVoiceDockWidth skips empty dock and measures child natural scrollWidth cleanly.
+  // 4b. measureNaturalVoiceDockWidth skips empty dock, lifts maxWidth/width constraints
+  // synchronously during measurement (preventing feedback loops / sticky truncation),
+  // restores styles, and caps width on narrow phone frames.
   assert.equal(measureNaturalVoiceDockWidth({ children: [] }), null);
   assert.equal(
     measureNaturalVoiceDockWidth({
@@ -1329,12 +1331,27 @@ test("mo-sgieg3: voiceSlotRect parsing, computeInsetVoiceDockStyle, unregisterDo
     }),
     144,
   );
-  assert.equal(
-    measureNaturalVoiceDockWidth({
-      children: [{ scrollWidth: 196, getBoundingClientRect: () => ({ width: 136 }) }],
-    }),
-    204,
-  );
+  const constrainedStyle = { maxWidth: "140px", width: "140px" };
+  const constrainedDock = {
+    style: constrainedStyle,
+    children: [
+      {
+        get scrollWidth() {
+          // Simulates upstream pill truncating its content whenever dock maxWidth is constrained.
+          return constrainedStyle.maxWidth === "none" ? 210 : 140;
+        },
+        getBoundingClientRect: () => ({
+          width: constrainedStyle.maxWidth === "none" ? 210 : 140,
+        }),
+      },
+    ],
+  };
+  assert.equal(measureNaturalVoiceDockWidth(constrainedDock), 218);
+  assert.equal(constrainedStyle.maxWidth, "140px");
+  assert.equal(constrainedStyle.width, "140px");
+  // Phone-width frame cap prevents pushing the collapse chevron out of view at 375px.
+  assert.equal(measureNaturalVoiceDockWidth(constrainedDock, { maxFrameWidth: 375 }), 115);
+  assert.equal(measureNaturalVoiceDockWidth(constrainedDock, { maxFrameWidth: 820 }), 218);
 
   // 4c. createWarmEmbedHostRegistry forwards insetVoiceDock into WarmComposerEmbedLayer.
   const registry = createWarmEmbedHostRegistry();

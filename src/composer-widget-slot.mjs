@@ -3963,34 +3963,55 @@ export function VoiceTranscriptPopover({
   });
 }
 
-export function measureNaturalVoiceDockWidth(dockEl) {
+export function measureNaturalVoiceDockWidth(dockEl, { maxFrameWidth = null } = {}) {
   if (!dockEl) return null;
   const children = dockEl.children;
   if (!children || children.length === 0) return null;
+  // Temporarily lift any slot-imposed max-width / width constraint so we measure the
+  // voice pill's true unconstrained natural width instead of feeding the squeezed slot
+  // width back into voiceDockWidth (which causes oscillation or sticky truncation).
+  const style = dockEl.style;
+  const hasStyle = Boolean(style && typeof style === "object");
+  const prevMaxWidth = hasStyle ? style.maxWidth : undefined;
+  const prevWidth = hasStyle ? style.width : undefined;
   let totalWidth = 0;
   let visibleCount = 0;
-  for (let i = 0; i < children.length; i += 1) {
-    const child = children[i];
-    if (!child) continue;
-    const sw = typeof child.scrollWidth === "number" && Number.isFinite(child.scrollWidth) ? child.scrollWidth : 0;
-    const innerSw = child.firstElementChild
-      && typeof child.firstElementChild.scrollWidth === "number"
-      && Number.isFinite(child.firstElementChild.scrollWidth)
-      ? child.firstElementChild.scrollWidth
-      : 0;
-    const rw = typeof child.getBoundingClientRect === "function"
-      ? (Number.isFinite(child.getBoundingClientRect()?.width) ? child.getBoundingClientRect().width : 0)
-      : 0;
-    const w = Math.max(sw, innerSw, rw);
-    if (w > 0) {
-      totalWidth += w;
-      visibleCount += 1;
+  try {
+    if (hasStyle) {
+      style.maxWidth = "none";
+      style.width = "max-content";
+    }
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i];
+      if (!child) continue;
+      const sw = typeof child.scrollWidth === "number" && Number.isFinite(child.scrollWidth) ? child.scrollWidth : 0;
+      const innerSw = child.firstElementChild
+        && typeof child.firstElementChild.scrollWidth === "number"
+        && Number.isFinite(child.firstElementChild.scrollWidth)
+        ? child.firstElementChild.scrollWidth
+        : 0;
+      const rw = typeof child.getBoundingClientRect === "function"
+        ? (Number.isFinite(child.getBoundingClientRect()?.width) ? child.getBoundingClientRect().width : 0)
+        : 0;
+      const w = Math.max(sw, innerSw, rw);
+      if (w > 0) {
+        totalWidth += w;
+        visibleCount += 1;
+      }
+    }
+  } finally {
+    if (hasStyle) {
+      style.maxWidth = prevMaxWidth ?? "";
+      style.width = prevWidth ?? "";
     }
   }
   if (visibleCount === 0 || totalWidth <= 0) return null;
   const gapWidth = Math.max(0, visibleCount - 1) * 6;
   const padded = Math.ceil(totalWidth + gapWidth + 8);
-  return Math.min(240, Math.max(64, padded));
+  const frameCap = typeof maxFrameWidth === "number" && Number.isFinite(maxFrameWidth) && maxFrameWidth > 0
+    ? Math.max(64, Math.min(240, Math.floor(maxFrameWidth - 260)))
+    : 240;
+  return Math.min(frameCap, Math.max(64, padded));
 }
 
 export function computeInsetVoiceDockStyle({
@@ -4124,7 +4145,9 @@ function HostedInsetVoiceDock({
         return;
       }
 
-      const naturalWidth = measureNaturalVoiceDockWidth(dockElRef.current);
+      const naturalWidth = measureNaturalVoiceDockWidth(dockElRef.current, {
+        maxFrameWidth: overlayRect.width,
+      });
       if (naturalWidth !== null) {
         onMeasureWidthRef.current?.(naturalWidth);
       }
@@ -4690,7 +4713,7 @@ export function ComposerWidgetSlot({
   const voiceJoinMode = !voiceDockActive || !isSoleVisibleDefaultWidget
     ? "none"
     : hasExpandedWidget
-      ? "inset"
+      ? (hostedPaneId ? "inset" : "none")
       : isDesktopViewport
         ? "side"
         : "none";
