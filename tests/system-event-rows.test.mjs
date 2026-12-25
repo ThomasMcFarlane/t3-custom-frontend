@@ -56,6 +56,8 @@ function collectByClass(node, className, out = []) {
   return out;
 }
 
+const MCP_OPTS = { message: { creationSource: "mcp", createdBy: "agent" } };
+
 test("parseSystemEventMessage parses [momento-bridge] question.answered with multi-line JSON", () => {
   const raw = [
     "[momento-bridge] question.answered",
@@ -66,7 +68,7 @@ test("parseSystemEventMessage parses [momento-bridge] question.answered with mul
     '{"strategy": "canary", "rollback": true}',
   ].join("\n");
 
-  const parsed = parseSystemEventMessage(raw);
+  const parsed = parseSystemEventMessage(raw, MCP_OPTS);
   assert.ok(parsed);
   assert.equal(parsed.kind, "momento-question-answered");
   assert.equal(parsed.badge, "Momento");
@@ -79,6 +81,48 @@ test("parseSystemEventMessage parses [momento-bridge] question.answered with mul
   assert.equal(parsed.answersJson, JSON.stringify({ strategy: "canary", rollback: true }, null, 2));
 });
 
+test("parseSystemEventMessage formats real Momento widget answer objects (selected_labels, selected_option_ids, free_text)", () => {
+  const raw = [
+    "[momento-bridge] question.answered",
+    "question_id: moq-123",
+    "title: Release rollout",
+    "answered_by: Thomas",
+    "decision: approve",
+    "answer_source: widget",
+    "answers:",
+    JSON.stringify({
+      deploy_mode: {
+        selected_option_ids: ["canary"],
+        selected_labels: ["Canary 10%"],
+        free_text: "watch eu3",
+      },
+      region: {
+        selected_option_ids: ["eu3", "hq0"],
+        selected_labels: [],
+        free_text: "",
+      },
+      note: {
+        selected_option_ids: [],
+        selected_labels: [],
+        free_text: "ship now",
+      },
+    }),
+    "attachments:",
+    "none",
+  ].join("\n");
+
+  const parsed = parseSystemEventMessage(raw, MCP_OPTS);
+  assert.ok(parsed);
+  assert.equal(parsed.decision, "approve");
+  assert.equal(parsed.answerSource, "widget");
+  assert.equal(parsed.hasTrailingSection, true);
+  assert.equal(
+    parsed.answerSummary,
+    "approve · deploy_mode: Canary 10% · watch eu3, region: eu3, hq0, note: ship now",
+  );
+  assert.ok(!parsed.answerSummary.includes("selected_option_ids"));
+});
+
 test("parseSystemEventMessage handles inline JSON answers and invalid JSON fallback", () => {
   const inline = [
     "[momento-bridge] question.answered",
@@ -87,7 +131,7 @@ test("parseSystemEventMessage handles inline JSON answers and invalid JSON fallb
     "answered_by: owner",
     'answers: {"env": "staging"}',
   ].join("\n");
-  const parsedInline = parseSystemEventMessage(inline);
+  const parsedInline = parseSystemEventMessage(inline, MCP_OPTS);
   assert.equal(parsedInline.answerSummary, "env: staging");
   assert.equal(parsedInline.questionId, "mo-123456");
 
@@ -98,50 +142,88 @@ test("parseSystemEventMessage handles inline JSON answers and invalid JSON fallb
     "answers:",
     "plain text answer here",
   ].join("\n");
-  const parsedInvalid = parseSystemEventMessage(invalid);
+  const parsedInvalid = parseSystemEventMessage(invalid, MCP_OPTS);
   assert.equal(parsedInvalid.answers, null);
   assert.equal(parsedInvalid.answersJson, null);
   assert.equal(parsedInvalid.answerSummary, "plain text answer here");
+
+  const approvalOnly = [
+    "[momento-bridge] question.answered",
+    "question_id: moq-999",
+    "title: Approve deploy",
+    "decision: approved",
+  ].join("\n");
+  const parsedApproval = parseSystemEventMessage(approvalOnly, MCP_OPTS);
+  assert.equal(parsedApproval.answerSummary, "approved");
 });
 
 test("parseSystemEventMessage handles leading whitespace and generic [momento-bridge] / [system-event]", () => {
-  const genericMomento = parseSystemEventMessage("  \n[momento-bridge] question.dismissed\nquestion_id: q_99\n");
+  const genericMomento = parseSystemEventMessage("  \n[momento-bridge] question.dismissed\nquestion_id: q_99\n", MCP_OPTS);
   assert.ok(genericMomento);
   assert.equal(genericMomento.kind, "momento-bridge");
   assert.equal(genericMomento.badge, "Momento");
   assert.equal(genericMomento.summary, "question.dismissed");
 
-  const genericSystem = parseSystemEventMessage("[system-event] ci.completed\nstatus: green");
+  const genericMomentoColon = parseSystemEventMessage(
+    "[momento-bridge: automated delivery, do not reply]\nquestion.answered\nquestion_id: moq-7",
+    MCP_OPTS,
+  );
+  assert.ok(genericMomentoColon);
+  assert.equal(genericMomentoColon.kind, "momento-bridge");
+  assert.equal(genericMomentoColon.badge, "Momento");
+  assert.equal(genericMomentoColon.summary, "question.answered");
+
+  const genericSystem = parseSystemEventMessage("[system-event] ci.completed\nstatus: green", MCP_OPTS);
   assert.ok(genericSystem);
   assert.equal(genericSystem.kind, "system-event");
   assert.equal(genericSystem.badge, "System");
   assert.equal(genericSystem.summary, "ci.completed");
 });
 
-test("origin metadata gating respects creationSource and createdBy when present", () => {
+test("origin metadata gating strictly requires creationSource === 'mcp'", () => {
   const systemText = "[system-event] ci.completed\nstatus: green";
   const momentoText = "[momento-bridge] question.answered\nquestion_id: q1\ntitle: T";
 
-  // Forwarded non-human metadata matches
+  // Genuine MCP deliveries match (from message or projectedItem)
   assert.ok(parseSystemEventMessage(systemText, { message: { creationSource: "mcp" } }));
-  assert.ok(parseSystemEventMessage(systemText, { message: { createdBy: "agent" } }));
+  assert.ok(parseSystemEventMessage(momentoText, { message: { creationSource: "mcp", createdBy: "agent" } }));
   assert.ok(parseSystemEventMessage(systemText, { projectedItem: { item: { creationSource: "mcp" } } }));
 
-  // Explicitly human metadata does NOT collapse into system row
-  assert.equal(parseSystemEventMessage(systemText, { message: { creationSource: "user" } }), null);
-  assert.equal(parseSystemEventMessage(systemText, { message: { createdBy: "human" } }), null);
-  assert.equal(parseSystemEventMessage(momentoText, { message: { creationSource: "user" } }), null);
+  // Missing origin metadata (optimistic composer message) MUST NOT match
+  assert.equal(parseSystemEventMessage(systemText), null);
+  assert.equal(parseSystemEventMessage(momentoText), null);
+  assert.equal(parseSystemEventMessage(systemText, { message: { id: "m1", role: "user", text: systemText } }), null);
+  assert.equal(parseSystemEventMessage(momentoText, { message: { id: "m2", role: "user", text: momentoText } }), null);
 
-  // When metadata is absent (current ReadOnlyThreadTimeline), prefix fallback still works
-  assert.ok(parseSystemEventMessage(systemText, { message: { id: "m1", role: "user", text: systemText } }));
-  assert.ok(parseSystemEventMessage(momentoText, { message: { id: "m2", role: "user", text: momentoText } }));
+  // Non-MCP sources (including createdBy: "agent" with web/server/provider) MUST NOT match
+  assert.equal(parseSystemEventMessage(systemText, { message: { creationSource: "user" } }), null);
+  assert.equal(parseSystemEventMessage(systemText, { message: { creationSource: "web", createdBy: "agent" } }), null);
+  assert.equal(parseSystemEventMessage(momentoText, { message: { creationSource: "server", createdBy: "agent" } }), null);
+  assert.equal(parseSystemEventMessage(momentoText, { message: { creationSource: "provider" } }), null);
+  assert.equal(parseSystemEventMessage(systemText, { message: { createdBy: "agent" } }), null);
+});
+
+test("parseSystemEventMessage resists ReDoS headers and deeply nested JSON arrays", () => {
+  const start = Date.now();
+  const maliciousHeader = `[momento-bridge] question.answered\na:${" ".repeat(100000)}\r\nquestion_id: q1`;
+  const parsedHeader = parseSystemEventMessage(maliciousHeader, MCP_OPTS);
+  const elapsedMs = Date.now() - start;
+  assert.ok(parsedHeader);
+  assert.ok(elapsedMs < 200, `expected linear-time header parsing, took ${elapsedMs}ms`);
+
+  let nested = "leaf";
+  for (let i = 0; i < 2000; i += 1) nested = [nested];
+  assert.doesNotThrow(() => {
+    const summary = summariseAnswers({ deep: nested });
+    assert.ok(summary.includes("[…]"));
+  });
 });
 
 test("normal user messages return null and pass through untouched", () => {
-  assert.equal(parseSystemEventMessage("Hello, please fix the bug."), null);
-  assert.equal(parseSystemEventMessage("Here is an example: [momento-bridge] mid-sentence"), null);
-  assert.equal(parseSystemEventMessage("Quoted [system-event] text"), null);
-  assert.equal(isSystemEventMessage({ role: "user", text: "Just a normal prompt" }), false);
+  assert.equal(parseSystemEventMessage("Hello, please fix the bug.", MCP_OPTS), null);
+  assert.equal(parseSystemEventMessage("Here is an example: [momento-bridge] mid-sentence", MCP_OPTS), null);
+  assert.equal(parseSystemEventMessage("Quoted [system-event] text", MCP_OPTS), null);
+  assert.equal(isSystemEventMessage({ role: "user", creationSource: "mcp", text: "Just a normal prompt" }), false);
 
   const jsx = createFakeJsx();
   const React = createFakeReact();
@@ -177,10 +259,12 @@ test("SystemEventRow renders compact single-line summary and toggles expanded de
     "question_id: q_42",
     "title: Release target",
     "answered_by: Thomas",
+    "decision: approve",
+    "answer_source: widget",
     "answers:",
     '{"env": "prod", "region": "eu"}',
   ].join("\n");
-  const parsed = parseSystemEventMessage(raw);
+  const parsed = parseSystemEventMessage(raw, MCP_OPTS);
 
   // Collapsed render
   React.reset();
@@ -194,7 +278,7 @@ test("SystemEventRow renders compact single-line summary and toggles expanded de
   assert.equal(collectByClass(collapsed, "t3-system-event-badge")[0].props.children, "Momento");
   assert.equal(collectByClass(collapsed, "t3-system-event-summary")[0].props.children, "Release target");
   assert.equal(collectByClass(collapsed, "t3-system-event-id")[0].props.children, "q_42");
-  assert.equal(collectByClass(collapsed, "t3-system-event-answer")[0].props.children, "env: prod, region: eu");
+  assert.equal(collectByClass(collapsed, "t3-system-event-answer")[0].props.children, "approve · env: prod, region: eu");
   assert.equal(collectByClass(collapsed, "t3-system-event-details").length, 0);
 
   // Click toggle to expand
@@ -211,7 +295,7 @@ test("SystemEventRow renders compact single-line summary and toggles expanded de
   assert.ok(pre.props.children.includes('"region": "eu"'));
 
   const metaValues = collectByClass(details[0], "t3-system-event-meta-value").map((n) => n.props.children);
-  assert.deepEqual(metaValues, ["q_42", "Thomas", "Release target"]);
+  assert.deepEqual(metaValues, ["q_42", "Thomas", "approve", "widget", "Release target"]);
 
   // Click toggle again to collapse
   expandedToggle.props.onClick();

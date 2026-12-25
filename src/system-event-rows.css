@@ -55,8 +55,8 @@
 }
 
 .t3-system-event-summary {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 2 auto;
+  min-width: 4rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -76,7 +76,7 @@
 }
 
 .t3-system-event-answer {
-  flex: 0 2 auto;
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 45%;
   overflow: hidden;

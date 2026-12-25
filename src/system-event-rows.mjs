@@ -1,18 +1,27 @@
 // Compact, muted system/event row renderer for MCP and Momento bridge deliveries.
 
 const MOMENTO_BRIDGE_PREFIX = "[momento-bridge]";
+const MOMENTO_BRIDGE_COLON_PREFIX = "[momento-bridge:";
 const SYSTEM_EVENT_PREFIX = "[system-event]";
 
-const NON_HUMAN_CREATION_SOURCES = new Set(["mcp", "system", "automation", "bridge", "agent"]);
-const NON_HUMAN_CREATED_BY = new Set(["agent", "system", "mcp", "automation", "bot"]);
-const HUMAN_CREATION_SOURCES = new Set(["user", "human", "composer", "desktop", "web", "mobile"]);
-const HUMAN_CREATED_BY = new Set(["user", "human"]);
-
 const MAX_SUMMARY_LENGTH = 180;
-const HEADER_KV_RE = /^([a-zA-Z0-9_-]+):\s*(.*)$/;
+const MAX_ANSWER_DEPTH = 12;
+const HEADER_KEY_RE = /^[a-zA-Z0-9_-]+$/;
 
 function normaliseLower(value) {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function parseHeaderLine(line) {
+  if (typeof line !== "string") return null;
+  const colonIdx = line.indexOf(":");
+  if (colonIdx <= 0) return null;
+  const rawKey = line.slice(0, colonIdx);
+  if (!HEADER_KEY_RE.test(rawKey)) return null;
+  return {
+    key: rawKey.toLowerCase(),
+    value: line.slice(colonIdx + 1).trim(),
+  };
 }
 
 function truncateInline(value, maxLen = MAX_SUMMARY_LENGTH) {
@@ -21,14 +30,33 @@ function truncateInline(value, maxLen = MAX_SUMMARY_LENGTH) {
   return `${collapsed.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
-function formatAnswerValue(val) {
+function formatAnswerValue(val, depth = 0) {
   if (val === null || val === undefined) return "";
   if (typeof val === "string") return val.trim();
   if (typeof val === "number" || typeof val === "boolean") return String(val);
+  if (depth >= MAX_ANSWER_DEPTH) return "[…]";
   if (Array.isArray(val)) {
-    return val.map((item) => formatAnswerValue(item)).filter(Boolean).join(", ");
+    return val.map((item) => formatAnswerValue(item, depth + 1)).filter(Boolean).join(", ");
   }
   if (typeof val === "object") {
+    const hasWidgetShape =
+      Object.prototype.hasOwnProperty.call(val, "selected_labels") ||
+      Object.prototype.hasOwnProperty.call(val, "selected_option_ids") ||
+      Object.prototype.hasOwnProperty.call(val, "free_text");
+    if (hasWidgetShape) {
+      const labels = Array.isArray(val.selected_labels)
+        ? val.selected_labels.map((item) => formatAnswerValue(item, depth + 1)).filter(Boolean)
+        : [];
+      const optionIds = labels.length === 0 && Array.isArray(val.selected_option_ids)
+        ? val.selected_option_ids.map((item) => formatAnswerValue(item, depth + 1)).filter(Boolean)
+        : [];
+      const chosen = labels.length > 0 ? labels : optionIds;
+      const freeText = typeof val.free_text === "string" ? val.free_text.trim() : "";
+      const parts = [];
+      if (chosen.length > 0) parts.push(chosen.join(", "));
+      if (freeText) parts.push(freeText);
+      return parts.join(" · ");
+    }
     try {
       return JSON.stringify(val);
     } catch {
@@ -50,14 +78,14 @@ export function summariseAnswers(answers, rawAnswers = "") {
       return String(answers);
     }
     if (Array.isArray(answers)) {
-      const joined = answers.map((item) => formatAnswerValue(item)).filter(Boolean).join(", ");
+      const joined = answers.map((item) => formatAnswerValue(item, 1)).filter(Boolean).join(", ");
       return truncateInline(joined || `${answers.length} items`);
     }
     if (typeof answers === "object") {
       const entries = Object.entries(answers);
       if (entries.length === 0) return "{}";
       const parts = entries.map(([k, v]) => {
-        const formatted = formatAnswerValue(v);
+        const formatted = formatAnswerValue(v, 1);
         return formatted ? `${k}: ${formatted}` : `${k}: ""`;
       });
       return truncateInline(parts.join(", "));
@@ -68,7 +96,6 @@ export function summariseAnswers(answers, rawAnswers = "") {
 
 /**
  * Extract origin metadata safely from either the message or projected timeline item.
- * Upstream ReadOnlyThreadTimeline does not always forward creationSource/createdBy.
  */
 export function getMessageOriginMeta(message, projectedItem = null) {
   const item = projectedItem?.item ?? projectedItem ?? null;
@@ -80,22 +107,9 @@ export function getMessageOriginMeta(message, projectedItem = null) {
   };
 }
 
-function isExplicitlyHuman(meta) {
-  if (!meta) return false;
-  if (meta.creationSource && HUMAN_CREATION_SOURCES.has(meta.creationSource)) return true;
-  if (meta.createdBy && HUMAN_CREATED_BY.has(meta.createdBy)) return true;
-  return false;
-}
-
-function isExplicitlyNonHuman(meta) {
-  if (!meta) return false;
-  if (meta.creationSource && NON_HUMAN_CREATION_SOURCES.has(meta.creationSource)) return true;
-  if (meta.createdBy && NON_HUMAN_CREATED_BY.has(meta.createdBy)) return true;
-  return false;
-}
-
 /**
  * Parse a user timeline message string as a system/event delivery.
+ * Requires creationSource === "mcp" so human or optimistic messages can never be spoofed.
  * Returns null if the message should render as a normal user chat bubble.
  */
 export function parseSystemEventMessage(text, options = {}) {
@@ -103,28 +117,37 @@ export function parseSystemEventMessage(text, options = {}) {
   const trimmed = text.trim();
   if (!trimmed) return null;
 
-  const isMomento = trimmed.startsWith(MOMENTO_BRIDGE_PREFIX);
+  const isMomentoBracket = trimmed.startsWith(MOMENTO_BRIDGE_PREFIX);
+  const isMomentoColon = !isMomentoBracket && trimmed.startsWith(MOMENTO_BRIDGE_COLON_PREFIX);
+  const isMomento = isMomentoBracket || isMomentoColon;
   const isSystem = trimmed.startsWith(SYSTEM_EVENT_PREFIX);
   if (!isMomento && !isSystem) return null;
 
   const meta = getMessageOriginMeta(options.message ?? null, options.projectedItem ?? null);
-  const hasOriginMeta = Boolean(meta.creationSource || meta.createdBy);
-
-  // Never hide a genuine human message if upstream explicitly tags it as human.
-  if (hasOriginMeta && isExplicitlyHuman(meta) && !isExplicitlyNonHuman(meta)) {
+  if (meta.creationSource !== "mcp") {
     return null;
   }
 
-  // For [system-event], when origin metadata IS present, require a non-human origin.
-  // When neither creationSource nor createdBy is forwarded to the DOM, safely match the prefix.
-  if (isSystem && hasOriginMeta && !isExplicitlyNonHuman(meta)) {
-    return null;
-  }
-
-  const prefix = isMomento ? MOMENTO_BRIDGE_PREFIX : SYSTEM_EVENT_PREFIX;
   const lines = trimmed.split(/\r?\n/);
   const firstLine = lines[0] ?? "";
-  const restHeader = firstLine.slice(prefix.length).trim();
+  let prefix = SYSTEM_EVENT_PREFIX;
+  let restHeader = "";
+  if (isMomentoBracket) {
+    prefix = MOMENTO_BRIDGE_PREFIX;
+    restHeader = firstLine.slice(prefix.length).trim();
+  } else if (isMomentoColon) {
+    const closeBracketIdx = firstLine.indexOf("]");
+    if (closeBracketIdx > MOMENTO_BRIDGE_COLON_PREFIX.length) {
+      prefix = firstLine.slice(0, closeBracketIdx + 1);
+      restHeader = firstLine.slice(closeBracketIdx + 1).trim();
+    } else {
+      prefix = MOMENTO_BRIDGE_COLON_PREFIX;
+      restHeader = firstLine.slice(prefix.length).trim();
+    }
+  } else {
+    prefix = SYSTEM_EVENT_PREFIX;
+    restHeader = firstLine.slice(prefix.length).trim();
+  }
   const eventType = restHeader ? restHeader.split(/\s+/, 1)[0] : "";
   const bodyLines = lines.slice(1);
 
@@ -134,27 +157,37 @@ export function parseSystemEventMessage(text, options = {}) {
 
   for (let i = 0; i < bodyLines.length; i += 1) {
     const line = bodyLines[i];
-    const match = HEADER_KV_RE.exec(line);
-    if (!match) {
+    const header = parseHeaderLine(line);
+    if (!header) {
       // Stop parsing top-level key: value fields once freeform text starts.
       if (line.trim() !== "") break;
       continue;
     }
-    const key = match[1].toLowerCase();
-    const value = match[2] ?? "";
-    if (key === "answers") {
+    if (header.key === "answers") {
       answersStartIndex = i;
-      inlineAnswers = value.trim();
+      inlineAnswers = header.value;
       break;
     }
-    fields[key] = value.trim();
+    fields[header.key] = header.value;
   }
 
   if (isMomento && eventType === "question.answered") {
     const rawAnswersParts = [];
+    let hasTrailingSection = false;
     if (inlineAnswers) rawAnswersParts.push(inlineAnswers);
     if (answersStartIndex >= 0 && answersStartIndex + 1 < bodyLines.length) {
-      rawAnswersParts.push(bodyLines.slice(answersStartIndex + 1).join("\n"));
+      const answerBlockLines = [];
+      for (let i = answersStartIndex + 1; i < bodyLines.length; i += 1) {
+        const line = bodyLines[i];
+        if (answerBlockLines.length > 0 && line.startsWith("attachments:")) {
+          hasTrailingSection = true;
+          break;
+        }
+        answerBlockLines.push(line);
+      }
+      if (answerBlockLines.length > 0) {
+        rawAnswersParts.push(answerBlockLines.join("\n"));
+      }
     }
     const rawAnswers = rawAnswersParts.join("\n").trim();
     let answers = null;
@@ -172,7 +205,12 @@ export function parseSystemEventMessage(text, options = {}) {
     const questionId = fields.question_id || fields.id || "";
     const title = fields.title || "";
     const answeredBy = fields.answered_by || "";
-    const answerSummary = summariseAnswers(answers, rawAnswers);
+    const decision = fields.decision || "";
+    const answerSource = fields.answer_source || "";
+    const parsedSummary = summariseAnswers(answers, rawAnswers);
+    const answerSummary = decision && parsedSummary
+      ? truncateInline(`${decision} · ${parsedSummary}`)
+      : decision || parsedSummary;
 
     return {
       kind: "momento-question-answered",
@@ -182,6 +220,9 @@ export function parseSystemEventMessage(text, options = {}) {
       questionId,
       title,
       answeredBy,
+      decision,
+      answerSource,
+      hasTrailingSection,
       fields,
       answers,
       answersJson,
@@ -299,6 +340,8 @@ export function SystemEventRow({
     const metaRows = [];
     if (parsed.questionId) metaRows.push(["question_id", parsed.questionId]);
     if (parsed.answeredBy) metaRows.push(["answered_by", parsed.answeredBy]);
+    if (parsed.decision) metaRows.push(["decision", parsed.decision]);
+    if (parsed.answerSource) metaRows.push(["answer_source", parsed.answerSource]);
     if (parsed.title) metaRows.push(["title", parsed.title]);
     if (metaRows.length > 0) {
       detailsChildren.push(
@@ -319,7 +362,9 @@ export function SystemEventRow({
     detailsChildren.push(
       jsxFn("pre", {
         className: "t3-system-event-raw",
-        children: parsed.answersJson || parsed.rawAnswers || parsed.rawText,
+        children: parsed.hasTrailingSection
+          ? parsed.rawText
+          : parsed.answersJson || parsed.rawAnswers || parsed.rawText,
       }),
     );
   } else {
