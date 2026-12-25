@@ -1601,6 +1601,84 @@ store.reset();
         )
         self.assertIn("disposePanelOpener()", chat_splits)
 
+    def test_patch_system_event_rows_registers_modules_and_transforms_ry(self):
+        ns = runpy.run_path(str(SRC / "patch-system-event-rows.py"))
+        modules = []
+        bundles = []
+
+        def fake_patch(name, replacements, *, prefix=""):
+            bundles.append((name, replacements, prefix))
+
+        def fake_add_module(source, target):
+            modules.append((source, target))
+            self.assertTrue((SRC / source).is_file(), f"Missing module {source}")
+
+        ns["patch_system_event_rows"](fake_patch, fake_add_module)
+        self.assertEqual(
+            modules,
+            [
+                ("system-event-rows.mjs", "trial-system-event-rows.mjs"),
+                ("system-event-rows.css", "system-event-rows.css"),
+            ],
+        )
+        self.assertEqual(len(bundles), 1)
+        bundle_name, replacements, prefix = bundles[0]
+        self.assertEqual(bundle_name, "ReadOnlyThreadTimeline")
+        self.assertIn("renderSystemEventOrUserRow", prefix)
+        self.assertIn("./trial-system-event-rows.mjs", prefix)
+        self.assertEqual(len(replacements), 1)
+
+        transform = ns["transform_system_event_rows"]
+        sample_ry = (
+            "function ry(e){let t=(0,Q.c)(12),{row:n}=e,r=(0,$.use)($u),"
+            "i=n.projectedItem?.item,a=i?.type===`user_message`?i.modelSwitch:void 0,"
+            "o=Yf(r.activeThreadEnvironmentId,a),s=null,c=s,l=null,u;"
+            "t[5]!==o||t[6]!==n||t[7]!==c?(u=c?(0,Z.jsxs)(Z.Fragment,{children:[c]}):"
+            "_r(n.message).attribution===`automation`?(0,Z.jsx)(ay,{row:n,note:o}):(0,Z.jsx)(uy,{row:n,note:o}),"
+            "t[5]=o,t[6]=n,t[7]=c,t[8]=u):u=t[8];return u}"
+        )
+        patched = transform(sample_ry)
+        self.assertIn(
+            "renderSystemEventOrUserRow({React:$,jsx:Z,row:n,note:o,parsedMessage:_r(n.message),"
+            "renderAutomation:()=>(0,Z.jsx)(ay,{row:n,note:o}),"
+            "renderUser:()=>(0,Z.jsx)(uy,{row:n,note:o})})",
+            patched,
+        )
+        self.assertNotIn("_r(n.message).attribution===`automation`?", patched)
+
+        # Also works with different minifier variable names and quote styles
+        alt_ry = (
+            'function UserRow(p){let h=(0,R.use)(Ctx),nt=p.note;'
+            'return parseMsg(p.message).attribution==="automation"?'
+            '(0,J.jsx)(Auto,{row:p,note:nt}):(0,J.jsx)(User,{row:p,note:nt})}'
+        )
+        patched_alt = transform(alt_ry)
+        self.assertIn(
+            "renderSystemEventOrUserRow({React:R,jsx:J,row:p,note:nt,parsedMessage:parseMsg(p.message),"
+            "renderAutomation:()=>(0,J.jsx)(Auto,{row:p,note:nt}),"
+            "renderUser:()=>(0,J.jsx)(User,{row:p,note:nt})})",
+            patched_alt,
+        )
+
+        # Strict single-anchor safety: missing or duplicate anchors fail loudly
+        with self.assertRaises(ValueError):
+            transform("function ry(){return null}")
+        with self.assertRaises(ValueError):
+            transform(sample_ry + sample_ry)
+
+        # Verify build-assets.py and chat_splits.py wire the patcher and stylesheet
+        build_assets = (SRC / "build-assets.py").read_text()
+        self.assertIn('"system-event-rows"', build_assets)
+        chat_splits_src = (SRC / "chat_splits.py").read_text()
+        self.assertIn('/assets/system-event-rows.css', chat_splits_src)
+
+        # Verify CSS uses theme variables and prevents horizontal overflow
+        css = (SRC / "system-event-rows.css").read_text()
+        self.assertIn("var(--muted-foreground", css)
+        self.assertIn("var(--border", css)
+        self.assertIn("min-width: 0", css)
+        self.assertIn("overflow-wrap: anywhere", css)
+
 
 if __name__ == "__main__":
     unittest.main()

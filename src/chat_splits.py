@@ -570,5 +570,6 @@ def apply_splits(dist: Path, write_changed) -> None:
         '    <link rel="stylesheet" href="/assets/right-panel-slot.css">\n'
         '    <link rel="stylesheet" href="/assets/reload-guard.css">\n'
         '    <link rel="stylesheet" href="/assets/transcript-rail.css">\n'
+        '    <link rel="stylesheet" href="/assets/system-event-rows.css">\n'
         '  </head>',
     ))
