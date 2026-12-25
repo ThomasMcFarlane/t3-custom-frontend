@@ -129,7 +129,8 @@ whenever chat metadata, theme, or `expanded` state changes, the host sends:
   expanded,       // boolean
   voiceDockActive,// boolean
   voiceJoined,    // boolean (true when voiceJoinMode !== "none")
-  voiceJoinMode,  // "none" | "side" (collapsed desktop) | "bottom" (expanded pill)
+  voiceJoinMode,  // "none" | "side" (collapsed desktop) | "inset" (expanded pill footer slot)
+  voiceDockWidth, // positive integer px (64..240) when voiceJoinMode === "inset", else null
 }
 ```
 
@@ -140,8 +141,12 @@ to the bottom pill without altering its style:
 
 - **Collapsed desktop (`voiceJoinMode: "side"`):** `.t3-composer-voice-dock`
   joins flush on the right side of the collapsed pill.
-- **Expanded pill (`voiceJoinMode: "bottom"`):** `.t3-composer-voice-dock` fuses
-  flush underneath the expanded pill on both desktop and mobile.
+- **Expanded pill (`voiceJoinMode: "inset"`):** `.t3-composer-voice-dock` stays
+  compact and overlays the embed's reserved `.ast-voice-slot` inside the 36px
+  pill footer (to the right of Approvals and to the left of the collapse
+  chevron) once the embed reports `voiceSlotRect` in `t3:widget_state`. Until
+  `voiceSlotRect` is reported, the dock renders cleanly outside the footer so
+  it never covers embed buttons.
 - **Click to show live transcript:** Clicking the native voice dock toggles a
   `.t3-voice-transcript-popover` directly above the bottom pill displaying the
   live streaming transcript (`committed` + `tentative`). Clicking inner action
@@ -149,7 +154,8 @@ to the bottom pill without altering its style:
 
 ### Reporting Visibility & Height
 
-The embed posts `t3:widget_state` to show, hide, or resize itself:
+The embed posts `t3:widget_state` to show, hide, resize, or report its reserved
+voice slot:
 
 ```js
 window.parent.postMessage({
@@ -158,6 +164,7 @@ window.parent.postMessage({
   chatKey: "env-1:thread-42", // optional; recommended for warm default embeds to tag the active thread
   visible: true,              // false hides the embed completely
   height: 44,                 // clamped to >= 28px and CSS max-height: min(45dvh, 360px)
+  voiceSlotRect: { left: 260, top: 320, width: 140, height: 32 }, // optional; null clears
   expanded: false,            // or collapsed: true
   title: "Status",            // optional iframe accessible title
   badge: "2",                 // optional metadata

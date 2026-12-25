@@ -12,6 +12,7 @@ import {
   buildThreadTitlesMap,
   buildWidgetContextMessage,
   cleanHumanThreadTitle,
+  computeInsetVoiceDockStyle,
   createEmbedWidgetStateCache,
   createPinnedWidgetStore,
   createThemeStore,
@@ -19,7 +20,10 @@ import {
   enrichHostApprovalsWithContext,
   formatVoiceTranscriptDisplay,
   isRawThreadIdentifier,
+  measureNaturalVoiceDockWidth,
   normalisePinnedWidget,
+  normaliseVoiceSlotRect,
+  parseWidgetStateMessage,
   resolveEmbedSafeIconUrl,
   shouldToggleVoiceTranscriptClick,
 } from "../src/composer-widget-slot.mjs";
@@ -288,7 +292,7 @@ test("mo-g3mzez: ComposerWidgetSlot feeds live atom threadTitles/projectIcons an
   voiceDockStore.setVoiceDockActive("hq0:mcp:launch:aaa", true);
   const hostApprovalsStore = createHostApprovalsStore();
 
-  const renderSlot = ({ isDesktop = true, expanded = true, pillWidth = 220, pinned = [] } = {}) => {
+  const renderSlot = ({ isDesktop = true, expanded = true, pillWidth = 220, voiceSlotRect = null, pinned = [] } = {}) => {
     resetRender();
     embedStateCache.set("hq0:mcp:launch:aaa", "momento-feed", {
       visible: true,
@@ -296,6 +300,7 @@ test("mo-g3mzez: ComposerWidgetSlot feeds live atom threadTitles/projectIcons an
       height: expanded ? 340 : 36,
       collapsedHeight: 36,
       pillWidth,
+      voiceSlotRect,
     });
     if (pinned.length > 0) {
       for (const p of pinned) pinnedStore.pin("hq0:mcp:launch:aaa", p);
@@ -334,27 +339,40 @@ test("mo-g3mzez: ComposerWidgetSlot feeds live atom threadTitles/projectIcons an
     return { tree, slot: warmEmbedRegistry.getSlot("pane-1") };
   };
 
-  // 1. Expanded desktop & mobile default pill -> bottom-joined ("bottom") keeping exact native voice UI style.
-  const desktopExpanded = renderSlot({ isDesktop: true, expanded: true });
-  assert.equal(desktopExpanded.slot.context.voiceJoinMode, "bottom");
-  assert.equal(desktopExpanded.slot.context.voiceJoined, true);
-  assert.equal(desktopExpanded.slot.context.projectIconUrl, "data:image/png;base64,MOMENTO");
-  assert.deepEqual(desktopExpanded.slot.context.threadTitles, {
+  // 1. Expanded desktop & mobile default pill:
+  //    - context advertises voiceJoinMode: "inset" immediately so Momento can reserve .ast-voice-slot
+  //    - DOM stays unjoined ("none") until Momento reports voiceSlotRect, avoiding any overlap with Approvals
+  const desktopExpandedNoRect = renderSlot({ isDesktop: true, expanded: true });
+  assert.equal(desktopExpandedNoRect.slot.context.voiceJoinMode, "inset");
+  assert.equal(desktopExpandedNoRect.slot.context.voiceJoined, true);
+  assert.equal(desktopExpandedNoRect.slot.context.projectIconUrl, "data:image/png;base64,MOMENTO");
+  assert.deepEqual(desktopExpandedNoRect.slot.context.threadTitles, {
     "hq0:mcp:launch:aaa": "Momento Orchestrator",
     "mcp:launch:aaa": "Momento Orchestrator",
   });
-  assert.deepEqual(desktopExpanded.slot.context.projectIcons, {
+  assert.deepEqual(desktopExpandedNoRect.slot.context.projectIcons, {
     "DynacomSolutions/Momento": "data:image/png;base64,MOMENTO",
     Momento: "data:image/png;base64,MOMENTO",
   });
-  assert.equal(desktopExpanded.tree.props["data-voice-join-mode"], "bottom");
-  assert.equal(desktopExpanded.tree.props["data-voice-joined"], "true");
-  assert.equal(desktopExpanded.tree.props.children[0].props.style, undefined);
+  assert.equal(desktopExpandedNoRect.tree.props["data-voice-join-mode"], "none");
+  assert.equal(desktopExpandedNoRect.tree.props["data-voice-joined"], "false");
+  assert.equal(desktopExpandedNoRect.slot.insetVoiceDock, null);
+  assert.equal(desktopExpandedNoRect.tree.props.children[0].props.style, undefined);
 
-  const mobileExpanded = renderSlot({ isDesktop: false, expanded: true });
-  assert.equal(mobileExpanded.slot.context.voiceJoinMode, "bottom");
+  // Once Momento reports voiceSlotRect, DOM switches to inset and warmEmbedRegistry forwards insetVoiceDock.
+  const slotRect = { left: 260, top: 284, width: 120, height: 32 };
+  const desktopExpanded = renderSlot({ isDesktop: true, expanded: true, voiceSlotRect: slotRect });
+  assert.equal(desktopExpanded.slot.context.voiceJoinMode, "inset");
+  assert.equal(desktopExpanded.slot.context.voiceJoined, true);
+  assert.equal(desktopExpanded.tree.props["data-voice-join-mode"], "inset");
+  assert.equal(desktopExpanded.tree.props["data-voice-joined"], "true");
+  assert.equal(desktopExpanded.slot.insetVoiceDock?.active, true);
+  assert.deepEqual(desktopExpanded.slot.insetVoiceDock?.voiceSlotRect, slotRect);
+
+  const mobileExpanded = renderSlot({ isDesktop: false, expanded: true, voiceSlotRect: slotRect });
+  assert.equal(mobileExpanded.slot.context.voiceJoinMode, "inset");
   assert.equal(mobileExpanded.slot.context.voiceJoined, true);
-  assert.equal(mobileExpanded.tree.props["data-voice-join-mode"], "bottom");
+  assert.equal(mobileExpanded.tree.props["data-voice-join-mode"], "inset");
   assert.equal(mobileExpanded.tree.props["data-voice-joined"], "true");
 
   // 2. Desktop collapsed + active voice -> side-joined with pillWidth; mobile collapsed -> unjoined ("none").
@@ -377,8 +395,8 @@ test("mo-g3mzez: ComposerWidgetSlot feeds live atom threadTitles/projectIcons an
     active: true,
   });
   const neverInlineExpanded = renderSlot({ isDesktop: true, expanded: true });
-  assert.equal(neverInlineExpanded.slot.context.voiceJoinMode, "bottom");
-  assert.equal(neverInlineExpanded.tree.props["data-voice-join-mode"], "bottom");
+  assert.equal(neverInlineExpanded.slot.context.voiceJoinMode, "inset");
+  assert.equal(neverInlineExpanded.tree.props["data-voice-join-mode"], "none");
   voiceDockStore.removeInlineVoiceFrame(frameId);
 
   // Pinned card alongside expanded default pill -> unjoined ("none").
@@ -392,18 +410,20 @@ test("mo-g3mzez: ComposerWidgetSlot feeds live atom threadTitles/projectIcons an
   assert.equal(withPinned.tree.props["data-voice-join-mode"], "none");
   assert.equal(withPinned.tree.props["data-voice-joined"], "false");
 
-  // 4. buildWidgetContextMessage forwards voiceJoinMode ("side" / "bottom" / "none"), never "inline".
+  // 4. buildWidgetContextMessage forwards voiceJoinMode ("side" / "inset" / "none") and voiceDockWidth, never "inline" or "bottom".
   const msg = buildWidgetContextMessage({
     chatKey: "hq0:mcp:launch:aaa",
     projectIconUrl: "data:image/png;base64,MOMENTO",
     threadTitles: { "hq0:mcp:launch:aaa": "Momento Orchestrator", "hq0:bad": "mcp:launch:bad" },
     projectIcons: { Momento: "data:image/png;base64,MOMENTO", Bad: "javascript:alert(1)" },
     voiceDockActive: true,
-    voiceJoinMode: "bottom",
+    voiceJoinMode: "inset",
+    voiceDockWidth: 112,
   });
   assert.equal(msg.protocol, WIDGET_PROTOCOL);
-  assert.equal(msg.voiceJoinMode, "bottom");
+  assert.equal(msg.voiceJoinMode, "inset");
   assert.equal(msg.voiceJoined, true);
+  assert.equal(msg.voiceDockWidth, 112);
   assert.equal(msg.projectIconUrl, "data:image/png;base64,MOMENTO");
   assert.deepEqual(msg.threadTitles, { "hq0:mcp:launch:aaa": "Momento Orchestrator" });
   assert.deepEqual(msg.projectIcons, { Momento: "data:image/png;base64,MOMENTO" });
@@ -419,7 +439,7 @@ test("mo-g3mzez: ComposerWidgetSlot feeds live atom threadTitles/projectIcons an
   // 5. CSS rules: native voice dock is never hidden by inline mode; bottom-join and transcript popover CSS exist.
   const css = fs.readFileSync(path.resolve("src/composer-widget-slot.css"), "utf8");
   assert.doesNotMatch(css, /\[data-voice-join-mode="inline"\]/);
-  assert.match(css, /\[data-voice-join-mode="bottom"\][\s\S]*\.t3-composer-voice-dock/);
+  assert.match(css, /\[data-voice-join-mode="inset"\]/);
   assert.match(css, /\.t3-voice-transcript-popover[\s\S]*bottom:\s*calc\(100%\s*\+\s*8px\)/);
 
   cleanup();
@@ -687,7 +707,7 @@ test("mo-g5vc42: EmbedWidgetFrame never activates inline voice takeover or pushe
       environmentId: "hq0",
       theme: "dark",
       voiceDockActive: true,
-      voiceJoinMode: "bottom",
+      voiceJoinMode: "inset",
       voiceJoined: true,
     };
     const findIframe = (node) => {
@@ -745,7 +765,7 @@ test("mo-g5vc42: EmbedWidgetFrame never activates inline voice takeover or pushe
     assert.equal(posted.some((p) => p.msg?.type === "t3:host_voice_status"), false);
     const ctxMsg = posted.filter((p) => p.msg?.type === "t3:widget_context").at(-1)?.msg;
     assert.ok(ctxMsg);
-    assert.equal(ctxMsg.voiceJoinMode, "bottom");
+    assert.equal(ctxMsg.voiceJoinMode, "inset");
     assert.equal(ctxMsg.voiceJoined, true);
 
     dispatchMessage({
@@ -1198,4 +1218,198 @@ test("mo-g5vc42 R3: hosted VoiceTranscriptPopover tracks warm-overlay style muta
   } finally {
     globalThis.window = prevWin;
   }
+});
+
+test("mo-sgieg3: voiceSlotRect parsing, computeInsetVoiceDockStyle, unregisterDockHost, and compact inset CSS", () => {
+  // 1. normaliseVoiceSlotRect validates strict finite numbers and rejects coerced types/invalid bounds.
+  assert.deepEqual(
+    normaliseVoiceSlotRect({ left: 260.4, top: 284.6, width: 108.2, height: 28.4 }),
+    { left: 260.4, top: 284.6, width: 108.2, height: 28.4 },
+  );
+  assert.equal(normaliseVoiceSlotRect(null), null);
+  assert.equal(normaliseVoiceSlotRect({ left: 10, top: 10, width: 0, height: 28 }), null);
+  assert.equal(normaliseVoiceSlotRect({ left: -20, top: 10, width: 100, height: 28 }), null);
+  assert.equal(normaliseVoiceSlotRect({ left: 10, top: 10, width: 100, height: 200 }), null);
+  assert.equal(normaliseVoiceSlotRect({ left: null, top: 10, width: 100, height: 28 }), null);
+  assert.equal(normaliseVoiceSlotRect({ left: "100", top: 10, width: 100, height: 28 }), null);
+  assert.equal(normaliseVoiceSlotRect({ left: 10, top: 10, width: 100, height: [28] }), null);
+
+  // 2. parseWidgetStateMessage parses, preserves, and clears voiceSlotRect with referential stability.
+  const base = {
+    visible: true,
+    height: 320,
+    collapsedHeight: 36,
+    pillWidth: 260,
+    voiceSlotRect: null,
+    expanded: true,
+    title: "Momento",
+    badge: null,
+    iconUrl: null,
+  };
+  const withRect = parseWidgetStateMessage(
+    {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_state",
+      visible: true,
+      expanded: true,
+      height: 320,
+      voiceSlotRect: { left: 290, top: 284, width: 112, height: 36 },
+    },
+    base,
+  );
+  assert.deepEqual(withRect.voiceSlotRect, { left: 290, top: 284, width: 112, height: 36 });
+
+  // Identical payload returns exact same reference.
+  const sameRect = parseWidgetStateMessage(
+    {
+      protocol: WIDGET_PROTOCOL,
+      type: "t3:widget_state",
+      visible: true,
+      expanded: true,
+      height: 320,
+      voiceSlotRect: { left: 290, top: 284, width: 112, height: 36 },
+    },
+    withRect,
+  );
+  assert.equal(Object.is(sameRect, withRect), true);
+
+  // Explicit null clears voiceSlotRect; omitting it preserves it.
+  const omittedRect = parseWidgetStateMessage(
+    { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", visible: true, expanded: true, height: 320 },
+    withRect,
+  );
+  assert.equal(Object.is(omittedRect, withRect), true);
+  const clearedRect = parseWidgetStateMessage(
+    { protocol: WIDGET_PROTOCOL, type: "t3:widget_state", voiceSlotRect: null },
+    withRect,
+  );
+  assert.equal(clearedRect.voiceSlotRect, null);
+
+  // 3. computeInsetVoiceDockStyle uses exact voiceSlotRect and clamps inside overlay bounds.
+  const layerRect = { left: 100, top: 50, width: 900, height: 800, right: 1000, bottom: 850 };
+  const overlayRect = { left: 200, top: 450, width: 680, height: 320, right: 880, bottom: 770 };
+  const exact = computeInsetVoiceDockStyle({
+    overlayRect,
+    layerRect,
+    voiceSlotRect: { left: 460, top: 284, width: 112, height: 36 },
+  });
+  // overlayOffsetLeft = 200 - 100 = 100, left = 100 + 460 = 560px
+  // overlayOffsetTop = 450 - 50 = 400, top = 400 + 284 = 684px
+  assert.equal(exact.left, "560px");
+  assert.equal(exact.top, "684px");
+  assert.equal(exact.bottom, "auto");
+  assert.equal(exact.height, "36px");
+  assert.equal(exact.maxWidth, "112px");
+
+  // Extreme rect near right/bottom edge must stay strictly within overlay bounds.
+  const clampedExtreme = computeInsetVoiceDockStyle({
+    overlayRect,
+    layerRect,
+    voiceSlotRect: { left: 675, top: 315, width: 120, height: 36 },
+  });
+  // oWidth=680, clampedW=120 -> clampedSlotLeft = 680 - 120 = 560 -> left = 100 + 560 = 660px
+  // oHeight=320, clampedH=36 -> clampedSlotTop = 320 - 36 = 284 -> top = 400 + 284 = 684px
+  assert.equal(clampedExtreme.left, "660px");
+  assert.equal(clampedExtreme.top, "684px");
+  assert.equal(clampedExtreme.maxWidth, "120px");
+
+  // 4. computeInsetVoiceDockStyle returns null when voiceSlotRect is absent (never covers Approvals).
+  const noRect = computeInsetVoiceDockStyle({
+    overlayRect,
+    layerRect,
+    voiceSlotRect: null,
+  });
+  assert.equal(noRect, null);
+
+  // 4b. measureNaturalVoiceDockWidth skips empty dock, lifts maxWidth/width constraints
+  // synchronously during measurement (preventing feedback loops / sticky truncation),
+  // restores styles, and caps width on narrow phone frames.
+  assert.equal(measureNaturalVoiceDockWidth({ children: [] }), null);
+  assert.equal(
+    measureNaturalVoiceDockWidth({
+      children: [{ scrollWidth: 136, getBoundingClientRect: () => ({ width: 80 }) }],
+    }),
+    144,
+  );
+  const constrainedStyle = { maxWidth: "140px", width: "140px" };
+  const constrainedDock = {
+    style: constrainedStyle,
+    children: [
+      {
+        get scrollWidth() {
+          // Simulates upstream pill truncating its content whenever dock maxWidth is constrained.
+          return constrainedStyle.maxWidth === "none" ? 210 : 140;
+        },
+        getBoundingClientRect: () => ({
+          width: constrainedStyle.maxWidth === "none" ? 210 : 140,
+        }),
+      },
+    ],
+  };
+  assert.equal(measureNaturalVoiceDockWidth(constrainedDock), 218);
+  assert.equal(constrainedStyle.maxWidth, "140px");
+  assert.equal(constrainedStyle.width, "140px");
+  // Phone-width frame cap prevents pushing the collapse chevron out of view at 375px.
+  assert.equal(measureNaturalVoiceDockWidth(constrainedDock, { maxFrameWidth: 375 }), 115);
+  assert.equal(measureNaturalVoiceDockWidth(constrainedDock, { maxFrameWidth: 820 }), 218);
+
+  // 4c. createWarmEmbedHostRegistry forwards insetVoiceDock into WarmComposerEmbedLayer.
+  const registry = createWarmEmbedHostRegistry();
+  registry.registerSlot("pane-1", {
+    chatKey: "hq0:t1",
+    context: { chatKey: "hq0:t1", scope: "thread", theme: "dark" },
+    widgets: [],
+    insetVoiceDock: {
+      active: true,
+      transcriptOpen: false,
+      dockWidth: 140,
+      voiceSlotRect: { left: 460, top: 284, width: 140, height: 32 },
+    },
+  });
+  assert.equal(registry.getSlot("pane-1")?.insetVoiceDock?.active, true);
+  assert.equal(registry.getSlot("pane-1")?.insetVoiceDock?.voiceSlotRect?.width, 140);
+
+  // Render WarmComposerEmbedLayer through the real registry and confirm HostedInsetVoiceDock mounts.
+  const layerReact = makeFakeReact();
+  const layerTree = WarmComposerEmbedLayer({
+    React: layerReact.React,
+    jsx: (type, props, key) => ({ type, props, key }),
+    paneId: "pane-1",
+    chatKey: "hq0:t1",
+    paneVisible: true,
+    warmEmbedRegistry: registry,
+    runtimeConfigStore: { subscribe: () => () => {}, getSnapshot: () => [] },
+    themeStore: { subscribe: () => () => {}, getSnapshot: () => "dark" },
+    embedStateCache: createEmbedWidgetStateCache(),
+    voiceDockStore: createVoiceDockStore(),
+  });
+  const hostedDockNode = layerTree?.props?.children?.find?.((c) => c?.key === "hosted-inset-voice-dock") ?? null;
+  assert.ok(hostedDockNode, "WarmComposerEmbedLayer must render HostedInsetVoiceDock through real registry");
+  assert.deepEqual(hostedDockNode.props.voiceSlotRect, { left: 460, top: 284, width: 140, height: 32 });
+
+  // 5. unregisterDockHost only clears when the element matches the currently registered host.
+  const voiceDockStore = createVoiceDockStore();
+  const hostA = { id: "inline" };
+  const hostB = { id: "hosted-inset" };
+  voiceDockStore.registerDockHost("hq0:t1", hostA);
+  assert.equal(voiceDockStore.getDockHost("hq0:t1"), hostA);
+  voiceDockStore.registerDockHost("hq0:t1", hostB);
+  assert.equal(voiceDockStore.getDockHost("hq0:t1"), hostB);
+  // Stale unmount of hostA must NOT wipe hostB.
+  voiceDockStore.unregisterDockHost("hq0:t1", hostA);
+  assert.equal(voiceDockStore.getDockHost("hq0:t1"), hostB);
+  // Matching unmount of hostB clears the slot.
+  voiceDockStore.unregisterDockHost("hq0:t1", hostB);
+  assert.equal(voiceDockStore.getDockHost("hq0:t1"), null);
+
+  // 6. CSS keeps voice dock compact (never ultra-wide), allows shrinking on narrow viewports,
+  //    disables pointer-events during split drag, and removes legacy bottom bar rules.
+  const css = fs.readFileSync(path.resolve("src/composer-widget-slot.css"), "utf8");
+  assert.doesNotMatch(css, /data-voice-join-mode="bottom"/, "legacy ultra-wide bottom bar rules must be removed");
+  assert.match(css, /\.t3-composer-voice-dock\s*\{[\s\S]*flex:\s*0 1 auto;[\s\S]*width:\s*max-content;/);
+  assert.match(css, /\[data-t3-split-dragging\] \.t3-composer-voice-dock/);
+  assert.match(
+    css,
+    /\.t3-composer-voice-dock\[data-voice-dock-hosted="true"\]\[data-voice-join-mode="inset"\][\s\S]*z-index:\s*2;/,
+  );
 });

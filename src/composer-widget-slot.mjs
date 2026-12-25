@@ -544,15 +544,22 @@ export function buildWidgetContextMessage({
   voiceDockActive = false,
   voiceJoined = false,
   voiceJoinMode = null,
+  voiceDockWidth = null,
   pinnedWidgetIds = null,
   pinned = null,
   cssVars = null,
 } = {}) {
   const resolvedScope = deriveWidgetScope({ scope, threadTitle });
-  const resolvedVoiceJoinMode = voiceJoinMode === "side" || voiceJoinMode === "bottom" || voiceJoinMode === "none"
+  const resolvedVoiceJoinMode = voiceJoinMode === "side" || voiceJoinMode === "inset" || voiceJoinMode === "none"
     ? voiceJoinMode
     : (voiceJoined ? "side" : "none");
   const resolvedVoiceJoined = resolvedVoiceJoinMode !== "none";
+  const resolvedVoiceDockWidth = resolvedVoiceJoinMode === "inset"
+    && typeof voiceDockWidth === "number"
+    && Number.isFinite(voiceDockWidth)
+    && voiceDockWidth > 0
+    ? Math.min(240, Math.max(64, Math.round(voiceDockWidth)))
+    : null;
   const hostOrigin = typeof globalThis.window?.location?.origin === "string"
     ? globalThis.window.location.origin
     : null;
@@ -585,6 +592,9 @@ export function buildWidgetContextMessage({
       rightPanel: Boolean(rightPanelAvailable),
     },
   };
+  if (resolvedVoiceDockWidth !== null) {
+    payload.voiceDockWidth = resolvedVoiceDockWidth;
+  }
   if (safeProjectIconUrl) {
     payload.projectIconUrl = safeProjectIconUrl;
   }
@@ -681,6 +691,35 @@ export function enrichHostApprovalsWithContext(approvals, context = {}) {
   });
 }
 
+export function normaliseVoiceSlotRect(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const { left, top, width, height } = raw;
+  if (
+    typeof left !== "number"
+    || typeof top !== "number"
+    || typeof width !== "number"
+    || typeof height !== "number"
+  ) {
+    return null;
+  }
+  if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(width) || !Number.isFinite(height)) {
+    return null;
+  }
+  if (left < 0 || top < 0 || width <= 0 || width > 400 || height <= 0 || height > 120) return null;
+  return Object.freeze({
+    left: Math.round(left * 100) / 100,
+    top: Math.round(top * 100) / 100,
+    width: Math.round(width * 100) / 100,
+    height: Math.round(height * 100) / 100,
+  });
+}
+
+function voiceSlotRectEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
+}
+
 export function parseWidgetStateMessage(data, prev = null) {
   if (!data || typeof data !== "object") return null;
   if (data.protocol !== WIDGET_PROTOCOL || data.type !== "t3:widget_state") return null;
@@ -690,6 +729,7 @@ export function parseWidgetStateMessage(data, prev = null) {
     height: DEFAULT_EMBED_HEIGHT,
     collapsedHeight: DEFAULT_EMBED_HEIGHT,
     pillWidth: null,
+    voiceSlotRect: null,
     expanded: false,
     title: null,
     badge: null,
@@ -726,6 +766,14 @@ export function parseWidgetStateMessage(data, prev = null) {
     pillWidth = Math.min(960, Math.max(80, Math.round(data.pillWidth)));
   }
 
+  const baseVoiceSlotRect = normaliseVoiceSlotRect(base.voiceSlotRect);
+  let voiceSlotRect = expanded ? baseVoiceSlotRect : null;
+  if (!expanded || data.voiceSlotRect === null) {
+    voiceSlotRect = null;
+  } else if (data.voiceSlotRect !== undefined) {
+    voiceSlotRect = normaliseVoiceSlotRect(data.voiceSlotRect);
+  }
+
   const title = typeof data.title === "string"
     ? (data.title.trim() || null)
     : data.title === null ? null : base.title;
@@ -745,6 +793,7 @@ export function parseWidgetStateMessage(data, prev = null) {
     height === base.height &&
     collapsedHeight === baseCollapsedHeight &&
     pillWidth === (Number.isFinite(base.pillWidth) && base.pillWidth > 0 ? base.pillWidth : null) &&
+    voiceSlotRectEqual(voiceSlotRect, baseVoiceSlotRect) &&
     expanded === base.expanded &&
     title === base.title &&
     badge === base.badge &&
@@ -753,7 +802,7 @@ export function parseWidgetStateMessage(data, prev = null) {
     return base;
   }
 
-  return { visible, height, collapsedHeight, pillWidth, expanded, title, badge, iconUrl };
+  return { visible, height, collapsedHeight, pillWidth, voiceSlotRect, expanded, title, badge, iconUrl };
 }
 
 export function detectDocumentTheme(
@@ -1509,11 +1558,13 @@ export function createEmbedWidgetStateCache({ maxEntries = MAX_EMBED_STATE_CACHE
       && state.pillWidth > 0
       ? Math.min(960, Math.max(80, Math.round(state.pillWidth)))
       : null;
+    const voiceSlotRect = expanded ? normaliseVoiceSlotRect(state.voiceSlotRect) : null;
     const snapshot = Object.freeze({
       visible: Boolean(state.visible),
       height,
       collapsedHeight,
       pillWidth,
+      voiceSlotRect,
       expanded,
       title: typeof state.title === "string" && state.title.trim() ? state.title.trim() : null,
       badge: typeof state.badge === "string" && state.badge.trim() ? state.badge.trim() : null,
@@ -1524,6 +1575,7 @@ export function createEmbedWidgetStateCache({ maxEntries = MAX_EMBED_STATE_CACHE
       || prev.height !== snapshot.height
       || prev.collapsedHeight !== snapshot.collapsedHeight
       || prev.pillWidth !== snapshot.pillWidth
+      || !voiceSlotRectEqual(prev.voiceSlotRect ?? null, snapshot.voiceSlotRect)
       || prev.expanded !== snapshot.expanded
       || prev.title !== snapshot.title
       || prev.badge !== snapshot.badge
@@ -1680,6 +1732,7 @@ export function createWarmEmbedHostRegistry() {
       onCloseTranscript = null,
       slotEl = null,
       voiceDockEl = null,
+      insetVoiceDock = null,
     } = {},
   ) {
     if (!paneId) return;
@@ -1697,6 +1750,7 @@ export function createWarmEmbedHostRegistry() {
       onCloseTranscript: typeof onCloseTranscript === "function" ? onCloseTranscript : null,
       slotEl: slotEl ?? null,
       voiceDockEl: voiceDockEl ?? null,
+      insetVoiceDock: insetVoiceDock && typeof insetVoiceDock === "object" ? insetVoiceDock : null,
     });
     notify();
   }
@@ -2443,9 +2497,15 @@ export function EmbedWidgetFrame({
   const effectiveVoiceJoinMode = !widget.isDefault
     ? "none"
     : effectiveExpanded
-      ? (context.voiceJoinMode === "bottom" ? "bottom" : "none")
+      ? (context.voiceJoinMode === "inset" ? "inset" : "none")
       : (context.voiceJoinMode === "side" || (context.voiceJoinMode == null && context.voiceJoined) ? "side" : "none");
   const effectiveVoiceJoined = effectiveVoiceJoinMode !== "none";
+  const effectiveVoiceDockWidth = effectiveVoiceJoinMode === "inset"
+    && typeof context.voiceDockWidth === "number"
+    && Number.isFinite(context.voiceDockWidth)
+    && context.voiceDockWidth > 0
+    ? Math.min(240, Math.max(64, Math.round(context.voiceDockWidth)))
+    : null;
   const pinnedWidgetIds = Array.isArray(context.pinnedWidgetIds) ? context.pinnedWidgetIds : null;
   const pinnedWidgetIdsKey = pinnedWidgetIds ? pinnedWidgetIds.join("\0") : "";
   const useMemoHook = typeof React?.useMemo === "function" ? React.useMemo : (fn) => fn();
@@ -2478,6 +2538,7 @@ export function EmbedWidgetFrame({
       voiceDockActive: Boolean(context.voiceDockActive),
       voiceJoined: effectiveVoiceJoined,
       voiceJoinMode: effectiveVoiceJoinMode,
+      voiceDockWidth: effectiveVoiceDockWidth,
       pinnedWidgetIds,
       pinned: isPinnedWidget,
       cssVars: hostCssVars,
@@ -2503,6 +2564,7 @@ export function EmbedWidgetFrame({
     rightPanelAvailable,
     effectiveVoiceJoined,
     effectiveVoiceJoinMode,
+    effectiveVoiceDockWidth,
     pinnedWidgetIdsKey,
     isPinnedWidget,
     hostCssVarsKey,
@@ -2559,6 +2621,7 @@ export function EmbedWidgetFrame({
     context.theme,
     context.voiceDockActive,
     effectiveVoiceJoinMode,
+    effectiveVoiceDockWidth,
     effectiveExpanded,
     pinnedWidgetIdsKey,
     hostCssVarsKey,
@@ -3353,8 +3416,9 @@ export function WarmComposerEmbedLayer({
     onActivateRef.current?.();
   }, [isPaneActive]);
   const showHostedTranscript = Boolean(isPaneActive && slotMatchesChat && slot.transcriptOpen);
+  const showHostedInsetVoice = Boolean(isPaneActive && slotMatchesChat && slot.insetVoiceDock?.active);
   const widgetsList = Array.isArray(defaultWidgets) ? defaultWidgets : EMPTY_LIST;
-  if (widgetsList.length === 0 && !showHostedTranscript) {
+  if (widgetsList.length === 0 && !showHostedTranscript && !showHostedInsetVoice) {
     return null;
   }
 
@@ -3423,6 +3487,23 @@ export function WarmComposerEmbedLayer({
           box,
         }, `embed:default:${def.widgetId}`);
       }),
+      showHostedInsetVoice
+        ? jsx(HostedInsetVoiceDock, {
+          React,
+          jsx,
+          chatKey,
+          voiceDockStore,
+          layerRef,
+          voiceSlotRect: slot.insetVoiceDock.voiceSlotRect ?? null,
+          dockWidth: slot.insetVoiceDock.dockWidth ?? 136,
+          transcriptOpen: Boolean(slot.insetVoiceDock.transcriptOpen),
+          onToggleTranscript: slot.insetVoiceDock.onToggleTranscript,
+          onCloseTranscript: slot.insetVoiceDock.onCloseTranscript,
+          onMeasureWidth: slot.insetVoiceDock.onMeasureWidth,
+          overlayVersion: getCacheVersion(),
+          box,
+        }, "hosted-inset-voice-dock")
+        : null,
       showHostedTranscript
         ? jsx(VoiceTranscriptPopover, {
           React,
@@ -3882,6 +3963,302 @@ export function VoiceTranscriptPopover({
   });
 }
 
+export function measureNaturalVoiceDockWidth(dockEl, { maxFrameWidth = null } = {}) {
+  if (!dockEl) return null;
+  const children = dockEl.children;
+  if (!children || children.length === 0) return null;
+  // Temporarily lift any slot-imposed max-width / width constraint so we measure the
+  // voice pill's true unconstrained natural width instead of feeding the squeezed slot
+  // width back into voiceDockWidth (which causes oscillation or sticky truncation).
+  const style = dockEl.style;
+  const hasStyle = Boolean(style && typeof style === "object");
+  const prevMaxWidth = hasStyle ? style.maxWidth : undefined;
+  const prevWidth = hasStyle ? style.width : undefined;
+  let totalWidth = 0;
+  let visibleCount = 0;
+  try {
+    if (hasStyle) {
+      style.maxWidth = "none";
+      style.width = "max-content";
+    }
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i];
+      if (!child) continue;
+      const sw = typeof child.scrollWidth === "number" && Number.isFinite(child.scrollWidth) ? child.scrollWidth : 0;
+      const innerSw = child.firstElementChild
+        && typeof child.firstElementChild.scrollWidth === "number"
+        && Number.isFinite(child.firstElementChild.scrollWidth)
+        ? child.firstElementChild.scrollWidth
+        : 0;
+      const rw = typeof child.getBoundingClientRect === "function"
+        ? (Number.isFinite(child.getBoundingClientRect()?.width) ? child.getBoundingClientRect().width : 0)
+        : 0;
+      const w = Math.max(sw, innerSw, rw);
+      if (w > 0) {
+        totalWidth += w;
+        visibleCount += 1;
+      }
+    }
+  } finally {
+    if (hasStyle) {
+      style.maxWidth = prevMaxWidth ?? "";
+      style.width = prevWidth ?? "";
+    }
+  }
+  if (visibleCount === 0 || totalWidth <= 0) return null;
+  const gapWidth = Math.max(0, visibleCount - 1) * 6;
+  const padded = Math.ceil(totalWidth + gapWidth + 8);
+  const frameCap = typeof maxFrameWidth === "number" && Number.isFinite(maxFrameWidth) && maxFrameWidth > 0
+    ? Math.max(64, Math.min(240, Math.floor(maxFrameWidth - 260)))
+    : 240;
+  return Math.min(frameCap, Math.max(64, padded));
+}
+
+export function computeInsetVoiceDockStyle({
+  overlayRect = null,
+  layerRect = null,
+  voiceSlotRect = null,
+} = {}) {
+  if (!overlayRect || !layerRect) return null;
+  const oWidth = Number(overlayRect.width);
+  const oHeight = Number(overlayRect.height);
+  if (!Number.isFinite(oWidth) || !Number.isFinite(oHeight) || oWidth <= 0 || oHeight <= 0) {
+    return null;
+  }
+  const slot = normaliseVoiceSlotRect(voiceSlotRect);
+  if (!slot) {
+    return null;
+  }
+  const oLeft = (Number.isFinite(overlayRect.left) ? overlayRect.left : 0)
+    - (Number.isFinite(layerRect.left) ? layerRect.left : 0);
+  const oTop = (Number.isFinite(overlayRect.top) ? overlayRect.top : 0)
+    - (Number.isFinite(layerRect.top) ? layerRect.top : 0);
+  const round2 = (v) => Math.round(v * 100) / 100;
+
+  const clampedH = Math.max(1, Math.min(36, oHeight, slot.height));
+  const clampedW = Math.max(1, Math.min(oWidth, slot.width));
+  const clampedSlotLeft = Math.max(0, Math.min(Math.max(0, oWidth - clampedW), slot.left));
+  const clampedSlotTop = Math.max(0, Math.min(Math.max(0, oHeight - clampedH), slot.top));
+  const maxW = Math.max(1, Math.min(oWidth - clampedSlotLeft, clampedW));
+  return {
+    left: `${round2(oLeft + clampedSlotLeft)}px`,
+    top: `${round2(oTop + clampedSlotTop)}px`,
+    bottom: "auto",
+    height: `${round2(clampedH)}px`,
+    maxWidth: `${round2(maxW)}px`,
+  };
+}
+
+function HostedInsetVoiceDock({
+  React,
+  jsx,
+  chatKey,
+  voiceDockStore,
+  layerRef,
+  voiceSlotRect = null,
+  dockWidth = 136,
+  transcriptOpen = false,
+  onToggleTranscript = null,
+  onCloseTranscript = null,
+  onMeasureWidth = null,
+  overlayVersion = 0,
+  box = null,
+}) {
+  const { useCallback, useEffect, useRef, useState } = React;
+  const useLayoutEffectHook = React.useLayoutEffect ?? useEffect;
+  const dockElRef = useRef(null);
+  const [dockEl, setDockEl] = useState(null);
+  const [dockStyle, setDockStyle] = useState(null);
+  const onToggleRef = useRef(onToggleTranscript);
+  onToggleRef.current = onToggleTranscript;
+  const onCloseRef = useRef(onCloseTranscript);
+  onCloseRef.current = onCloseTranscript;
+  const onMeasureWidthRef = useRef(onMeasureWidth);
+  onMeasureWidthRef.current = onMeasureWidth;
+
+  const setRef = useCallback((el) => {
+    dockElRef.current = el;
+    setDockEl((prev) => (prev === el ? prev : el));
+  }, []);
+
+  useLayoutEffectHook(() => {
+    if (!dockEl || !chatKey || !voiceDockStore?.registerDockHost) return undefined;
+    voiceDockStore.registerDockHost(chatKey, dockEl);
+    return () => {
+      if (typeof voiceDockStore.unregisterDockHost === "function") {
+        voiceDockStore.unregisterDockHost(chatKey, dockEl);
+      } else {
+        voiceDockStore.registerDockHost(chatKey, null);
+      }
+    };
+  }, [chatKey, dockEl, voiceDockStore]);
+
+  // Native DOM click listener for portalled upstream dictation pill.
+  useEffect(() => {
+    if (!dockEl || typeof dockEl.addEventListener !== "function") return undefined;
+    const onNativeClick = (event) => {
+      if (!shouldToggleVoiceTranscriptClick(event?.target, dockEl)) return;
+      onToggleRef.current?.();
+    };
+    dockEl.addEventListener("click", onNativeClick);
+    return () => {
+      dockEl.removeEventListener("click", onNativeClick);
+    };
+  }, [dockEl]);
+
+  const handleKeyDown = useCallback((event) => {
+    const key = event?.key;
+    if (key === "Escape") {
+      event?.preventDefault?.();
+      event?.stopPropagation?.();
+      onCloseRef.current?.();
+      return;
+    }
+    if ((key === "Enter" || key === " ") && shouldToggleVoiceTranscriptClick(event?.target, dockElRef.current)) {
+      event?.preventDefault?.();
+      onToggleRef.current?.();
+    }
+  }, []);
+
+  useLayoutEffectHook(() => {
+    const measure = () => {
+      const layerEl = layerRef?.current;
+      if (!layerEl) return;
+      const containerEl = layerEl.closest?.(".t3-split-root") ?? layerEl;
+      if (typeof containerEl?.getBoundingClientRect !== "function") return;
+      const lRect = containerEl.getBoundingClientRect();
+
+      let overlayRect = null;
+      if (typeof layerEl.querySelectorAll === "function") {
+        for (const itemEl of layerEl.querySelectorAll(".t3-warm-embed-item")) {
+          if (itemEl.getAttribute?.("data-visible") !== "true") continue;
+          if (typeof itemEl.getBoundingClientRect !== "function") continue;
+          const r = itemEl.getBoundingClientRect();
+          if (r && r.width > 0 && r.height > 0) {
+            overlayRect = r;
+            break;
+          }
+        }
+      }
+      if (!overlayRect) {
+        setDockStyle((prev) => (prev === null ? prev : null));
+        return;
+      }
+
+      const naturalWidth = measureNaturalVoiceDockWidth(dockElRef.current, {
+        maxFrameWidth: overlayRect.width,
+      });
+      if (naturalWidth !== null) {
+        onMeasureWidthRef.current?.(naturalWidth);
+      }
+
+      const next = computeInsetVoiceDockStyle({
+        overlayRect,
+        layerRect: lRect,
+        voiceSlotRect,
+      });
+      setDockStyle((prev) => (
+        prev && next
+        && prev.left === next.left
+        && prev.top === next.top
+        && prev.bottom === next.bottom
+        && prev.height === next.height
+        && prev.maxWidth === next.maxWidth
+          ? prev
+          : next
+      ));
+    };
+
+    measure();
+
+    let rafId = null;
+    const win = globalThis.window;
+    const raf = win?.requestAnimationFrame ?? globalThis.requestAnimationFrame;
+    const caf = win?.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
+    const scheduleMeasure = () => {
+      if (typeof raf !== "function") {
+        measure();
+        return;
+      }
+      if (rafId !== null) return;
+      rafId = raf(() => {
+        rafId = null;
+        measure();
+      });
+    };
+
+    let ro = null;
+    const RO = win?.ResizeObserver ?? globalThis.ResizeObserver;
+    const layerEl = layerRef?.current;
+    if (typeof RO === "function" && layerEl) {
+      ro = new RO(scheduleMeasure);
+      const containerEl = layerEl.closest?.(".t3-split-root") ?? layerEl;
+      if (containerEl) ro.observe(containerEl);
+      if (dockElRef.current) ro.observe(dockElRef.current);
+      if (typeof layerEl.querySelectorAll === "function") {
+        for (const itemEl of layerEl.querySelectorAll(".t3-warm-embed-item")) {
+          ro.observe(itemEl);
+        }
+      }
+    }
+
+    let mo = null;
+    const MO = win?.MutationObserver ?? globalThis.MutationObserver;
+    if (typeof MO === "function" && layerEl) {
+      const observedItems = new Set();
+      const observeOverlayItems = () => {
+        if (typeof layerEl.querySelectorAll !== "function") return;
+        for (const itemEl of layerEl.querySelectorAll(".t3-warm-embed-item")) {
+          if (observedItems.has(itemEl)) continue;
+          observedItems.add(itemEl);
+          mo.observe(itemEl, { attributes: true, attributeFilter: ["style", "data-visible"] });
+          if (ro) ro.observe(itemEl);
+        }
+      };
+      mo = new MO((records) => {
+        for (const rec of records) {
+          if (rec?.type === "childList") {
+            observeOverlayItems();
+            break;
+          }
+        }
+        scheduleMeasure();
+      });
+      observeOverlayItems();
+      mo.observe(layerEl, { childList: true });
+      if (dockElRef.current) {
+        mo.observe(dockElRef.current, { childList: true, subtree: true, characterData: true });
+      }
+    }
+    win?.addEventListener?.("resize", scheduleMeasure);
+    return () => {
+      if (rafId !== null && typeof caf === "function") caf(rafId);
+      ro?.disconnect();
+      mo?.disconnect();
+      win?.removeEventListener?.("resize", scheduleMeasure);
+    };
+  }, [layerRef, dockEl, voiceSlotRect, overlayVersion, box]);
+
+  const positioned = Boolean(dockStyle);
+  return jsx("div", {
+    ref: setRef,
+    className: "t3-composer-voice-dock",
+    "data-t3-voice-dock-slot": chatKey ?? "",
+    "data-voice-dock-active": "true",
+    "data-voice-dock-hosted": "true",
+    "data-voice-join-mode": "inset",
+    "data-positioned": positioned ? "true" : "false",
+    "data-transcript-open": transcriptOpen ? "true" : "false",
+    tabIndex: positioned ? 0 : -1,
+    "aria-hidden": positioned ? undefined : true,
+    "aria-expanded": transcriptOpen,
+    "aria-label": "Toggle live voice transcript",
+    title: transcriptOpen ? "Hide live transcript" : "Click to show live transcript",
+    style: dockStyle ?? { visibility: "hidden", pointerEvents: "none", left: 0, top: 0 },
+    onKeyDown: handleKeyDown,
+  });
+}
+
 export function ComposerWidgetSlot({
   React,
   jsx,
@@ -4075,9 +4452,18 @@ export function ComposerWidgetSlot({
   const slotElementRef = useRef(null);
   const voiceDockElementRef = useRef(null);
   const [voiceDockEl, setVoiceDockEl] = useState(null);
+  const [measuredVoiceDockWidth, setMeasuredVoiceDockWidth] = useState(136);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const closeTranscript = useCallback(() => {
     setTranscriptOpen(false);
+  }, []);
+  const toggleTranscript = useCallback(() => {
+    setTranscriptOpen((prev) => !prev);
+  }, []);
+  const handleVoiceDockWidthMeasure = useCallback((width) => {
+    if (typeof width !== "number" || !Number.isFinite(width) || width <= 0) return;
+    const clamped = Math.min(240, Math.max(64, Math.round(width)));
+    setMeasuredVoiceDockWidth((prev) => (prev === clamped ? prev : clamped));
   }, []);
   useEffect(() => {
     setTranscriptOpen(false);
@@ -4089,11 +4475,43 @@ export function ComposerWidgetSlot({
   }, [voiceDockActive]);
 
   const voiceDockRef = useCallback((el) => {
+    const prev = voiceDockElementRef.current;
     voiceDockElementRef.current = el;
-    setVoiceDockEl((prev) => (prev === el ? prev : el));
+    setVoiceDockEl((cur) => (cur === el ? cur : el));
     if (!chatKey || !voiceDockStore?.registerDockHost) return;
-    voiceDockStore.registerDockHost(chatKey, el);
+    if (el) {
+      voiceDockStore.registerDockHost(chatKey, el);
+    } else if (prev) {
+      if (typeof voiceDockStore.unregisterDockHost === "function") {
+        voiceDockStore.unregisterDockHost(chatKey, prev);
+      } else {
+        voiceDockStore.registerDockHost(chatKey, null);
+      }
+    }
   }, [chatKey, voiceDockStore]);
+
+  // Measure the natural compact width of the inline voice dock when active so
+  // Momento can reserve the exact .ast-voice-slot width when expanded.
+  useEffect(() => {
+    if (!voiceDockEl || !voiceDockActive) return undefined;
+    const readWidth = () => {
+      const natural = measureNaturalVoiceDockWidth(voiceDockEl);
+      if (natural !== null) {
+        handleVoiceDockWidthMeasure(natural);
+      }
+    };
+    readWidth();
+    const RO = globalThis.window?.ResizeObserver ?? globalThis.ResizeObserver;
+    const ro = typeof RO === "function" ? new RO(readWidth) : null;
+    if (ro) ro.observe(voiceDockEl);
+    const MO = globalThis.window?.MutationObserver ?? globalThis.MutationObserver;
+    const mo = typeof MO === "function" ? new MO(readWidth) : null;
+    if (mo) mo.observe(voiceDockEl, { childList: true, subtree: true, characterData: true });
+    return () => {
+      ro?.disconnect();
+      mo?.disconnect();
+    };
+  }, [voiceDockEl, voiceDockActive, handleVoiceDockWidthMeasure]);
 
   // Attach a native DOM click listener because the upstream dictation pill is
   // portalled into .t3-composer-voice-dock from the composer's React tree;
@@ -4295,15 +4713,23 @@ export function ComposerWidgetSlot({
   const voiceJoinMode = !voiceDockActive || !isSoleVisibleDefaultWidget
     ? "none"
     : hasExpandedWidget
-      ? "bottom"
+      ? (hostedPaneId ? "inset" : "none")
       : isDesktopViewport
         ? "side"
         : "none";
   const isVoiceJoinCandidate = voiceJoinMode !== "none";
+  const defaultWidgetVoiceSlotRect = isSoleVisibleDefaultWidget && hasExpandedWidget
+    ? (embedStateCache?.get?.(chatKey, visibleWidgets[0].widgetId)?.voiceSlotRect ?? null)
+    : null;
+  const hasReservedVoiceSlot = Boolean(defaultWidgetVoiceSlotRect);
+  const isHostedInsetVoice = Boolean(
+    hostedPaneId && voiceDockActive && voiceJoinMode === "inset" && hasReservedVoiceSlot,
+  );
   const context = {
     ...baseContext,
     voiceJoined: isVoiceJoinCandidate,
     voiceJoinMode,
+    voiceDockWidth: voiceJoinMode === "inset" ? measuredVoiceDockWidth : null,
   };
 
   const hostedDefaultWidgets = hostedPaneId
@@ -4332,6 +4758,17 @@ export function ComposerWidgetSlot({
       onCloseTranscript: closeTranscript,
       slotEl: slotElementRef.current,
       voiceDockEl,
+      insetVoiceDock: isHostedInsetVoice
+        ? {
+          active: true,
+          transcriptOpen: Boolean(voiceDockActive && transcriptOpen),
+          onToggleTranscript: toggleTranscript,
+          onCloseTranscript: closeTranscript,
+          onMeasureWidth: handleVoiceDockWidthMeasure,
+          dockWidth: measuredVoiceDockWidth,
+          voiceSlotRect: defaultWidgetVoiceSlotRect,
+        }
+        : null,
     });
   }, [
     hostedPaneId,
@@ -4351,8 +4788,13 @@ export function ComposerWidgetSlot({
     theme,
     voiceDockActive,
     voiceJoinMode,
+    isHostedInsetVoice,
+    measuredVoiceDockWidth,
+    defaultWidgetVoiceSlotRect,
     transcriptOpen,
+    toggleTranscript,
     closeTranscript,
+    handleVoiceDockWidthMeasure,
     voiceDockEl,
     pinnedWidgetIdsKey,
     openThread,
@@ -4376,8 +4818,8 @@ export function ComposerWidgetSlot({
       joinedPillWidth = cached.pillWidth;
     }
   }
-  const domVoiceJoinMode = voiceJoinMode === "bottom"
-    ? "bottom"
+  const domVoiceJoinMode = voiceJoinMode === "inset" && hasReservedVoiceSlot
+    ? "inset"
     : (voiceJoinMode === "side" && joinedPillWidth ? "side" : "none");
   const voiceJoined = domVoiceJoinMode !== "none";
 
@@ -4454,18 +4896,21 @@ export function ComposerWidgetSlot({
           : undefined,
         children: widgetChildren,
       }, "pill-widgets"),
-      jsx("div", {
-        ref: voiceDockRef,
-        className: "t3-composer-voice-dock",
-        "data-t3-voice-dock-slot": chatKey ?? "",
-        "data-voice-dock-active": voiceDockActive ? "true" : "false",
-        "data-transcript-open": voiceDockActive && transcriptOpen ? "true" : "false",
-        tabIndex: voiceDockActive ? 0 : undefined,
-        "aria-expanded": voiceDockActive ? transcriptOpen : undefined,
-        "aria-label": voiceDockActive ? "Toggle live voice transcript" : undefined,
-        title: voiceDockActive ? (transcriptOpen ? "Hide live transcript" : "Click to show live transcript") : undefined,
-        onKeyDown: handleVoiceDockKeyDown,
-      }, "voice-dock"),
+      ...(!isHostedInsetVoice
+        ? [jsx("div", {
+          ref: voiceDockRef,
+          className: "t3-composer-voice-dock",
+          "data-t3-voice-dock-slot": chatKey ?? "",
+          "data-voice-dock-active": voiceDockActive ? "true" : "false",
+          "data-voice-join-mode": domVoiceJoinMode,
+          "data-transcript-open": voiceDockActive && transcriptOpen ? "true" : "false",
+          tabIndex: voiceDockActive ? 0 : undefined,
+          "aria-expanded": voiceDockActive ? transcriptOpen : undefined,
+          "aria-label": voiceDockActive ? "Toggle live voice transcript" : undefined,
+          title: voiceDockActive ? (transcriptOpen ? "Hide live transcript" : "Click to show live transcript") : undefined,
+          onKeyDown: handleVoiceDockKeyDown,
+        }, "voice-dock")]
+        : []),
       ...(!hostedPaneId && voiceDockActive && transcriptOpen
         ? [jsx(VoiceTranscriptPopover, {
           React,

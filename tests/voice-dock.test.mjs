@@ -1181,7 +1181,7 @@ test("mo-hp8quu: ComposerWidgetSlot sets data-voice-joined only for sole collaps
     ],
   };
 
-  function renderSlot({ pinned = [], cachedState = null, voiceActive = true }) {
+  function renderSlot({ pinned = [], cachedState = null, voiceActive = true, hostedPaneId = null }) {
     const React = makeFakeReact();
     const embedStateCache = createEmbedWidgetStateCache();
     if (cachedState) {
@@ -1202,6 +1202,15 @@ test("mo-hp8quu: ComposerWidgetSlot sets data-voice-joined only for sole collaps
       unpin() {},
       toggleCollapsed() {},
     };
+    const warmEmbedRegistry = hostedPaneId
+      ? {
+          subscribePaneMapping: () => () => {},
+          getPaneIdForChat: () => hostedPaneId,
+          registerSlot() {},
+          unregisterSlot() {},
+          setPlaceholder() {},
+        }
+      : null;
     return ComposerWidgetSlot({
       React,
       jsx,
@@ -1215,6 +1224,7 @@ test("mo-hp8quu: ComposerWidgetSlot sets data-voice-joined only for sole collaps
       runtimeConfigStore,
       embedStateCache,
       voiceDockStore,
+      warmEmbedRegistry,
     });
   }
 
@@ -1236,13 +1246,43 @@ test("mo-hp8quu: ComposerWidgetSlot sets data-voice-joined only for sole collaps
     assert.equal(unjoined.props.children[0].props.style, undefined);
   }
 
-  // 3. Expanded default widget -> bottom-joined ("bottom") in native voice style, never side-joined.
-  const expanded = renderSlot({
+  // 3. Expanded default widget -> stays unjoined on draft chats (no hostedPaneId, never covers chevron),
+  // and inset-joins ("inset") on hosted panes once voiceSlotRect arrives.
+  const expandedNoRect = renderSlot({
     cachedState: { visible: true, expanded: true, height: 320, pillWidth: 248 },
     voiceActive: true,
+    hostedPaneId: "pane-1",
+  });
+  assert.equal(expandedNoRect.props["data-voice-joined"], "false");
+  assert.equal(expandedNoRect.props["data-voice-join-mode"], "none");
+
+  const expandedDraftNoHost = renderSlot({
+    cachedState: {
+      visible: true,
+      expanded: true,
+      height: 320,
+      pillWidth: 248,
+      voiceSlotRect: { left: 260, top: 284, width: 120, height: 32 },
+    },
+    voiceActive: true,
+    hostedPaneId: null,
+  });
+  assert.equal(expandedDraftNoHost.props["data-voice-joined"], "false");
+  assert.equal(expandedDraftNoHost.props["data-voice-join-mode"], "none");
+
+  const expanded = renderSlot({
+    cachedState: {
+      visible: true,
+      expanded: true,
+      height: 320,
+      pillWidth: 248,
+      voiceSlotRect: { left: 260, top: 284, width: 120, height: 32 },
+    },
+    voiceActive: true,
+    hostedPaneId: "pane-1",
   });
   assert.equal(expanded.props["data-voice-joined"], "true");
-  assert.equal(expanded.props["data-voice-join-mode"], "bottom");
+  assert.equal(expanded.props["data-voice-join-mode"], "inset");
   assert.equal(expanded.props.children[0].props.style, undefined);
 
   // 4. Pinned HTML card present alongside default widget -> NOT joined (never shrinks card).
@@ -1446,16 +1486,32 @@ test("mo-d0s0t9: ComposerWidgetSlot propagates host-viewport-gated voiceJoined w
   assert.equal(mobileUnjoined.tree.props["data-voice-joined"], "false");
   assert.equal(mobileUnjoined.tree.props.children[0].props.style, undefined);
 
-  // 4. Expanded default widget on desktop -> bottom-joined ("bottom") in native voice style.
-  const expanded = renderSlot({
+  // 4. Expanded default widget on desktop -> context requests inset immediately; DOM enters inset once voiceSlotRect is reported.
+  const expandedNoRect = renderSlot({
     voiceActive: true,
     isDesktop: true,
     cachedState: { visible: true, expanded: true, height: 320, pillWidth: 215 },
   });
+  assert.equal(expandedNoRect.registeredSlot.context.voiceJoined, true);
+  assert.equal(expandedNoRect.registeredSlot.context.voiceJoinMode, "inset");
+  assert.equal(expandedNoRect.tree.props["data-voice-joined"], "false");
+  assert.equal(expandedNoRect.tree.props["data-voice-join-mode"], "none");
+
+  const expanded = renderSlot({
+    voiceActive: true,
+    isDesktop: true,
+    cachedState: {
+      visible: true,
+      expanded: true,
+      height: 320,
+      pillWidth: 215,
+      voiceSlotRect: { left: 260, top: 284, width: 120, height: 32 },
+    },
+  });
   assert.equal(expanded.registeredSlot.context.voiceJoined, true);
-  assert.equal(expanded.registeredSlot.context.voiceJoinMode, "bottom");
+  assert.equal(expanded.registeredSlot.context.voiceJoinMode, "inset");
   assert.equal(expanded.tree.props["data-voice-joined"], "true");
-  assert.equal(expanded.tree.props["data-voice-join-mode"], "bottom");
+  assert.equal(expanded.tree.props["data-voice-join-mode"], "inset");
 
   // 5. Pinned card alongside default widget -> voiceJoined is false.
   const withPinned = renderSlot({
