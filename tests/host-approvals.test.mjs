@@ -1159,6 +1159,174 @@ test("mo-vb06ul R1: rejects ordinary questions, previews, message-mode, and unma
   assert.equal(serialised.decisionToAnswerValue.decline, "Deny");
 });
 
+test("mo-henhgu: captures Cloudwarden secret_request write/read/delete prompts into host approvals and suppresses inline Question card", () => {
+  // Exact reproduction from AppSwitcher Orchestrator screenshot (mo-henhgu).
+  const cloudwardenWrite = {
+    requestId: "req-cw-write-1",
+    responseCapability: "live",
+    questions: [
+      {
+        id: "decision",
+        header: "Question 1",
+        question:
+          "Session run-f4099e7347 asks to write 1 key(s) (APPSWITCHER_HOMEBREW_TAP_SSH_KEY_BASE64) in project appswitcher. Reason: Store newly generated ed25519 deploy key for DynacomSolutions/homebrew-tap release automation (mo-qdqvm4). Allow it once?",
+        options: [
+          {
+            label:
+              "Allow write appswitcher APPSWITCHER_HOMEBREW_TAP_SSH_KEY_BASE64 request 061f27886d06d6c250351a1d586163a4bb3c830f33fbad0cd7c3bd6394aa7ef7",
+          },
+          { label: "Deny" },
+        ],
+      },
+    ],
+  };
+
+  assert.equal(isApprovalUserInput(cloudwardenWrite), true);
+  assert.equal(filterVisibleUserInputs([cloudwardenWrite], true).length, 0);
+  assert.equal(filterVisibleUserInputs([cloudwardenWrite], false).length, 1);
+
+  const serialised = serialiseApprovalUserInput(cloudwardenWrite, {
+    chatKey: "hq0:appswitcher-orch",
+    environmentId: "hq0",
+    threadId: "appswitcher-orch",
+    threadTitle: "AppSwitcher Orchestrator",
+    canOperate: true,
+  });
+  assert.ok(serialised);
+  assert.equal(serialised.item.requestKind, "permission");
+  assert.equal(serialised.item.title, "Permission approval");
+  assert.equal(serialised.item.options.length, 2);
+  assert.equal(serialised.item.options[0].decision, "accept");
+  assert.equal(serialised.item.options[1].decision, "decline");
+  assert.equal(
+    serialised.decisionToAnswerValue.accept,
+    "Allow write appswitcher APPSWITCHER_HOMEBREW_TAP_SSH_KEY_BASE64 request 061f27886d06d6c250351a1d586163a4bb3c830f33fbad0cd7c3bd6394aa7ef7",
+  );
+  assert.equal(serialised.decisionToAnswerValue.decline, "Deny");
+
+  // Variant without "Session ... asks to" still matches via scoped action-grant request-<hex> option + Deny.
+  const cloudwardenReadActionOnly = {
+    requestId: "req-cw-read-2",
+    responseCapability: "live",
+    questions: [
+      {
+        id: "decision",
+        header: "Question 1",
+        question: "Grant access to MY_API_KEY in project demo?",
+        options: [
+          { label: "Allow read demo MY_API_KEY request abcdef1234" },
+          { label: "Deny" },
+        ],
+      },
+    ],
+  };
+  assert.equal(isApprovalUserInput(cloudwardenReadActionOnly), true);
+  assert.equal(filterVisibleUserInputs([cloudwardenReadActionOnly], true).length, 0);
+
+  // Cloudwarden delete prompt also matches cleanly.
+  const cloudwardenDelete = {
+    requestId: "req-cw-delete-3",
+    responseCapability: "live",
+    questions: [
+      {
+        id: "decision",
+        header: "Question 1",
+        question: "Session run-99aa88 asks to delete 1 key(s) (OLD_TOKEN) in project demo. Allow it once?",
+        options: [
+          { label: "Allow delete demo OLD_TOKEN request 9876543210abcdef" },
+          { label: "Deny" },
+        ],
+      },
+    ],
+  };
+  assert.equal(isApprovalUserInput(cloudwardenDelete), true);
+  assert.equal(filterVisibleUserInputs([cloudwardenDelete], true).length, 0);
+
+  // R1 M1: Ordinary questions with "asks to", "allow once", or unscoped "Allow read/write/Approve update"
+  // options must NOT be misclassified as approvals.
+  const nonApprovalQuestions = [
+    {
+      requestId: "fp-issue-asks-create",
+      responseCapability: "live",
+      questions: [{
+        id: "q1",
+        header: "Question 1",
+        question: "The issue asks to create a new endpoint. Should I include tests?",
+        options: [{ label: "Yes, include tests" }, { label: "No, endpoint only" }],
+      }],
+    },
+    {
+      requestId: "fp-ticket-asks-delete",
+      responseCapability: "live",
+      questions: [{
+        id: "q1",
+        header: "Question 1",
+        question: "The ticket asks to delete the legacy table. How should I proceed?",
+        options: [{ label: "Yes, drop it now" }, { label: "Allow a grace period" }, { label: "No, keep it" }],
+      }],
+    },
+    {
+      requestId: "fp-rate-limiter-allow-once",
+      responseCapability: "live",
+      questions: [{
+        id: "q1",
+        header: "Question 1",
+        question: "Should the rate limiter allow once per minute or block?",
+        options: [{ label: "Yes, once per minute" }, { label: "No, block" }],
+      }],
+    },
+    {
+      requestId: "fp-proxy-read-replicas",
+      responseCapability: "live",
+      questions: [{
+        id: "q1",
+        header: "Question 1",
+        question: "How should the proxy treat replica traffic?",
+        options: [{ label: "Allow read replicas" }, { label: "Deny" }],
+      }],
+    },
+    {
+      requestId: "fp-default-role-policy",
+      responseCapability: "live",
+      questions: [{
+        id: "q1",
+        header: "Question 1",
+        question: "Default role policy?",
+        options: [{ label: "Allow write for all members" }, { label: "Deny" }],
+      }],
+    },
+    {
+      requestId: "fp-rollout-design",
+      responseCapability: "live",
+      questions: [{
+        id: "q1",
+        header: "Question 1",
+        question: "Is this rollout design right?",
+        options: [{ label: "Approve update strategy" }, { label: "Reject" }],
+      }],
+    },
+  ];
+  for (const candidate of nonApprovalQuestions) {
+    assert.equal(isApprovalUserInput(candidate), false, `Expected ${candidate.requestId} to stay in native drawer`);
+    assert.equal(filterVisibleUserInputs([candidate], true).length, 1);
+  }
+
+  // R1 Minor 3: Guard against ReDoS on pathological whitespace-padded option labels.
+  const redosCandidate = {
+    requestId: "fp-redos-spaces",
+    responseCapability: "live",
+    questions: [{
+      id: "q1",
+      header: "Question 1",
+      question: "Proceed?",
+      options: [{ label: `allow 1${" ".repeat(100000)}x` }, { label: "Deny" }],
+    }],
+  };
+  const t0 = performance.now();
+  assert.equal(isApprovalUserInput(redosCandidate), false);
+  assert.ok(performance.now() - t0 < 50, "isApprovalUserInput must complete in linear/bounded time");
+});
+
 test("mo-c7idxc: extractProjectionApprovals extracts pending approvals and bridged userInputs from thread projections", () => {
   const instant = { epochMilliseconds: Date.parse("2026-12-25T19:45:00.000Z") };
   const projection = {
