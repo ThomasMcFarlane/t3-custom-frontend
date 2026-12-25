@@ -140,8 +140,8 @@ def main(argv=None):
         '...r.collapsed&&n!==nn&&!trialDraftKeys.has(n)&&!trialOrchestratorGroupsByKey.get(n)?.hasDraftDescendant?{hidden:!0}:{}',
     )
     replace_once(
-        'if(mr!==null&&e.section===`active`)continue;',
-        'if(mr!==null&&trialEverythingExpanded&&e.section===`active`)continue;',
+        'if(mr!==null&&e.section===`active`)continue;e.hidden||a.push(t(wr.get(e.key),e.section))',
+        'if(mr!==null&&trialEverythingExpanded&&e.section===`active`)continue;{const trialThread=wr.get(e.key)??qn.find(x=>RX(x)===e.key);e.hidden||!trialThread||a.push(t(trialThread,e.section))}',
     )
     replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",[...trialDraftKeys].sort().join(","),trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...trialVisibleChildKeys(g.visibleChildren)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.order),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),JSON.stringify(trialSections.sectionSortModes),...yo.slice(1)].join(`\\0`)')
     replace_once('let Do=Eo.join(`:`)', 'let Do=[[...trialDraftKeys].sort().join(","),trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideWhenEmpty),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),JSON.stringify(trialSections.sectionSortModes),...Eo].join(`:`)')
