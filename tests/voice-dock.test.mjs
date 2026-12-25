@@ -1236,9 +1236,22 @@ test("mo-hp8quu: ComposerWidgetSlot sets data-voice-joined only for sole collaps
     assert.equal(unjoined.props.children[0].props.style, undefined);
   }
 
-  // 3. Expanded default widget -> inset-joined ("inset") in native voice style, never side-joined or ultra-wide bottom bar.
-  const expanded = renderSlot({
+  // 3. Expanded default widget -> stays unjoined in DOM until voiceSlotRect arrives, then inset-joined ("inset").
+  const expandedNoRect = renderSlot({
     cachedState: { visible: true, expanded: true, height: 320, pillWidth: 248 },
+    voiceActive: true,
+  });
+  assert.equal(expandedNoRect.props["data-voice-joined"], "false");
+  assert.equal(expandedNoRect.props["data-voice-join-mode"], "none");
+
+  const expanded = renderSlot({
+    cachedState: {
+      visible: true,
+      expanded: true,
+      height: 320,
+      pillWidth: 248,
+      voiceSlotRect: { left: 260, top: 284, width: 120, height: 32 },
+    },
     voiceActive: true,
   });
   assert.equal(expanded.props["data-voice-joined"], "true");
@@ -1446,11 +1459,27 @@ test("mo-d0s0t9: ComposerWidgetSlot propagates host-viewport-gated voiceJoined w
   assert.equal(mobileUnjoined.tree.props["data-voice-joined"], "false");
   assert.equal(mobileUnjoined.tree.props.children[0].props.style, undefined);
 
-  // 4. Expanded default widget on desktop -> inset-joined ("inset") in native voice style.
-  const expanded = renderSlot({
+  // 4. Expanded default widget on desktop -> context requests inset immediately; DOM enters inset once voiceSlotRect is reported.
+  const expandedNoRect = renderSlot({
     voiceActive: true,
     isDesktop: true,
     cachedState: { visible: true, expanded: true, height: 320, pillWidth: 215 },
+  });
+  assert.equal(expandedNoRect.registeredSlot.context.voiceJoined, true);
+  assert.equal(expandedNoRect.registeredSlot.context.voiceJoinMode, "inset");
+  assert.equal(expandedNoRect.tree.props["data-voice-joined"], "false");
+  assert.equal(expandedNoRect.tree.props["data-voice-join-mode"], "none");
+
+  const expanded = renderSlot({
+    voiceActive: true,
+    isDesktop: true,
+    cachedState: {
+      visible: true,
+      expanded: true,
+      height: 320,
+      pillWidth: 215,
+      voiceSlotRect: { left: 260, top: 284, width: 120, height: 32 },
+    },
   });
   assert.equal(expanded.registeredSlot.context.voiceJoined, true);
   assert.equal(expanded.registeredSlot.context.voiceJoinMode, "inset");

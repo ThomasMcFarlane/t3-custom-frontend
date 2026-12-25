@@ -693,10 +693,15 @@ export function enrichHostApprovalsWithContext(approvals, context = {}) {
 
 export function normaliseVoiceSlotRect(raw) {
   if (!raw || typeof raw !== "object") return null;
-  const left = Number(raw.left);
-  const top = Number(raw.top);
-  const width = Number(raw.width);
-  const height = Number(raw.height);
+  const { left, top, width, height } = raw;
+  if (
+    typeof left !== "number"
+    || typeof top !== "number"
+    || typeof width !== "number"
+    || typeof height !== "number"
+  ) {
+    return null;
+  }
   if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(width) || !Number.isFinite(height)) {
     return null;
   }
@@ -1727,6 +1732,7 @@ export function createWarmEmbedHostRegistry() {
       onCloseTranscript = null,
       slotEl = null,
       voiceDockEl = null,
+      insetVoiceDock = null,
     } = {},
   ) {
     if (!paneId) return;
@@ -1744,6 +1750,7 @@ export function createWarmEmbedHostRegistry() {
       onCloseTranscript: typeof onCloseTranscript === "function" ? onCloseTranscript : null,
       slotEl: slotEl ?? null,
       voiceDockEl: voiceDockEl ?? null,
+      insetVoiceDock: insetVoiceDock && typeof insetVoiceDock === "object" ? insetVoiceDock : null,
     });
     notify();
   }
@@ -3956,11 +3963,40 @@ export function VoiceTranscriptPopover({
   });
 }
 
+export function measureNaturalVoiceDockWidth(dockEl) {
+  if (!dockEl) return null;
+  const children = dockEl.children;
+  if (!children || children.length === 0) return null;
+  let totalWidth = 0;
+  let visibleCount = 0;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (!child) continue;
+    const sw = typeof child.scrollWidth === "number" && Number.isFinite(child.scrollWidth) ? child.scrollWidth : 0;
+    const innerSw = child.firstElementChild
+      && typeof child.firstElementChild.scrollWidth === "number"
+      && Number.isFinite(child.firstElementChild.scrollWidth)
+      ? child.firstElementChild.scrollWidth
+      : 0;
+    const rw = typeof child.getBoundingClientRect === "function"
+      ? (Number.isFinite(child.getBoundingClientRect()?.width) ? child.getBoundingClientRect().width : 0)
+      : 0;
+    const w = Math.max(sw, innerSw, rw);
+    if (w > 0) {
+      totalWidth += w;
+      visibleCount += 1;
+    }
+  }
+  if (visibleCount === 0 || totalWidth <= 0) return null;
+  const gapWidth = Math.max(0, visibleCount - 1) * 6;
+  const padded = Math.ceil(totalWidth + gapWidth + 8);
+  return Math.min(240, Math.max(64, padded));
+}
+
 export function computeInsetVoiceDockStyle({
   overlayRect = null,
   layerRect = null,
   voiceSlotRect = null,
-  dockWidth = 136,
 } = {}) {
   if (!overlayRect || !layerRect) return null;
   const oWidth = Number(overlayRect.width);
@@ -3968,48 +4004,27 @@ export function computeInsetVoiceDockStyle({
   if (!Number.isFinite(oWidth) || !Number.isFinite(oHeight) || oWidth <= 0 || oHeight <= 0) {
     return null;
   }
+  const slot = normaliseVoiceSlotRect(voiceSlotRect);
+  if (!slot) {
+    return null;
+  }
   const oLeft = (Number.isFinite(overlayRect.left) ? overlayRect.left : 0)
     - (Number.isFinite(layerRect.left) ? layerRect.left : 0);
   const oTop = (Number.isFinite(overlayRect.top) ? overlayRect.top : 0)
     - (Number.isFinite(layerRect.top) ? layerRect.top : 0);
-  const oBottom = (Number.isFinite(layerRect.bottom) ? layerRect.bottom : 0)
-    - (Number.isFinite(overlayRect.bottom) ? overlayRect.bottom : 0);
   const round2 = (v) => Math.round(v * 100) / 100;
 
-  const slot = normaliseVoiceSlotRect(voiceSlotRect);
-  if (slot) {
-    const clampedSlotLeft = Math.max(0, Math.min(Math.max(0, oWidth - 16), slot.left));
-    const clampedSlotTop = Math.max(0, Math.min(Math.max(0, oHeight - 16), slot.top));
-    const maxW = Math.max(64, Math.min(oWidth - clampedSlotLeft - 4, slot.width + 8));
-    const clampedH = Math.max(24, Math.min(36, slot.height));
-    return {
-      left: `${round2(oLeft + clampedSlotLeft)}px`,
-      top: `${round2(oTop + clampedSlotTop)}px`,
-      bottom: "auto",
-      height: `${round2(clampedH)}px`,
-      maxWidth: `${round2(maxW)}px`,
-    };
-  }
-
-  // Fallback when Momento has not emitted voiceSlotRect yet:
-  // Momento's .ast-tabs footer strip is width: min(100%, 420px) centered at the
-  // bottom 36px of the overlay, with the 24px collapse chevron (.ast-chev) plus
-  // right padding (~34px total) at its right edge. Place the compact voice dock
-  // directly to the left of the chevron inside that 36px bar.
-  const tabsWidth = Math.min(oWidth, 420);
-  const tabsRightInOverlay = (oWidth + tabsWidth) / 2;
-  const chevronReserve = 34;
-  const maxUsableWidth = Math.max(64, tabsWidth - chevronReserve - 8);
-  const compactWidth = Number.isFinite(dockWidth) && dockWidth > 0
-    ? Math.max(64, Math.min(dockWidth, maxUsableWidth))
-    : Math.min(136, maxUsableWidth);
-  const insetLeft = Math.max(4, tabsRightInOverlay - chevronReserve - compactWidth);
+  const clampedH = Math.max(1, Math.min(36, oHeight, slot.height));
+  const clampedW = Math.max(1, Math.min(oWidth, slot.width));
+  const clampedSlotLeft = Math.max(0, Math.min(Math.max(0, oWidth - clampedW), slot.left));
+  const clampedSlotTop = Math.max(0, Math.min(Math.max(0, oHeight - clampedH), slot.top));
+  const maxW = Math.max(1, Math.min(oWidth - clampedSlotLeft, clampedW));
   return {
-    left: `${round2(oLeft + insetLeft)}px`,
-    top: "auto",
-    bottom: `${round2(Math.max(0, oBottom))}px`,
-    height: "36px",
-    maxWidth: `${round2(maxUsableWidth)}px`,
+    left: `${round2(oLeft + clampedSlotLeft)}px`,
+    top: `${round2(oTop + clampedSlotTop)}px`,
+    bottom: "auto",
+    height: `${round2(clampedH)}px`,
+    maxWidth: `${round2(maxW)}px`,
   };
 }
 
@@ -4109,21 +4124,15 @@ function HostedInsetVoiceDock({
         return;
       }
 
-      let currentDockWidth = dockWidth;
-      if (dockElRef.current && typeof dockElRef.current.getBoundingClientRect === "function") {
-        const dRect = dockElRef.current.getBoundingClientRect();
-        if (dRect && Number.isFinite(dRect.width) && dRect.width > 0) {
-          const clamped = Math.min(240, Math.max(64, Math.round(dRect.width)));
-          currentDockWidth = clamped;
-          onMeasureWidthRef.current?.(clamped);
-        }
+      const naturalWidth = measureNaturalVoiceDockWidth(dockElRef.current);
+      if (naturalWidth !== null) {
+        onMeasureWidthRef.current?.(naturalWidth);
       }
 
       const next = computeInsetVoiceDockStyle({
         overlayRect,
         layerRect: lRect,
         voiceSlotRect,
-        dockWidth: currentDockWidth,
       });
       setDockStyle((prev) => (
         prev && next
@@ -4194,6 +4203,9 @@ function HostedInsetVoiceDock({
       });
       observeOverlayItems();
       mo.observe(layerEl, { childList: true });
+      if (dockElRef.current) {
+        mo.observe(dockElRef.current, { childList: true, subtree: true, characterData: true });
+      }
     }
     win?.addEventListener?.("resize", scheduleMeasure);
     return () => {
@@ -4202,8 +4214,9 @@ function HostedInsetVoiceDock({
       mo?.disconnect();
       win?.removeEventListener?.("resize", scheduleMeasure);
     };
-  }, [layerRef, dockEl, voiceSlotRect, dockWidth, overlayVersion, box]);
+  }, [layerRef, dockEl, voiceSlotRect, overlayVersion, box]);
 
+  const positioned = Boolean(dockStyle);
   return jsx("div", {
     ref: setRef,
     className: "t3-composer-voice-dock",
@@ -4211,12 +4224,14 @@ function HostedInsetVoiceDock({
     "data-voice-dock-active": "true",
     "data-voice-dock-hosted": "true",
     "data-voice-join-mode": "inset",
+    "data-positioned": positioned ? "true" : "false",
     "data-transcript-open": transcriptOpen ? "true" : "false",
-    tabIndex: 0,
+    tabIndex: positioned ? 0 : -1,
+    "aria-hidden": positioned ? undefined : true,
     "aria-expanded": transcriptOpen,
     "aria-label": "Toggle live voice transcript",
     title: transcriptOpen ? "Hide live transcript" : "Click to show live transcript",
-    style: dockStyle ?? undefined,
+    style: dockStyle ?? { visibility: "hidden", pointerEvents: "none", left: 0, top: 0 },
     onKeyDown: handleKeyDown,
   });
 }
@@ -4457,19 +4472,21 @@ export function ComposerWidgetSlot({
   useEffect(() => {
     if (!voiceDockEl || !voiceDockActive) return undefined;
     const readWidth = () => {
-      if (typeof voiceDockEl.getBoundingClientRect !== "function") return;
-      const rect = voiceDockEl.getBoundingClientRect();
-      if (rect && Number.isFinite(rect.width) && rect.width > 0) {
-        handleVoiceDockWidthMeasure(rect.width);
+      const natural = measureNaturalVoiceDockWidth(voiceDockEl);
+      if (natural !== null) {
+        handleVoiceDockWidthMeasure(natural);
       }
     };
     readWidth();
     const RO = globalThis.window?.ResizeObserver ?? globalThis.ResizeObserver;
-    if (typeof RO !== "function") return undefined;
-    const ro = new RO(readWidth);
-    ro.observe(voiceDockEl);
+    const ro = typeof RO === "function" ? new RO(readWidth) : null;
+    if (ro) ro.observe(voiceDockEl);
+    const MO = globalThis.window?.MutationObserver ?? globalThis.MutationObserver;
+    const mo = typeof MO === "function" ? new MO(readWidth) : null;
+    if (mo) mo.observe(voiceDockEl, { childList: true, subtree: true, characterData: true });
     return () => {
-      ro.disconnect();
+      ro?.disconnect();
+      mo?.disconnect();
     };
   }, [voiceDockEl, voiceDockActive, handleVoiceDockWidthMeasure]);
 
@@ -4678,10 +4695,13 @@ export function ComposerWidgetSlot({
         ? "side"
         : "none";
   const isVoiceJoinCandidate = voiceJoinMode !== "none";
-  const isHostedInsetVoice = Boolean(hostedPaneId && voiceDockActive && voiceJoinMode === "inset");
   const defaultWidgetVoiceSlotRect = isSoleVisibleDefaultWidget && hasExpandedWidget
     ? (embedStateCache?.get?.(chatKey, visibleWidgets[0].widgetId)?.voiceSlotRect ?? null)
     : null;
+  const hasReservedVoiceSlot = Boolean(defaultWidgetVoiceSlotRect);
+  const isHostedInsetVoice = Boolean(
+    hostedPaneId && voiceDockActive && voiceJoinMode === "inset" && hasReservedVoiceSlot,
+  );
   const context = {
     ...baseContext,
     voiceJoined: isVoiceJoinCandidate,
@@ -4775,7 +4795,7 @@ export function ComposerWidgetSlot({
       joinedPillWidth = cached.pillWidth;
     }
   }
-  const domVoiceJoinMode = voiceJoinMode === "inset"
+  const domVoiceJoinMode = voiceJoinMode === "inset" && hasReservedVoiceSlot
     ? "inset"
     : (voiceJoinMode === "side" && joinedPillWidth ? "side" : "none");
   const voiceJoined = domVoiceJoinMode !== "none";
