@@ -724,12 +724,10 @@ export function createSplitWorkspace({
         const activeEl = document.activeElement ?? null;
         if (!activeEl || String(activeEl.tagName || "").toUpperCase() !== "IFRAME") return false;
         if (!root.current?.contains?.(activeEl)) return false;
-        const directPane = typeof activeEl.closest === "function"
-          ? activeEl.closest("[data-t3-split-chat]")
-          : null;
-        const key = directPane?.dataset?.t3SplitChat
-          ?? directPane?.getAttribute?.("data-t3-split-chat")
-          ?? null;
+        if (typeof activeEl.closest === "function" && activeEl.closest("[data-t3-warm-embed-chat]")) {
+          return false;
+        }
+        const key = findSplitChatKeyForElement(activeEl);
         if (!key || key === layout.active || !findLeaf(layout.tree, key)) return false;
         activate(key);
         return true;

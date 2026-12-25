@@ -2069,7 +2069,6 @@ export function handleEmbedWidgetMessage(event, {
       );
       return true;
     }
-    onUserInteract?.("open_right_panel", data);
     const rawUrl = typeof data.url === "string" && data.url.trim() ? data.url.trim() : null;
     const rawPath = typeof data.path === "string" && data.path.trim() ? data.path.trim() : null;
     let href = null;
@@ -2146,6 +2145,7 @@ export function handleEmbedWidgetMessage(event, {
         error = err?.message || "open_right_panel failed";
       }
     }
+    onUserInteract?.("open_right_panel", data);
     safePostToEmbed(
       iframeWindow,
       widgetOrigin,
@@ -3338,7 +3338,7 @@ export function WarmComposerEmbedLayer({
     }, [isPaneActive, hasActivate, paneId, chatKey]);
   }
   const handleEmbedUserInteract = useCallback(() => {
-    if (!isPaneActive) return;
+    if (!isPaneActive || !isIframeFocusedInContainer(layerRef.current)) return;
     onActivateRef.current?.();
   }, [isPaneActive]);
   const showHostedTranscript = Boolean(isPaneActive && slotMatchesChat && slot.transcriptOpen);

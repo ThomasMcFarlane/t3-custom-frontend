@@ -549,3 +549,81 @@ test("mo-myngw2: EmbedWidgetFrame triggers onUserInteract on live expanded toggl
     globalThis.window = origWindow;
   }
 });
+
+test("mo-myngw2 R1: WarmComposerEmbedLayer blocks delayed widget_state collapse and delayed send_message when focus has moved back to Pane A", () => {
+  const origWindow = globalThis.window;
+  const origDocument = globalThis.document;
+  const fakeWindow = {
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const iframeB = { tagName: "IFRAME", isConnected: true };
+  const composerA = { tagName: "TEXTAREA", isConnected: true };
+  const layerEl = {
+    contains: (el) => el === iframeB,
+  };
+  const fakeDoc = { activeElement: composerA };
+  globalThis.window = fakeWindow;
+  globalThis.document = fakeDoc;
+
+  let activated = 0;
+  try {
+    const fakeReact = {
+      useCallback: (fn) => fn,
+      useEffect: () => {},
+      useRef: (initial) => ({ current: initial }),
+      useSyncExternalStore: (_sub, getSnap) => getSnap(),
+    };
+    const runtimeConfigStore = {
+      subscribe: () => () => {},
+      getSnapshot: () => [
+        {
+          widgetId: "momento-feed",
+          kind: "url",
+          title: "Momento",
+          url: "https://momento.example.test/embed/pinned-feed",
+          height: 44,
+        },
+      ],
+    };
+
+    const tree = WarmComposerEmbedLayer({
+      React: fakeReact,
+      jsx: (type, props, key) => ({ type, props, key }),
+      paneId: "second",
+      chatKey: "env:pane-2",
+      paneVisible: true,
+      modalOpen: false,
+      box: { x: 50, y: 0, width: 50, height: 100 },
+      onActivate: () => {
+        activated += 1;
+      },
+      warmEmbedRegistry: createWarmEmbedHostRegistry(),
+      runtimeConfigStore,
+      themeStore: createThemeStore(),
+      embedStateCache: createEmbedWidgetStateCache(),
+    });
+    tree.props.ref.current = layerEl;
+    const overlayItem = tree.props.children[0];
+    const onUserInteract = overlayItem.props.onUserInteract;
+    assert.equal(typeof onUserInteract, "function");
+
+    // 1. Late collapse (e.g. 220ms after user clicked back to Pane A composer) must NOT steal active pane.
+    fakeDoc.activeElement = composerA;
+    onUserInteract("widget_state_toggle");
+    assert.equal(activated, 0, "delayed collapse must not steal active pane when focus is in Pane A");
+
+    // 2. Late send_message (API response after user returned to Pane A composer) must NOT steal active pane.
+    onUserInteract("t3:send_message");
+    assert.equal(activated, 0, "delayed send_message must not steal active pane when focus is in Pane A");
+
+    // 3. When Pane B's iframe actually holds focus (e.g. direct iframe-A -> iframe-B click), activation succeeds.
+    fakeDoc.activeElement = iframeB;
+    onUserInteract("widget_state_toggle");
+    onUserInteract("approval_decision");
+    assert.equal(activated, 2, "focused Pane B iframe interactions still activate Pane B");
+  } finally {
+    globalThis.window = origWindow;
+    globalThis.document = origDocument;
+  }
+});
