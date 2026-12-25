@@ -89,6 +89,8 @@ def patch_pending(patch, add_module):
         ("let fe=Y(de),pe;return t[81]!==z||t[82]!==R||t[83]!==N",
          "let fe=Y(de),pe;"
          "const trialCanOperate=Ni(r,Xi);"
+         "useRegisterGlobalApprovalResponders(Z,{respondToApproval:p,respondToUserInput:g,"
+         "canOperateEnv:envId=>Boolean(envId&&He(envId,`orchestration:operate`))});"
          "usePublishThreadApprovals(Z,{chatKey:trialChatKey,environmentId:r,threadId:i,"
          "approvals:F,respondingRequestIds:T,userInputs:I,userInputRespondingRequestIds:O,"
          "canOperate:Boolean(r&&trialCanOperate),onRespond:V,onRespondUserInput:U});"
@@ -114,7 +116,8 @@ def patch_pending(patch, add_module):
          "(0,$.jsx)($.Fragment,{children:[trialChildBridge,trialPillHandlesApprovals?null:o]})}"),
     ], prefix='import {useTrialPendingTarget,watchTrialOpenCards,prioritizeTrialQuestion,'
     'focusTrialQuestion,trialQuestionKey} from "./trial-pending-requests.js";\n'
-    'import {filterVisibleUserInputs,useHostApprovalsReady,usePublishThreadApprovals,TrialChildApprovalsBridge}'
+    'import {filterVisibleUserInputs,useHostApprovalsReady,usePublishThreadApprovals,'
+    'useRegisterGlobalApprovalResponders,TrialChildApprovalsBridge}'
     ' from "./host-approvals.mjs";\n')
 
     patch("ReadOnlyThreadTimeline", [

@@ -8,13 +8,16 @@ import {
   buildApprovalResultMessage,
   buildHostApprovalsMessage,
   createHostApprovalsStore,
+  extractProjectionApprovals,
   filterVisibleUserInputs,
   isApprovalUserInput,
   isHostApprovalsReadyMessage,
   serialiseApprovalUserInput,
   serialiseHostApproval,
   usePublishThreadApprovals,
+  useRegisterGlobalApprovalResponders,
 } from "../src/host-approvals.mjs";
+import { createTrialPendingAtom } from "../src/pending-requests.js";
 import {
   ComposerWidgetSlot,
   createEmbedWidgetStateCache,
@@ -1153,4 +1156,407 @@ test("mo-vb06ul R1: rejects ordinary questions, previews, message-mode, and unma
   // Raw untrimmed opt.value is preserved verbatim.
   assert.equal(serialised.decisionToAnswerValue.accept, "  Allow 16G  ");
   assert.equal(serialised.decisionToAnswerValue.decline, "Deny");
+});
+
+test("mo-c7idxc: extractProjectionApprovals extracts pending approvals and bridged userInputs from thread projections", () => {
+  const instant = { epochMilliseconds: Date.parse("2026-12-25T19:45:00.000Z") };
+  const projection = {
+    thread: { id: "t-worker", title: "Fix banner mark identity" },
+    runtimeRequests: [
+      {
+        id: "req-cmd-1",
+        kind: "command",
+        status: "pending",
+        createdAt: instant,
+        responseCapability: { type: "live", supportsFeedback: true },
+      },
+      {
+        id: "req-resolved",
+        kind: "command",
+        status: "resolved",
+        createdAt: instant,
+        responseCapability: { type: "live" },
+      },
+      {
+        id: "req-internal",
+        kind: "auth_refresh",
+        status: "pending",
+        createdAt: instant,
+        responseCapability: { type: "live" },
+      },
+      {
+        id: "req-kw-1",
+        kind: "user_input",
+        status: "pending",
+        createdAt: "2026-12-25T19:46:00.000Z",
+        responseCapability: { type: "live" },
+      },
+    ],
+    turnItems: [
+      {
+        type: "approval_request",
+        requestId: "req-cmd-1",
+        prompt: "git push origin main",
+        reason: "Push release tag",
+      },
+      {
+        type: "user_input_request",
+        requestId: "req-kw-1",
+        questions: [
+          {
+            id: "ssh_approval",
+            header: "Keywarden T3 SSH approval v1",
+            question: "Approve SSH to eu4?",
+            options: [
+              { label: "Approve this exact SSH request" },
+              { label: "Refuse this exact SSH request" },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const extracted = extractProjectionApprovals(projection);
+  assert.equal(extracted.approvals.length, 1);
+  assert.equal(extracted.approvals[0].requestId, "req-cmd-1");
+  assert.equal(extracted.approvals[0].detail, "git push origin main");
+  assert.equal(extracted.approvals[0].reason, "Push release tag");
+  assert.equal(extracted.approvals[0].supportsFeedback, true);
+  assert.equal(extracted.approvals[0].createdAt, "2026-12-25T19:45:00.000Z");
+
+  assert.equal(extracted.userInputs.length, 1);
+  assert.equal(extracted.userInputs[0].requestId, "req-kw-1");
+  assert.equal(isApprovalUserInput(extracted.userInputs[0]), true);
+});
+
+test("mo-c7idxc: background thread approvals roll up into Inbox across environments and resolve via global RPC responders while preserving non-Inbox isolation", async () => {
+  const store = createHostApprovalsStore();
+
+  // Minimal reactive atom harness matching createTrialPendingAtom's interface.
+  const values = new Map();
+  const makeAtom = (init) => {
+    const atom = typeof init === "function" ? { derive: init } : { value: init };
+    if (!atom.derive) values.set(atom, init);
+    return atom;
+  };
+  const get = (atom) => (atom.derive ? atom.derive(get) : values.get(atom));
+  const registry = { set: (atom, v) => values.set(atom, v) };
+
+  const projections = new Map([
+    [
+      "hq1:t-bg-cmd",
+      {
+        projection: {
+          thread: { id: "t-bg-cmd", title: "Fix mo-c26ud9: copied banner mark identity" },
+          runtimeRequests: [
+            {
+              id: "req-bg-cmd",
+              kind: "command",
+              status: "pending",
+              createdAt: "2026-12-25T19:40:00.000Z",
+              responseCapability: { type: "live", supportsFeedback: true },
+            },
+          ],
+          turnItems: [
+            {
+              type: "approval_request",
+              requestId: "req-bg-cmd",
+              prompt: "npm run deploy",
+              reason: "Deploy staging build",
+            },
+          ],
+          messages: [],
+          runs: [],
+        },
+      },
+    ],
+    [
+      "hq0:t-bg-kw",
+      {
+        projection: {
+          thread: { id: "t-bg-kw", title: "Inspect eu4 logs" },
+          runtimeRequests: [
+            {
+              id: "req-bg-kw",
+              kind: "user_input",
+              status: "pending",
+              createdAt: "2026-12-25T19:41:00.000Z",
+              responseCapability: { type: "live" },
+            },
+          ],
+          turnItems: [
+            {
+              type: "user_input_request",
+              requestId: "req-bg-kw",
+              questions: [
+                {
+                  id: "ssh_decision",
+                  header: "Keywarden T3 SSH approval v1",
+                  question: "Approve SSH to eu4?",
+                  options: [
+                    { label: "Approve this exact SSH request" },
+                    { label: "Refuse this exact SSH request" },
+                  ],
+                },
+              ],
+            },
+          ],
+          messages: [],
+          runs: [],
+        },
+      },
+    ],
+  ]);
+
+  const shellsAtom = makeAtom([
+    {
+      id: "t-inbox",
+      environmentId: "hq0",
+      title: "Inbox",
+      source: { archivedAt: null, pendingRuntimeRequest: null },
+    },
+    {
+      id: "t-bg-cmd",
+      environmentId: "hq1",
+      title: "Fix mo-c26ud9: copied banner mark identity",
+      source: {
+        archivedAt: null,
+        pendingRuntimeRequest: { id: "req-bg-cmd", kind: "command", createdAt: "2026-12-25T19:40:00.000Z" },
+      },
+    },
+    {
+      id: "t-bg-kw",
+      environmentId: "hq0",
+      title: "Inspect eu4 logs",
+      source: {
+        archivedAt: null,
+        pendingRuntimeRequest: { id: "req-bg-kw", kind: "user_input", createdAt: "2026-12-25T19:41:00.000Z" },
+      },
+    },
+    {
+      id: "t-archived",
+      environmentId: "hq0",
+      title: "Archived thread",
+      source: {
+        archivedAt: "2026-12-25T18:00:00.000Z",
+        pendingRuntimeRequest: { id: "req-archived", kind: "command", createdAt: "2026-12-25T18:00:00.000Z" },
+      },
+    },
+  ]);
+  const connectedIdsAtom = makeAtom(["hq0", "hq1"]);
+  const knownIdsAtom = makeAtom(["hq0", "hq1"]);
+  const detailAtom = (ref) => makeAtom(projections.get(`${ref.environmentId}:${ref.threadId}`) ?? null);
+
+  const pendingAtom = createTrialPendingAtom(
+    makeAtom,
+    registry,
+    shellsAtom,
+    connectedIdsAtom,
+    detailAtom,
+    knownIdsAtom,
+    null,
+    null,
+    store,
+  );
+  get(pendingAtom);
+  // Flush scheduled microtask that publishes global approvals into hostApprovalsStore.
+  await Promise.resolve();
+
+  // Register global RPC responders as ChatView does.
+  const approvalRpcCalls = [];
+  const userInputRpcCalls = [];
+  let allowHq1 = true;
+  const responderToken = Symbol("chat-view");
+  store.registerGlobalResponders(responderToken, {
+    respondToApproval: async (args) => {
+      approvalRpcCalls.push(args);
+      return { _tag: "Success" };
+    },
+    respondToUserInput: async (args) => {
+      userInputRpcCalls.push(args);
+      return { _tag: "Success" };
+    },
+    canOperateEnv: (envId) => (envId === "hq1" ? allowHq1 : true),
+  });
+
+  // Inbox gets both background approvals; normal thread/project scopes do NOT.
+  const inboxList = store.getApprovalsForScope("hq0:t-inbox", "inbox");
+  assert.equal(inboxList.length, 2);
+  assert.deepEqual(
+    inboxList.map((a) => a.requestId),
+    ["req-bg-cmd", "req-bg-kw"],
+  );
+  assert.equal(store.getApprovalsForScope("hq0:t-other", "thread").length, 0);
+  assert.equal(store.getApprovalsForScope("hq0:t-other", "project").length, 0);
+
+  // Strict non-Inbox isolation: a normal thread frame cannot resolve a foreign approval.
+  const isolatedDenied = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t-other",
+    owningScope: "thread",
+    targetChatKey: "hq1:t-bg-cmd",
+    requestId: "req-bg-cmd",
+    decision: "accept",
+  });
+  assert.equal(isolatedDenied.ok, false);
+  assert.equal(approvalRpcCalls.length, 0);
+
+  // Target thread mismatch is rejected even in Inbox.
+  const mismatch = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t-inbox",
+    owningScope: "inbox",
+    targetChatKey: "hq0:wrong-thread",
+    requestId: "req-bg-cmd",
+    decision: "accept",
+  });
+  assert.equal(mismatch.ok, false);
+  assert.match(mismatch.error, /mismatch/i);
+
+  // When canOperateEnv returns false for hq1, canRespond flips false and submit fails closed.
+  allowHq1 = false;
+  assert.equal(
+    store.getApprovalsForScope("hq0:t-inbox", "inbox").find((a) => a.requestId === "req-bg-cmd").canRespond,
+    false,
+  );
+  const noPerm = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t-inbox",
+    owningScope: "inbox",
+    targetChatKey: "hq1:t-bg-cmd",
+    requestId: "req-bg-cmd",
+    decision: "accept",
+  });
+  assert.equal(noPerm.ok, false);
+  allowHq1 = true;
+
+  // Inbox resolves the unmounted hq1 command approval via global respondToApproval RPC.
+  const cmdResult = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t-inbox",
+    owningScope: "inbox",
+    targetChatKey: "hq1:t-bg-cmd",
+    requestId: "req-bg-cmd",
+    decision: "acceptForSession",
+  });
+  assert.equal(cmdResult.ok, true);
+  assert.deepEqual(approvalRpcCalls, [
+    {
+      environmentId: "hq1",
+      input: {
+        threadId: "t-bg-cmd",
+        requestId: "req-bg-cmd",
+        decision: "acceptForSession",
+      },
+    },
+  ]);
+
+  // Inbox resolves the unmounted hq0 Keywarden SSH bridged userInput via global respondToUserInput RPC.
+  const kwResult = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t-inbox",
+    owningScope: "inbox",
+    targetChatKey: "hq0:t-bg-kw",
+    requestId: "req-bg-kw",
+    decision: "accept",
+  });
+  assert.equal(kwResult.ok, true);
+  assert.deepEqual(userInputRpcCalls, [
+    {
+      environmentId: "hq0",
+      input: {
+        threadId: "t-bg-kw",
+        requestId: "req-bg-kw",
+        answers: { ssh_decision: "Approve this exact SSH request" },
+      },
+    },
+  ]);
+
+  // Deduplication: if a mounted thread also publishes req-bg-cmd, Inbox shows it once
+  // and prefers the mounted thread's live responder.
+  const liveCalls = [];
+  store.publishThreadApprovals(
+    "hq1:t-bg-cmd",
+    [
+      serialiseHostApproval(
+        { requestId: "req-bg-cmd", requestKind: "command", detail: "npm run deploy", responseCapability: "live" },
+        { chatKey: "hq1:t-bg-cmd", environmentId: "hq1", threadId: "t-bg-cmd", source: "thread", canOperate: true },
+      ),
+    ],
+    async (reqId, dec) => {
+      liveCalls.push({ reqId, dec });
+      return { _tag: "Success" };
+    },
+  );
+  const deduped = store.getApprovalsForScope("hq0:t-inbox", "inbox");
+  assert.equal(deduped.filter((a) => a.requestId === "req-bg-cmd").length, 1);
+  assert.equal(deduped.find((a) => a.requestId === "req-bg-cmd").source, "thread");
+  const liveResult = await store.submitApprovalDecision({
+    owningChatKey: "hq0:t-inbox",
+    owningScope: "inbox",
+    targetChatKey: "hq1:t-bg-cmd",
+    requestId: "req-bg-cmd",
+    decision: "accept",
+  });
+  assert.equal(liveResult.ok, true);
+  assert.deepEqual(liveCalls, [{ reqId: "req-bg-cmd", dec: "accept" }]);
+
+  store.unregisterGlobalResponders(responderToken);
+});
+
+test("mo-c7idxc: handleEmbedWidgetMessage forwards inbox scope for cross-thread approval decisions", async () => {
+  const store = createHostApprovalsStore();
+  const calls = [];
+  store.publishGlobalApprovals([
+    {
+      item: serialiseHostApproval(
+        { requestId: "req-inbox-1", requestKind: "command", detail: "kubectl apply", responseCapability: "live" },
+        {
+          chatKey: "hq1:t-cluster",
+          environmentId: "hq1",
+          threadId: "t-cluster",
+          threadTitle: "Cluster deploy",
+          source: "global",
+          canOperate: true,
+        },
+      ),
+      bridged: null,
+    },
+  ]);
+  store.registerGlobalResponders(Symbol("test"), {
+    respondToApproval: async (args) => {
+      calls.push(args);
+      return { _tag: "Success" };
+    },
+  });
+
+  const posted = [];
+  const iframeWin = { postMessage(msg, origin) { posted.push({ msg, origin }); } };
+
+  const handled = handleEmbedWidgetMessage(
+    {
+      source: iframeWin,
+      origin: "https://momento.example.test",
+      data: {
+        protocol: WIDGET_PROTOCOL,
+        type: "t3:approval_decision",
+        requestId: "req-inbox-1",
+        chatKey: "hq1:t-cluster",
+        decision: "accept",
+      },
+    },
+    {
+      iframeWindow: iframeWin,
+      widgetOrigin: "https://momento.example.test",
+      widgetId: "momento-questions",
+      chatKey: "hq0:t-inbox",
+      scope: "inbox",
+      allowHostApprovals: true,
+      hostApprovalsStore: store,
+    },
+  );
+  assert.equal(handled, true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].environmentId, "hq1");
+  assert.equal(calls[0].input.threadId, "t-cluster");
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].msg.type, "t3:approval_result");
+  assert.equal(posted[0].msg.ok, true);
 });

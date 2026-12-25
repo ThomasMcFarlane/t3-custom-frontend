@@ -2,6 +2,12 @@ import {
   getWidgetAttentionStore,
   setHostThreadIdResolver,
 } from "./widget-attention.mjs";
+import {
+  extractProjectionApprovals,
+  getHostApprovalsStore,
+  serialiseApprovalUserInput,
+  serialiseHostApproval,
+} from "./host-approvals.mjs";
 
 const labels = {
   approval: "Approval",
@@ -408,6 +414,7 @@ export function createTrialPendingAtom(
   knownIdsAtom,
   attentionStore = getWidgetAttentionStore(),
   projectsAtom = null,
+  hostApprovalsStore = getHostApprovalsStore(),
 ) {
   const openCards = new Map();
   const openCardsAtom = makeAtom(empty);
@@ -482,6 +489,22 @@ export function createTrialPendingAtom(
     else openCards.delete(token);
     registry.set(openCardsAtom, [...openCards.values()].flat());
   };
+  let pendingGlobalApprovals = null;
+  let globalApprovalsScheduled = false;
+  const scheduleGlobalApprovalsPublish = (entries) => {
+    if (!hostApprovalsStore || typeof hostApprovalsStore.publishGlobalApprovals !== "function") return;
+    pendingGlobalApprovals = entries;
+    if (globalApprovalsScheduled) return;
+    globalApprovalsScheduled = true;
+    scheduleMicrotask(() => {
+      globalApprovalsScheduled = false;
+      const latest = pendingGlobalApprovals;
+      pendingGlobalApprovals = null;
+      if (latest !== null) {
+        hostApprovalsStore.publishGlobalApprovals(latest);
+      }
+    });
+  };
   let previous = [];
   const pendingAtom = makeAtom(get => {
     const connected = new Set(get(connectedIdsAtom));
@@ -552,6 +575,7 @@ export function createTrialPendingAtom(
       previous.filter(request => request.kind !== "widget_attention"),
       request => request.threadKey,
     );
+    const globalApprovalEntries = [];
     for (const [key, thread] of watched) {
       const projection = get(detailAtom(thread.ref))?.projection;
       if (!projection) {
@@ -561,12 +585,33 @@ export function createTrialPendingAtom(
         if (thread.source) {
           for (const request of previousByThread.get(key) ?? empty) requests.set(request.key, request);
         }
+      } else {
+        const extracted = extractProjectionApprovals(projection);
+        const threadTitle = projection?.thread?.title ?? thread.title ?? null;
+        const baseMeta = {
+          chatKey: key,
+          environmentId: thread.ref.environmentId,
+          threadId: thread.ref.threadId,
+          threadTitle,
+          source: "global",
+          canOperate: true,
+          isResponding: false,
+        };
+        for (const approval of extracted.approvals) {
+          const item = serialiseHostApproval(approval, baseMeta);
+          if (item) globalApprovalEntries.push({ item, bridged: null });
+        }
+        for (const userInput of extracted.userInputs) {
+          const bridged = serialiseApprovalUserInput(userInput, baseMeta);
+          if (bridged) globalApprovalEntries.push({ item: bridged.item, bridged });
+        }
       }
       for (const request of readThreadRequests(thread, projection).values()) {
         const scoped = scopedRequest(request, thread.ref, thread.title);
         requests.set(scoped.key, scoped);
       }
     }
+    scheduleGlobalApprovalsPublish(globalApprovalEntries);
     const metadataMap = getThreadMetadataMap();
     const projectById = buildProjectMap(projectsAtom ? get(projectsAtom) : null);
     const liveOrchestratorsByProjectId = new Map();
