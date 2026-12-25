@@ -22,7 +22,7 @@ const APPROVAL_KIND_LABELS = Object.freeze({
 // an access, secret, resource, or permission approval (Keywarden SSH approvals,
 // agent-resource raise prompts, Cloudwarden secret_request, MCP allow-access).
 const APPROVAL_PROMPT_TITLE_RE =
-  /\b(keywarden|cloudwarden|agent-resource|ssh approval|command approval|host approval|allow access|secret[_\s-]?request|raise\s+(?:limit|quota|memory|ram|cpu|disk)|permission\s+(?:request|prompt|approval))\b/i;
+  /\b(keywarden|cloudwarden|agent-resource|ssh approval|command approval|host approval|allow access|secret[_\s-]?request|raise\s+(?:limit|quota|memory|ram|cpu|disk)|permission\s+(?:request|prompt|approval)|asks\s+to\s+(?:read|write|delete|rotate|create|update|access|run|execute|connect|modify|raise)|allow\s+(?:it\s+)?once)\b/i;
 
 const APPROVAL_OPTION_POSITIVE_RE =
   /^\s*(?:always\s+)?(?:approve|allow|grant|permit|accept|yes)\b/i;
@@ -32,10 +32,12 @@ const APPROVAL_OPTION_SESSION_RE =
   /\b(always|for\s+this\s+session|for\s+session|remember|persist)\b/i;
 
 // Concise two-option fallback when a prompt omits tool names (e.g. "Allow 16G" / "Deny",
-// "Allow access" / "Deny", "Approve" / "Refuse"), excluding broad policy/design questions
-// such as "Allow all" / "Deny all" or 3-option design approvals.
+// "Allow access" / "Deny", "Approve" / "Refuse", or Cloudwarden "Allow write <project> <key> ..."),
+// excluding broad policy/design questions such as "Allow all" / "Deny all" or 3-option design approvals.
 const CONCISE_APPROVE_OPTION_RE =
   /^\s*(?:allow|approve|grant|permit)(?:\s+(?:access|once|this|request|command|\d+(?:\.\d+)?\s*(?:[kmgt]i?b?|[kmgt]|%|mb|gb|tb|mib|gib|tib)?))?\s*$/i;
+const ACTION_APPROVE_OPTION_RE =
+  /^\s*(?:allow|approve|grant|permit)\s+(?:read|write|delete|rotate|create|update|access|ssh|exec|run|command|secret|key|this\s+exact)\b/i;
 const CONCISE_DENY_OPTION_RE =
   /^\s*(?:deny|refuse|decline|reject)(?:\s+(?:access|this|request|command))?\s*$/i;
 
@@ -133,9 +135,12 @@ export function isApprovalUserInput(userInput) {
     return true;
   }
 
-  // Concise two-option fallback for toolless resource/access prompts (e.g. "Allow 16G" / "Deny").
+  // Concise two-option fallback for toolless resource/access/secret prompts (e.g. "Allow 16G" / "Deny",
+  // "Allow write appswitcher KEY request ..." / "Deny").
   if (mapped.length === 2) {
-    const concisePos = mapped.some((entry) => CONCISE_APPROVE_OPTION_RE.test(entry.label));
+    const concisePos = mapped.some(
+      (entry) => CONCISE_APPROVE_OPTION_RE.test(entry.label) || ACTION_APPROVE_OPTION_RE.test(entry.label),
+    );
     const conciseNeg = mapped.some((entry) => CONCISE_DENY_OPTION_RE.test(entry.label));
     return concisePos && conciseNeg;
   }

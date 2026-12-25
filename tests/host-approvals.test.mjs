@@ -1159,6 +1159,71 @@ test("mo-vb06ul R1: rejects ordinary questions, previews, message-mode, and unma
   assert.equal(serialised.decisionToAnswerValue.decline, "Deny");
 });
 
+test("mo-henhgu: captures Cloudwarden secret_request write/read/delete prompts into host approvals and suppresses inline Question card", () => {
+  // Exact reproduction from AppSwitcher Orchestrator screenshot (mo-henhgu).
+  const cloudwardenWrite = {
+    requestId: "req-cw-write-1",
+    responseCapability: "live",
+    questions: [
+      {
+        id: "decision",
+        header: "Question 1",
+        question:
+          "Session run-f4099e7347 asks to write 1 key(s) (APPSWITCHER_HOMEBREW_TAP_SSH_KEY_BASE64) in project appswitcher. Reason: Store newly generated ed25519 deploy key for DynacomSolutions/homebrew-tap release automation (mo-qdqvm4). Allow it once?",
+        options: [
+          {
+            label:
+              "Allow write appswitcher APPSWITCHER_HOMEBREW_TAP_SSH_KEY_BASE64 request 061f27886d06d6c250351a1d586163a4bb3c830f33fbad0cd7c3bd6394aa7ef7",
+          },
+          { label: "Deny" },
+        ],
+      },
+    ],
+  };
+
+  assert.equal(isApprovalUserInput(cloudwardenWrite), true);
+  assert.equal(filterVisibleUserInputs([cloudwardenWrite], true).length, 0);
+  assert.equal(filterVisibleUserInputs([cloudwardenWrite], false).length, 1);
+
+  const serialised = serialiseApprovalUserInput(cloudwardenWrite, {
+    chatKey: "hq0:appswitcher-orch",
+    environmentId: "hq0",
+    threadId: "appswitcher-orch",
+    threadTitle: "AppSwitcher Orchestrator",
+    canOperate: true,
+  });
+  assert.ok(serialised);
+  assert.equal(serialised.item.requestKind, "permission");
+  assert.equal(serialised.item.title, "Permission approval");
+  assert.equal(serialised.item.options.length, 2);
+  assert.equal(serialised.item.options[0].decision, "accept");
+  assert.equal(serialised.item.options[1].decision, "decline");
+  assert.equal(
+    serialised.decisionToAnswerValue.accept,
+    "Allow write appswitcher APPSWITCHER_HOMEBREW_TAP_SSH_KEY_BASE64 request 061f27886d06d6c250351a1d586163a4bb3c830f33fbad0cd7c3bd6394aa7ef7",
+  );
+  assert.equal(serialised.decisionToAnswerValue.decline, "Deny");
+
+  // Variant without "asks to" or "Allow it once" still matches via scoped action-grant option + Deny.
+  const cloudwardenReadActionOnly = {
+    requestId: "req-cw-read-2",
+    responseCapability: "live",
+    questions: [
+      {
+        id: "decision",
+        header: "Question 1",
+        question: "Grant access to MY_API_KEY in project demo?",
+        options: [
+          { label: "Allow read demo MY_API_KEY request abcdef1234" },
+          { label: "Deny" },
+        ],
+      },
+    ],
+  };
+  assert.equal(isApprovalUserInput(cloudwardenReadActionOnly), true);
+  assert.equal(filterVisibleUserInputs([cloudwardenReadActionOnly], true).length, 0);
+});
+
 test("mo-c7idxc: extractProjectionApprovals extracts pending approvals and bridged userInputs from thread projections", () => {
   const instant = { epochMilliseconds: Date.parse("2026-12-25T19:45:00.000Z") };
   const projection = {
