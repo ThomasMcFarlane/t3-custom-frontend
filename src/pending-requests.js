@@ -92,13 +92,24 @@ function getShellDirectParentKeys(thread) {
     if (typeof delegated === "string") {
       const trimmed = delegated.trim();
       if (!trimmed) return;
-      if (trimmed.includes(":")) {
+      const isBarePrefixedThreadId = trimmed.startsWith("mcp:") || trimmed.startsWith("thread:");
+      if (isBarePrefixedThreadId) {
+        add(thread?.environmentId, trimmed);
+        if (!seen.has(trimmed)) {
+          seen.add(trimmed);
+          keys.push(trimmed);
+        }
+      } else if (trimmed.includes(":")) {
         if (!seen.has(trimmed)) {
           seen.add(trimmed);
           keys.push(trimmed);
         }
       } else {
         add(thread?.environmentId, trimmed);
+        if (!seen.has(trimmed)) {
+          seen.add(trimmed);
+          keys.push(trimmed);
+        }
       }
       return;
     }
@@ -116,7 +127,13 @@ function getShellDirectParentKeys(thread) {
     thread?.lineage?.delegatedFrom,
     thread?.source?.lineage?.delegatedFrom,
   ];
-  for (const candidate of delegatedCandidates) addDelegated(candidate);
+  let delegatedEnvFallback = null;
+  for (const candidate of delegatedCandidates) {
+    if (candidate && typeof candidate === "object" && !delegatedEnvFallback) {
+      delegatedEnvFallback = candidate.environmentId ?? candidate.parentEnvironmentId ?? null;
+    }
+    addDelegated(candidate);
+  }
   const lineageCandidates = [
     thread?.lineage,
     thread?.source?.lineage,
@@ -126,7 +143,7 @@ function getShellDirectParentKeys(thread) {
   for (const lineage of lineageCandidates) {
     if (lineage && typeof lineage === "object" && lineage.parentThreadId) {
       add(
-        lineage.parentEnvironmentId ?? thread?.environmentId,
+        lineage.parentEnvironmentId ?? delegatedEnvFallback ?? thread?.environmentId,
         lineage.parentThreadId,
       );
     }
@@ -619,6 +636,7 @@ export function createTrialPendingAtom(
           id: thread.id,
           title: thread.title,
           source: thread.source,
+          settledOverride: thread.settledOverride,
           hasPendingApprovals: Boolean(thread.hasPendingApprovals),
           hasPendingUserInput: Boolean(thread.hasPendingUserInput),
         });
@@ -628,36 +646,44 @@ export function createTrialPendingAtom(
     for (const key of archived) watched.delete(key);
     const cardsByThread = Map.groupBy(visibleCards, card => card.threadKey);
     const previousByThread = Map.groupBy(
-      previous.filter(request => request.kind !== "widget_attention"),
+      previous.filter((request) => (
+        request.kind !== "widget_attention"
+        && !request.synthetic
+        && !String(request.id ?? "").startsWith("shell-pending:")
+      )),
       request => request.threadKey,
     );
     const globalApprovalEntries = [];
     for (const [key, thread] of watched) {
       const projection = get(detailAtom(thread.ref))?.projection;
+      const threadReqs = readThreadRequests(thread, projection);
       if (!projection) {
         for (const card of cardsByThread.get(key) ?? empty) requests.set(card.key, card);
-        // The thread data restarts after a reconnect. Keep the last known requests
-        // while the thread still exists, until its data returns.
+        // The thread data restarts after a reconnect. Keep the last known real requests
+        // while the thread still exists, until its data returns (never restore synthetic flags).
         if (thread.source) {
           for (const request of previousByThread.get(key) ?? empty) requests.set(request.key, request);
         }
-        // If a shell advertises pending approval/input flags before its projection loads
-        // and no prior request is cached, synthesize a transient entry so it surfaces in
-        // Pending (or under its keepPendingInGroup orchestrator) instead of flashing in Everything else.
+        // If an unsettled shell advertises pending approval/input flags before its projection loads
+        // and no real request is present, synthesize a transient entry rebuilt purely from live flags.
         const hasFlagPending = Boolean(thread.hasPendingApprovals || thread.hasPendingUserInput);
         if (
           hasFlagPending
-          && !thread.source?.pendingRuntimeRequest
+          && !isShellSettled(thread)
+          && threadReqs.size === 0
           && !(previousByThread.get(key)?.length)
           && !(cardsByThread.get(key)?.length)
         ) {
           const fallbackKind = thread.hasPendingApprovals ? "approval" : "question";
           const fallbackTs = shellTimestamp(thread) || 0;
-          const synthetic = scopedRequest(
-            { id: `shell-pending:${fallbackKind}`, kind: fallbackKind, createdAt: fallbackTs },
-            thread.ref,
-            thread.title ?? thread.id,
-          );
+          const synthetic = {
+            ...scopedRequest(
+              { id: `shell-pending:${fallbackKind}`, kind: fallbackKind, createdAt: fallbackTs },
+              thread.ref,
+              thread.title ?? thread.id,
+            ),
+            synthetic: true,
+          };
           requests.set(synthetic.key, synthetic);
         }
       } else {
@@ -681,7 +707,7 @@ export function createTrialPendingAtom(
           if (bridged) globalApprovalEntries.push({ item: bridged.item, bridged });
         }
       }
-      for (const request of readThreadRequests(thread, projection).values()) {
+      for (const request of threadReqs.values()) {
         const scoped = scopedRequest(request, thread.ref, thread.title);
         requests.set(scoped.key, scoped);
       }
@@ -704,7 +730,11 @@ export function createTrialPendingAtom(
       if (!isShellOrchestrator(shell)) continue;
       const pid = shell?.projectId ?? shell?.source?.projectId ?? null;
       const pidStr = pid !== null && pid !== undefined && String(pid) ? String(pid) : null;
-      const proj = pidStr ? projectById.get(pidStr) : null;
+      const proj = pidStr
+        ? ((shell?.environmentId ? projectById.get(`${shell.environmentId}:${pidStr}`) : null)
+          ?? projectById.get(pidStr)
+          ?? null)
+        : null;
       if (proj?.isScratch === true) continue;
       const tokens = collectShellProjectTokens(shell, projectById, metadataMap.get(k));
       const orgRepoTokens = [];
@@ -1057,6 +1087,11 @@ export function selectPendingThread(thread) {
 // Guard against settling a thread that still has an open Momento question or pending user question.
 export function hasOpenPendingQuestion(refOrKey) {
   if (!refOrKey) return false;
+  const isRealQuestion = (item) => (
+    !item?.synthetic
+    && !String(item?.id ?? "").startsWith("shell-pending:")
+    && (item.kind === "widget_attention" || item.kind === "question")
+  );
   if (typeof refOrKey === "object") {
     const envId = refOrKey.environmentId;
     const threadId = refOrKey.threadId ?? refOrKey.id;
@@ -1064,12 +1099,11 @@ export function hasOpenPendingQuestion(refOrKey) {
     return latestRequests.some((item) =>
       item.ref?.environmentId === envId
       && item.ref?.threadId === threadId
-      && (item.kind === "widget_attention" || item.kind === "question"));
+      && isRealQuestion(item));
   }
   if (typeof refOrKey !== "string") return false;
   return latestRequests.some((item) =>
-    item.threadKey === refOrKey
-    && (item.kind === "widget_attention" || item.kind === "question"));
+    item.threadKey === refOrKey && isRealQuestion(item));
 }
 
 function requestSummary(requests) {

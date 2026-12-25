@@ -2512,5 +2512,32 @@ test("mo-6do47f: pending atom preserves shell hasPendingUserInput/hasPendingAppr
   const second = registry.get(pendingAtom);
   assert.equal(second.some((r) => r.threadKey === "hq1:orch-gamma" && r.kind === "widget_attention"), true);
   assert.equal(second.some((r) => r.threadKey === "hq0:mcp:launch:g-1" && r.kind === "question"), true);
+
+  // M2: Synthetic shell-pending entry must NOT trigger hasOpenPendingQuestion (never blocks settle).
+  assert.equal(hasOpenPendingQuestion("hq0:mcp:launch:g-1"), false);
+  assert.equal(hasOpenPendingQuestion({ environmentId: "hq0", threadId: "mcp:launch:g-1" }), false);
+  // Real widget_attention rolled up to hq1:orch-gamma DOES block settle.
+  assert.equal(hasOpenPendingQuestion("hq1:orch-gamma"), true);
+
+  // M2: Flipping hasPendingUserInput from true -> false clears synthetic entry immediately (no ghost).
+  registry.set(shellsAtom, [
+    ...registry.get(shellsAtom).map((s) => (
+      s.id === "mcp:launch:g-1" ? { ...s, hasPendingUserInput: false } : s
+    )),
+    // Settled thread with stale hasPendingUserInput flag must NOT get a synthetic entry.
+    {
+      environmentId: "hq0",
+      id: "mcp:launch:g-settled-flag",
+      title: "Settled with stale flag",
+      projectId: "proj-gamma-hq0",
+      hasPendingUserInput: true,
+      settledOverride: "settled",
+      updatedAt: 4000,
+      source: { archivedAt: null, settledOverride: "settled" },
+    },
+  ]);
+  const third = registry.get(pendingAtom);
+  assert.equal(third.some((r) => r.threadKey === "hq0:mcp:launch:g-1"), false, "synthetic flag entry clears when flag flips off");
+  assert.equal(third.some((r) => r.threadKey === "hq0:mcp:launch:g-settled-flag"), false, "settled thread gets no synthetic entry");
   pendingAtom.dispose?.();
 });
