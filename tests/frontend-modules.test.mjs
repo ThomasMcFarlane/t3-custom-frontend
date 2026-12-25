@@ -39,6 +39,7 @@ import {
   getVisibleCustomGroupEntries,
   hideWhenEmptyKey,
   isBuiltInSectionId,
+  isForkThread,
   sectionVisibilityMenuItems,
   setHideSectionWhenEmpty,
   setKeepPendingInGroup,
@@ -7232,4 +7233,420 @@ test("mo-a0bnxm: cross-node delegated and same-project workers nest under their 
       `cross-node delegated and project workers must nest under DisplayTap Orchestrator (expanded=${expanded})`,
     );
   }
+});
+
+test("mo-6do47f: cross-node delegatedFrom shapes, canonical repo matching with partial metadata, and keepPendingInGroup stability", () => {
+  const orch = {
+    environmentId: "hq1",
+    id: "orch-alpha",
+    title: "Alpha Orchestrator",
+    projectId: "proj-alpha-hq1",
+    updatedAt: 9500,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const projects = [
+    {
+      id: "proj-alpha-hq1",
+      environmentId: "hq1",
+      name: "Alpha",
+      workspaceRoot: "/home/Storage/Projects/repositories/ExampleOrg/Alpha",
+    },
+  ];
+  // 1. Metadata-nested delegatedFrom object with parentEnvironmentId / parentThreadId.
+  const workerMetaObj = {
+    environmentId: "hq0",
+    id: "mcp:launch:w-meta",
+    title: "Meta delegated worker",
+    parentThreadId: null,
+    metadata: { delegatedFrom: { parentEnvironmentId: "hq1", parentThreadId: "orch-alpha" } },
+    updatedAt: 9000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  // 2. Lineage-nested delegatedFrom string "envId:threadId".
+  const workerLineageStr = {
+    environmentId: "hq0",
+    id: "mcp:launch:w-lineage",
+    title: "Lineage string worker",
+    parentThreadId: null,
+    lineage: { delegatedFrom: "hq1:orch-alpha" },
+    updatedAt: 8900,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  // 3. Inline repo/worktree metadata on remote node with no project entry on hq0.
+  const workerRepoOnly = {
+    environmentId: "hq0",
+    id: "mcp:launch:w-repo",
+    title: "Repo-only remote worker",
+    projectId: "proj-alpha-hq0",
+    parentThreadId: null,
+    repo: "ExampleOrg/Alpha.git",
+    updatedAt: 8800,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  // 4. Remote worker with shell input-required flag but empty raw pendingKeys set.
+  const workerPendingFlag = {
+    environmentId: "hq0",
+    id: "mcp:launch:w-input",
+    title: "Input-required remote worker",
+    projectId: "proj-alpha-hq0",
+    parentThreadId: null,
+    delegatedFrom: { environmentId: "hq1", threadId: "orch-alpha" },
+    hasPendingUserInput: true,
+    updatedAt: 8700,
+    archivedAt: null,
+    settledOverride: null,
+  };
+
+  // Without keepPendingInGroup: non-pending workers nest under Alpha Orchestrator,
+  // and pending worker (provided by pendingAtom via pendingKeys) surfaces in Pending (never Everything else).
+  const resDefault = partitionSidebarThreads({
+    active: [orch, workerMetaObj, workerLineageStr, workerRepoOnly, workerPendingFlag],
+    working: [],
+    allThreads: [orch, workerMetaObj, workerLineageStr, workerRepoOnly, workerPendingFlag],
+    projects,
+    connectedEnvironmentIds: ["hq0", "hq1"],
+    pendingKeys: new Set(["hq0:mcp:launch:w-input"]),
+    customGroups: {
+      groups: [{ id: "orchestrators", name: "Orchestrators", expanded: false, keepPendingInGroup: false }],
+      assignments: { "hq1:orch-alpha": "orchestrators" },
+    },
+    sectionOrder: ["pending", "custom:orchestrators", "working", "everything", "snoozed", "settled"],
+  });
+  assert.deepEqual(resDefault.active.map((t) => t.id), []);
+  assert.equal(resDefault.pendingKeys.has("hq1:orch-alpha"), true);
+  assert.deepEqual(
+    (resDefault.orchestratorGroupsByKey.get("hq1:orch-alpha")?.children ?? []).map((c) => c.thread.id).sort(),
+    ["mcp:launch:w-input", "mcp:launch:w-lineage", "mcp:launch:w-meta", "mcp:launch:w-repo"],
+  );
+
+  // With keepPendingInGroup: Alpha Orchestrator stays in its custom group and keeps its
+  // pending cross-node worker nested underneath it instead of flashing in Everything else.
+  const resKeep = partitionSidebarThreads({
+    active: [orch, workerMetaObj, workerLineageStr, workerRepoOnly, workerPendingFlag],
+    working: [],
+    allThreads: [orch, workerMetaObj, workerLineageStr, workerRepoOnly, workerPendingFlag],
+    projects,
+    connectedEnvironmentIds: ["hq0", "hq1"],
+    pendingKeys: new Set(["hq0:mcp:launch:w-input"]),
+    customGroups: {
+      groups: [{ id: "orchestrators", name: "Orchestrators", expanded: false, keepPendingInGroup: true }],
+      assignments: { "hq1:orch-alpha": "orchestrators" },
+    },
+    sectionOrder: ["pending", "custom:orchestrators", "working", "everything", "snoozed", "settled"],
+  });
+  assert.deepEqual(resKeep.active.map((t) => t.id), []);
+  assert.equal(resKeep.pendingKeys.has("hq0:mcp:launch:w-input"), false);
+  assert.deepEqual(
+    (resKeep.customGroupThreads.get("orchestrators") ?? []).map((e) => e.key),
+    ["hq1:orch-alpha"],
+  );
+  assert.equal(resKeep.customGroupThreads.get("orchestrators")[0].isPending, true);
+  assert.deepEqual(
+    (resKeep.orchestratorGroupsByKey.get("hq1:orch-alpha")?.children ?? []).map((c) => c.thread.id).sort(),
+    ["mcp:launch:w-input", "mcp:launch:w-lineage", "mcp:launch:w-meta", "mcp:launch:w-repo"],
+  );
+});
+
+test("mo-6do47f: cross-node pending project worker without delegatedFrom retains keepPendingInGroup via canonical repo name", () => {
+  const orch = {
+    environmentId: "hq1",
+    id: "orch-beta",
+    title: "Beta Orchestrator",
+    projectId: "proj-beta-hq1",
+    updatedAt: 9500,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const projects = [
+    {
+      id: "proj-beta-hq1",
+      environmentId: "hq1",
+      name: "Beta",
+      workspaceRoot: "/home/Storage/Projects/repositories/ExampleOrg/Beta",
+    },
+    {
+      id: "proj-beta-hq0",
+      environmentId: "hq0",
+      name: "Beta",
+      workspaceRoot: "/home/Storage/Projects/repositories/ExampleOrg/Beta",
+    },
+  ];
+  const remotePendingWorker = {
+    environmentId: "hq0",
+    id: "mcp:launch:b-1",
+    title: "Remote Beta worker",
+    projectId: "proj-beta-hq0",
+    parentThreadId: null,
+    updatedAt: 9000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const result = partitionSidebarThreads({
+    active: [orch, remotePendingWorker],
+    working: [],
+    allThreads: [orch, remotePendingWorker],
+    projects,
+    connectedEnvironmentIds: ["hq0", "hq1"],
+    pendingKeys: new Set(["hq0:mcp:launch:b-1"]),
+    customGroups: {
+      groups: [{ id: "orchestrators", name: "Orchestrators", expanded: true, keepPendingInGroup: true }],
+      assignments: { "hq1:orch-beta": "orchestrators" },
+    },
+    sectionOrder: ["pending", "custom:orchestrators", "working", "everything", "snoozed", "settled"],
+  });
+  assert.deepEqual(result.active.map((t) => t.id), []);
+  assert.equal(result.pendingKeys.has("hq0:mcp:launch:b-1"), false);
+  assert.equal(result.customGroupThreads.get("orchestrators")[0].key, "hq1:orch-beta");
+  assert.equal(result.customGroupThreads.get("orchestrators")[0].isPending, true);
+  assert.deepEqual(
+    (result.orchestratorGroupsByKey.get("hq1:orch-beta")?.children ?? []).map((c) => c.thread.id),
+    ["mcp:launch:b-1"],
+  );
+});
+
+test("mo-6do47f R1: M1 no vanishing flagged thread, M3 no cross-org nesting, M4 no cwd subfolder hijack, M5 bare mcp:launch parent, metadata fork", () => {
+  // M1: Shell with hasPendingApprovals=true but NOT in pendingKeys (e.g. auth_refresh / disconnected / loaded empty projection)
+  // must stay visible in active ("Everything else") instead of vanishing.
+  const orphanFlagged = {
+    environmentId: "hq0",
+    id: "mcp:launch:orphan-1",
+    title: "Unowned flagged thread",
+    projectId: "proj-orphan",
+    hasPendingApprovals: true,
+    updatedAt: 5000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const m1Res = partitionSidebarThreads({
+    active: [orphanFlagged],
+    allThreads: [orphanFlagged],
+    projects: [],
+    connectedEnvironmentIds: ["hq0"],
+    pendingKeys: new Set(),
+  });
+  assert.deepEqual(m1Res.active.map((t) => t.id), ["mcp:launch:orphan-1"]);
+  assert.equal(m1Res.pendingKeys.has("hq0:mcp:launch:orphan-1"), false);
+
+  // M3: Worker with repo OrgB/api must NEVER nest under OrgA/api Orchestrator.
+  const orchOrgA = {
+    environmentId: "hq1",
+    id: "orch-orga-api",
+    title: "api Orchestrator",
+    projectId: "proj-orga-api",
+    repo: "OrgA/api",
+    updatedAt: 9000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const workerOrgB = {
+    environmentId: "hq0",
+    id: "mcp:launch:orgb-worker",
+    title: "OrgB worker",
+    projectId: "proj-orgb-api",
+    repo: "OrgB/api",
+    updatedAt: 8500,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const m3Res = partitionSidebarThreads({
+    active: [orchOrgA, workerOrgB],
+    allThreads: [orchOrgA, workerOrgB],
+    projects: [
+      { id: "proj-orga-api", environmentId: "hq1", name: "api", workspaceRoot: "/home/Storage/Projects/repositories/OrgA/api" },
+      { id: "proj-orgb-api", environmentId: "hq0", name: "api", workspaceRoot: "/home/Storage/Projects/repositories/OrgB/api" },
+    ],
+    connectedEnvironmentIds: ["hq0", "hq1"],
+    pendingKeys: new Set(),
+  });
+  assert.deepEqual(m3Res.active.map((t) => t.id), ["orch-orga-api", "mcp:launch:orgb-worker"]);
+  assert.deepEqual(m3Res.orchestratorGroupsByKey.get("hq1:orch-orga-api")?.children ?? [], []);
+
+  // M4: Alpha worker on hq0 with cwd .../Alpha/docs must nest under Alpha Orchestrator on hq1,
+  // NOT under an unrelated Docs Orchestrator on hq0.
+  const alphaOrch = {
+    environmentId: "hq1",
+    id: "orch-alpha",
+    title: "Alpha Orchestrator",
+    projectId: "proj-alpha-hq1",
+    updatedAt: 9200,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const docsOrch = {
+    environmentId: "hq0",
+    id: "orch-docs",
+    title: "Docs Orchestrator",
+    projectId: "proj-docs-hq0",
+    updatedAt: 9100,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const alphaWorkerInDocsCwd = {
+    environmentId: "hq0",
+    id: "mcp:launch:alpha-docs",
+    title: "Edit Alpha docs",
+    projectId: "proj-alpha-hq0",
+    workspaceRoot: "/home/Storage/Projects/repositories/.worktrees/OrgA/task-1/Alpha",
+    cwd: "/home/Storage/Projects/repositories/.worktrees/OrgA/task-1/Alpha/docs",
+    updatedAt: 8900,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const m4Res = partitionSidebarThreads({
+    active: [alphaOrch, docsOrch, alphaWorkerInDocsCwd],
+    allThreads: [alphaOrch, docsOrch, alphaWorkerInDocsCwd],
+    projects: [
+      { id: "proj-alpha-hq1", environmentId: "hq1", name: "Alpha", workspaceRoot: "/home/Storage/Projects/repositories/OrgA/Alpha" },
+      { id: "proj-alpha-hq0", environmentId: "hq0", name: "Alpha", workspaceRoot: "/home/Storage/Projects/repositories/OrgA/Alpha" },
+      { id: "proj-docs-hq0", environmentId: "hq0", name: "Docs", workspaceRoot: "/home/Storage/Projects/repositories/OrgA/Docs" },
+    ],
+    connectedEnvironmentIds: ["hq0", "hq1"],
+    pendingKeys: new Set(),
+  });
+  assert.deepEqual(
+    (m4Res.orchestratorGroupsByKey.get("hq1:orch-alpha")?.children ?? []).map((c) => c.thread.id),
+    ["mcp:launch:alpha-docs"],
+  );
+  assert.deepEqual(m4Res.orchestratorGroupsByKey.get("hq0:orch-docs")?.children ?? [], []);
+
+  // M5: Bare mcp:launch:* string in delegatedFrom nests under same-env parent.
+  const parentOrch = {
+    environmentId: "hq0",
+    id: "mcp:launch:aaaa1111",
+    title: "Delta Orchestrator",
+    projectId: "proj-delta",
+    updatedAt: 9500,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const bareDelegatedChild = {
+    environmentId: "hq0",
+    id: "mcp:launch:child-bare",
+    title: "Bare delegated child",
+    projectId: "proj-other",
+    delegatedFrom: "mcp:launch:aaaa1111",
+    updatedAt: 9400,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  // Minor: Fork or sideChat declared only in metadata.lineage must NOT be pulled in from allThreads.
+  const metadataFork = {
+    environmentId: "hq0",
+    id: "mcp:launch:fork-meta",
+    title: "Metadata fork",
+    projectId: "proj-other",
+    metadata: { lineage: { parentThreadId: "mcp:launch:aaaa1111", relationshipToParent: "fork" } },
+    updatedAt: 9300,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const metadataSideChat = {
+    environmentId: "hq0",
+    id: "mcp:launch:sidechat-meta",
+    title: "Metadata side chat",
+    projectId: "proj-other",
+    metadata: { lineage: { parentThreadId: "mcp:launch:aaaa1111", sideChat: true } },
+    updatedAt: 9250,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  assert.equal(isForkThread(metadataFork), true);
+  const m5Res = partitionSidebarThreads({
+    active: [parentOrch, bareDelegatedChild],
+    allThreads: [parentOrch, bareDelegatedChild, metadataFork, metadataSideChat],
+    projects: [],
+    connectedEnvironmentIds: ["hq0"],
+    pendingKeys: new Set(),
+  });
+  assert.deepEqual(
+    (m5Res.orchestratorGroupsByKey.get("hq0:mcp:launch:aaaa1111")?.children ?? []).map((c) => c.thread.id),
+    ["mcp:launch:child-bare"],
+  );
+  assert.equal(m5Res.claimedKeys.has("hq0:mcp:launch:fork-meta"), false);
+  assert.equal(m5Res.claimedKeys.has("hq0:mcp:launch:sidechat-meta"), false);
+
+  // R2 Must Fix: Same-org, different-repo, same-project-title MUST still nest (and work with keepPendingInGroup).
+  // Live example: t3-infinity Orchestrator hosted in ThomasMcFarlane/t3-custom-frontend vs ThomasMcFarlane/t3-infinity worker.
+  const r2Projects = [
+    {
+      environmentId: "hq0",
+      id: "proj-custom-fe",
+      name: "t3-infinity",
+      repositoryIdentity: { owner: "ThomasMcFarlane", name: "t3-custom-frontend" },
+    },
+    {
+      environmentId: "hq1",
+      id: "proj-t3-inf",
+      name: "t3-infinity",
+      repositoryIdentity: { owner: "ThomasMcFarlane", name: "t3-infinity" },
+    },
+    {
+      environmentId: "hq1",
+      id: "proj-other-org-inf",
+      name: "t3-infinity",
+      repositoryIdentity: { canonicalKey: "github.com/OtherOrg/t3-infinity" },
+    },
+  ];
+  const r2Orch = {
+    environmentId: "hq0",
+    id: "orch-t3-inf",
+    title: "t3-infinity Orchestrator",
+    projectId: "proj-custom-fe",
+    updatedAt: 9900,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const r2SameOrgWorker = {
+    environmentId: "hq1",
+    id: "mcp:launch:t3inf-same-org",
+    title: "Same-org different-repo worker",
+    projectId: "proj-t3-inf",
+    updatedAt: 9800,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const r2OtherOrgWorker = {
+    environmentId: "hq1",
+    id: "mcp:launch:t3inf-other-org",
+    title: "Other-org canonicalKey worker",
+    projectId: "proj-other-org-inf",
+    updatedAt: 9700,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const r2Res = partitionSidebarThreads({
+    active: [r2Orch, r2SameOrgWorker, r2OtherOrgWorker],
+    allThreads: [r2Orch, r2SameOrgWorker, r2OtherOrgWorker],
+    projects: r2Projects,
+    connectedEnvironmentIds: ["hq0", "hq1"],
+    pendingKeys: new Set(),
+  });
+  assert.deepEqual(
+    (r2Res.orchestratorGroupsByKey.get("hq0:orch-t3-inf")?.children ?? []).map((c) => c.thread.id),
+    ["mcp:launch:t3inf-same-org"],
+  );
+  assert.equal(r2Res.active.some((t) => t.id === "mcp:launch:t3inf-other-org"), true);
+  assert.equal(r2Res.active.some((t) => t.id === "mcp:launch:t3inf-same-org"), false);
+
+  // R2 keepPendingInGroup: same-org different-repo worker stays in the custom group with its orchestrator.
+  const r2KeepRes = partitionSidebarThreads({
+    active: [r2Orch, r2SameOrgWorker],
+    allThreads: [r2Orch, r2SameOrgWorker],
+    projects: r2Projects,
+    connectedEnvironmentIds: ["hq0", "hq1"],
+    pendingKeys: new Set(["hq1:mcp:launch:t3inf-same-org"]),
+    customGroups: {
+      groups: [{ id: "g-t3", name: "T3", keepPendingInGroup: true }],
+      assignments: { "hq0:orch-t3-inf": "g-t3" },
+    },
+  });
+  assert.equal(r2KeepRes.pendingKeys.has("hq1:mcp:launch:t3inf-same-org"), false);
+  assert.deepEqual(
+    (r2KeepRes.orchestratorGroupsByKey.get("hq0:orch-t3-inf")?.children ?? []).map((c) => c.thread.id),
+    ["mcp:launch:t3inf-same-org"],
+  );
 });

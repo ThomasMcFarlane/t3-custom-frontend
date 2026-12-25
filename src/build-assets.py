@@ -49,7 +49,7 @@ def main(argv=None):
     function trialOpenQuestionThreadKeys(requests) {
       return new Set(
         requests
-          .filter(item => item?.kind === "widget_attention" || item?.kind === "question")
+          .filter(item => !item?.synthetic && !String(item?.id ?? "").startsWith("shell-pending:") && (item?.kind === "widget_attention" || item?.kind === "question"))
           .map(({ ref }) => lc(Nd(ref.environmentId, ref.threadId))),
       );
     }

@@ -2210,6 +2210,82 @@ export function extractWorkspaceBasename(workspaceRoot) {
   return normaliseProjectName(segments[segments.length - 1]);
 }
 
+function normaliseOrgRepo(raw) {
+  if (typeof raw !== "string") return null;
+  let cleaned = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "").replace(/\.git$/i, "");
+  if (!cleaned) return null;
+  // Handle full git/https/ssh URLs such as https://github.com/Org/Repo, ssh://git@github.com/Org/Repo, or git@github.com:Org/Repo
+  const urlMatch = cleaned.match(/(?:(?:https?|ssh):\/\/[^/]+\/|git@[^:]+:)([^/\s]+)\/([^/\s]+)/i);
+  if (urlMatch) {
+    const org = urlMatch[1].toLowerCase();
+    const repo = urlMatch[2].toLowerCase();
+    if (org && repo && !GENERIC_PROJECT_NAMES.has(repo)) return `${org}/${repo}`;
+    return null;
+  }
+  const parts = cleaned.split("/").filter(Boolean);
+  if (!cleaned.startsWith("/")) {
+    if (parts.length === 2) {
+      const org = parts[0].toLowerCase();
+      const repo = parts[1].toLowerCase();
+      if (org && repo && !GENERIC_PROJECT_NAMES.has(repo)) return `${org}/${repo}`;
+    } else if (parts.length === 3 && parts[0].includes(".")) {
+      const org = parts[1].toLowerCase();
+      const repo = parts[2].toLowerCase();
+      if (org && repo && !GENERIC_PROJECT_NAMES.has(repo)) return `${org}/${repo}`;
+    }
+  }
+  return null;
+}
+
+function extractOrgsFromOrgRepos(orgRepoNames) {
+  const orgs = [];
+  for (const orgRepo of orgRepoNames) {
+    const slash = orgRepo.indexOf("/");
+    if (slash <= 0) continue;
+    const org = orgRepo.slice(0, slash);
+    if (org && !orgs.includes(org)) orgs.push(org);
+  }
+  return orgs;
+}
+
+function extractRepoFromStandardPath(rawPath) {
+  if (typeof rawPath !== "string") return null;
+  const cleaned = rawPath.trim().replace(/\\/g, "/").replace(/\/+$/, "").replace(/\.git$/i, "");
+  if (!cleaned) return null;
+  const wtMarker = "/.worktrees/";
+  const wtIdx = cleaned.indexOf(wtMarker);
+  if (wtIdx >= 0) {
+    const rest = cleaned.slice(wtIdx + wtMarker.length).split("/").filter(Boolean);
+    if (rest.length >= 3 && rest[0] !== ".base" && rest[1] !== ".base") {
+      const org = rest[0].toLowerCase();
+      const repo = rest[2].toLowerCase();
+      if (org && repo && !GENERIC_PROJECT_NAMES.has(repo)) {
+        return { orgRepo: `${org}/${repo}`, repo };
+      }
+    }
+    if (rest.length >= 3 && rest[1] === ".base") {
+      const org = rest[0].toLowerCase();
+      const repo = rest[2].toLowerCase();
+      if (org && repo && !GENERIC_PROJECT_NAMES.has(repo)) {
+        return { orgRepo: `${org}/${repo}`, repo };
+      }
+    }
+  }
+  const repoMarker = "/repositories/";
+  const repoIdx = cleaned.indexOf(repoMarker);
+  if (repoIdx >= 0) {
+    const rest = cleaned.slice(repoIdx + repoMarker.length).split("/").filter(Boolean);
+    if (rest.length >= 2 && rest[0] !== ".data" && rest[0] !== ".worktrees") {
+      const org = rest[0].toLowerCase();
+      const repo = rest[1].toLowerCase();
+      if (org && repo && !GENERIC_PROJECT_NAMES.has(repo)) {
+        return { orgRepo: `${org}/${repo}`, repo };
+      }
+    }
+  }
+  return null;
+}
+
 export function buildProjectLookup(projects) {
   const byScopedKey = new Map();
   const byId = new Map();
@@ -2272,49 +2348,120 @@ function addNormalizedNameCandidate(list, seen, candidate) {
 
 export function getNormalizedProjectKeys(thread, projects = null) {
   const projectId = thread?.projectId != null && thread.projectId !== "" ? String(thread.projectId) : null;
+  const orgRepoNames = [];
+  const seenOrgRepos = new Set();
   const normalizedNames = [];
   const seenNames = new Set();
   const lookup = buildProjectLookup(projects);
   const project = resolveThreadProject(thread, lookup);
 
+  const addOrgRepo = (raw) => {
+    const slug = normaliseOrgRepo(raw);
+    if (slug) {
+      addNormalizedNameCandidate(orgRepoNames, seenOrgRepos, slug);
+      const repo = slug.split("/")[1];
+      addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(repo));
+      return true;
+    }
+    return false;
+  };
+
+  const addFromPath = (rawPath, { allowBasenameFallback = false } = {}) => {
+    if (typeof rawPath !== "string" || !rawPath.trim()) return false;
+    const std = extractRepoFromStandardPath(rawPath);
+    if (std) {
+      addNormalizedNameCandidate(orgRepoNames, seenOrgRepos, std.orgRepo);
+      addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(std.repo));
+      return true;
+    }
+    if (allowBasenameFallback) {
+      const base = extractWorkspaceBasename(rawPath);
+      if (base) {
+        addNormalizedNameCandidate(normalizedNames, seenNames, base);
+        return true;
+      }
+    }
+    return false;
+  };
+
   if (project && project.isScratch !== true) {
     addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(project.title));
     addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(project.name));
-    addNormalizedNameCandidate(normalizedNames, seenNames, extractWorkspaceBasename(project.slug ?? project.repo));
-    addNormalizedNameCandidate(
-      normalizedNames,
-      seenNames,
-      extractWorkspaceBasename(project.workspaceRoot ?? project.cwd),
-    );
+    if (!addOrgRepo(project.slug)) {
+      addNormalizedNameCandidate(normalizedNames, seenNames, extractWorkspaceBasename(project.slug));
+    }
+    if (!addOrgRepo(project.repo)) {
+      addNormalizedNameCandidate(normalizedNames, seenNames, extractWorkspaceBasename(project.repo));
+    }
+    addFromPath(project.workspaceRoot ?? project.cwd, { allowBasenameFallback: true });
     const repoId = project.repositoryIdentity;
     if (typeof repoId === "string") {
-      addNormalizedNameCandidate(normalizedNames, seenNames, extractWorkspaceBasename(repoId));
+      if (!addOrgRepo(repoId)) {
+        addNormalizedNameCandidate(normalizedNames, seenNames, extractWorkspaceBasename(repoId));
+      }
     } else if (repoId && typeof repoId === "object") {
       addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(repoId.name));
-      addNormalizedNameCandidate(
-        normalizedNames,
-        seenNames,
-        extractWorkspaceBasename(repoId.canonicalKey ?? repoId.remoteUrl),
-      );
+      if (repoId.owner && repoId.name) {
+        addOrgRepo(`${repoId.owner}/${repoId.name}`);
+      }
+      addOrgRepo(repoId.nameWithOwner);
+      addOrgRepo(repoId.slug);
+      if (!addOrgRepo(repoId.canonicalKey)) {
+        addNormalizedNameCandidate(normalizedNames, seenNames, extractWorkspaceBasename(repoId.canonicalKey));
+      }
+      if (!addOrgRepo(repoId.remoteUrl)) {
+        addNormalizedNameCandidate(normalizedNames, seenNames, extractWorkspaceBasename(repoId.remoteUrl));
+      }
     }
   }
 
   // Thread-level project metadata fallbacks (when callers inline metadata without a projects list).
   if (project?.isScratch !== true) {
+    const rawRepo = thread?.repo ?? thread?.source?.repo;
+    if (!addOrgRepo(rawRepo)) {
+      addNormalizedNameCandidate(normalizedNames, seenNames, extractWorkspaceBasename(rawRepo));
+    }
+    // Extract canonical org/repo from standard .worktrees/<org>/<task>/<repo> or repositories/<org>/<repo>
+    // paths first. Only fall back to bare path basenames (and cwd last) when no standard path or
+    // explicit project name matched, so a subfolder cwd (e.g. .../Alpha/docs) never steals ownership.
+    const primaryPaths = [
+      project?.workspaceRoot,
+      thread?.workspaceRoot,
+      thread?.worktreePath,
+      thread?.source?.workspaceRoot,
+      thread?.source?.worktreePath,
+      thread?.metadata?.workspaceRoot,
+      thread?.metadata?.worktreePath,
+    ];
+    const cwdPaths = [
+      project?.cwd,
+      thread?.cwd,
+      thread?.source?.cwd,
+      thread?.metadata?.cwd,
+    ];
+    let matchedStandardPath = false;
+    for (const rawPath of primaryPaths) {
+      if (addFromPath(rawPath, { allowBasenameFallback: false })) matchedStandardPath = true;
+    }
+    if (!matchedStandardPath) {
+      for (const rawPath of cwdPaths) {
+        if (addFromPath(rawPath, { allowBasenameFallback: false })) matchedStandardPath = true;
+      }
+    }
     addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.projectTitle));
     addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.projectName));
-    addNormalizedNameCandidate(
-      normalizedNames,
-      seenNames,
-      extractWorkspaceBasename(
-        thread?.workspaceRoot
-        ?? thread?.worktreePath
-        ?? thread?.cwd
-        ?? thread?.source?.workspaceRoot
-        ?? thread?.source?.worktreePath
-        ?? thread?.source?.cwd,
-      ),
-    );
+    addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.source?.projectTitle));
+    addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(thread?.source?.projectName));
+    if (normalizedNames.length === 0) {
+      for (const rawPath of primaryPaths) {
+        if (addFromPath(rawPath, { allowBasenameFallback: true })) break;
+      }
+    }
+    if (normalizedNames.length === 0) {
+      for (const rawPath of cwdPaths) {
+        if (addFromPath(rawPath, { allowBasenameFallback: true })) break;
+      }
+    }
   }
 
   // An `<Project> Orchestrator` thread's stripped title also identifies its normalized project name.
@@ -2323,7 +2470,7 @@ export function getNormalizedProjectKeys(thread, projects = null) {
     addNormalizedNameCandidate(normalizedNames, seenNames, normaliseProjectName(baseTitle));
   }
 
-  return { projectId, normalizedNames };
+  return { projectId, orgRepoNames, normalizedNames };
 }
 
 export function getNormalizedProjectIdentity(thread, projects = null) {
@@ -2335,22 +2482,31 @@ export function getNormalizedProjectIdentity(thread, projects = null) {
 // Build a deterministic project-identity matcher over ordered orchestrator entries.
 // Preference order:
 //   1. Same-environment orchestrator matching exact projectId
-//   2. Same-environment orchestrator matching normalized project name
-//   3. Cross-environment orchestrator matching exact projectId
-//   4. Cross-environment orchestrator matching normalized project name
+//   2. Same-environment orchestrator matching canonical org/repo
+//   3. Same-environment orchestrator matching normalized bare project name (only when no org conflict)
+//   4. Cross-environment orchestrator matching exact projectId
+//   5. Cross-environment orchestrator matching canonical org/repo
+//   6. Cross-environment orchestrator matching normalized bare project name (only when no org conflict)
 // Within each tier, the first orchestrator in `orchestratorEntries` wins deterministically.
 export function createOrchestratorProjectMatcher(orchestratorEntries, projects = null) {
   const lookup = buildProjectLookup(projects);
   const byEnvAndProjectId = new Map();
+  const byEnvAndOrgRepo = new Map();
+  const byEnvAndOrgAndName = new Map();
   const byEnvAndName = new Map();
+  const byEnvAndBareNoOrg = new Map();
   const byProjectId = new Map();
+  const byOrgRepo = new Map();
+  const byOrgAndName = new Map();
   const byName = new Map();
+  const byBareNoOrg = new Map();
 
   for (const entry of Array.isArray(orchestratorEntries) ? orchestratorEntries : []) {
     const thread = entry?.thread ?? entry;
     if (!thread || !isOrchestratorThread(thread)) continue;
     const envId = thread.environmentId != null && thread.environmentId !== "" ? String(thread.environmentId) : null;
-    const { projectId, normalizedNames } = getNormalizedProjectKeys(thread, lookup);
+    const { projectId, orgRepoNames, normalizedNames } = getNormalizedProjectKeys(thread, lookup);
+    const orgs = extractOrgsFromOrgRepos(orgRepoNames);
     if (projectId) {
       if (envId) {
         const key = `${envId}:${projectId}`;
@@ -2358,37 +2514,86 @@ export function createOrchestratorProjectMatcher(orchestratorEntries, projects =
       }
       if (!byProjectId.has(projectId)) byProjectId.set(projectId, entry);
     }
+    for (const orgRepo of orgRepoNames) {
+      if (envId) {
+        const key = `${envId}:${orgRepo}`;
+        if (!byEnvAndOrgRepo.has(key)) byEnvAndOrgRepo.set(key, entry);
+      }
+      if (!byOrgRepo.has(orgRepo)) byOrgRepo.set(orgRepo, entry);
+    }
     for (const name of normalizedNames) {
       if (envId) {
         const key = `${envId}:${name}`;
         if (!byEnvAndName.has(key)) byEnvAndName.set(key, entry);
+        for (const org of orgs) {
+          const orgKey = `${envId}:${org}:${name}`;
+          if (!byEnvAndOrgAndName.has(orgKey)) byEnvAndOrgAndName.set(orgKey, entry);
+        }
+        if (orgs.length === 0 && !byEnvAndBareNoOrg.has(key)) {
+          byEnvAndBareNoOrg.set(key, entry);
+        }
       }
       if (!byName.has(name)) byName.set(name, entry);
+      for (const org of orgs) {
+        const orgKey = `${org}:${name}`;
+        if (!byOrgAndName.has(orgKey)) byOrgAndName.set(orgKey, entry);
+      }
+      if (orgs.length === 0 && !byBareNoOrg.has(name)) {
+        byBareNoOrg.set(name, entry);
+      }
     }
   }
 
   return function matchOrchestrator(thread) {
     if (!thread || isOrchestratorThread(thread)) return null;
     const envId = thread.environmentId != null && thread.environmentId !== "" ? String(thread.environmentId) : null;
-    const { projectId, normalizedNames } = getNormalizedProjectKeys(thread, lookup);
+    const { projectId, orgRepoNames, normalizedNames } = getNormalizedProjectKeys(thread, lookup);
+    const orgs = extractOrgsFromOrgRepos(orgRepoNames);
+    const hasOrg = orgs.length > 0;
 
     if (envId && projectId) {
       const sameEnvId = byEnvAndProjectId.get(`${envId}:${projectId}`);
       if (sameEnvId) return sameEnvId;
     }
     if (envId) {
+      for (const orgRepo of orgRepoNames) {
+        const sameEnvOrg = byEnvAndOrgRepo.get(`${envId}:${orgRepo}`);
+        if (sameEnvOrg) return sameEnvOrg;
+      }
       for (const name of normalizedNames) {
-        const sameEnvName = byEnvAndName.get(`${envId}:${name}`);
-        if (sameEnvName) return sameEnvName;
+        if (hasOrg) {
+          for (const org of orgs) {
+            const sameEnvSameOrg = byEnvAndOrgAndName.get(`${envId}:${org}:${name}`);
+            if (sameEnvSameOrg) return sameEnvSameOrg;
+          }
+          const sameEnvNoOrg = byEnvAndBareNoOrg.get(`${envId}:${name}`);
+          if (sameEnvNoOrg) return sameEnvNoOrg;
+        } else {
+          const sameEnvName = byEnvAndName.get(`${envId}:${name}`);
+          if (sameEnvName) return sameEnvName;
+        }
       }
     }
     if (projectId) {
       const anyEnvId = byProjectId.get(projectId);
       if (anyEnvId) return anyEnvId;
     }
+    for (const orgRepo of orgRepoNames) {
+      const anyEnvOrg = byOrgRepo.get(orgRepo);
+      if (anyEnvOrg) return anyEnvOrg;
+    }
     for (const name of normalizedNames) {
-      const anyEnvName = byName.get(name);
-      if (anyEnvName) return anyEnvName;
+      if (hasOrg) {
+        for (const org of orgs) {
+          const anyEnvSameOrg = byOrgAndName.get(`${org}:${name}`);
+          if (anyEnvSameOrg) return anyEnvSameOrg;
+        }
+        const anyEnvNoOrg = byBareNoOrg.get(name);
+        if (anyEnvNoOrg) return anyEnvNoOrg;
+      } else {
+        const anyEnvName = byName.get(name);
+        if (anyEnvName) return anyEnvName;
+      }
     }
     return null;
   };
@@ -2432,20 +2637,46 @@ function isSettledThread(thread) {
 }
 
 function isSideChatThread(thread) {
-  return (thread?.lineage?.sideChat ?? thread?.source?.lineage?.sideChat) === true;
+  for (const lineage of extractLineageCandidates(thread)) {
+    if (lineage?.sideChat === true) return true;
+  }
+  return false;
 }
 
 export function isForkThread(thread) {
-  const lineage = thread?.lineage ?? thread?.source?.lineage;
-  return lineage?.relationshipToParent === "fork" || lineage?.kind === "fork";
+  for (const lineage of extractLineageCandidates(thread)) {
+    if (lineage?.relationshipToParent === "fork" || lineage?.kind === "fork") return true;
+  }
+  return false;
+}
+
+function extractDelegatedFromCandidates(thread) {
+  return [
+    thread?.delegatedFrom,
+    thread?.source?.delegatedFrom,
+    thread?.metadata?.delegatedFrom,
+    thread?.source?.metadata?.delegatedFrom,
+    thread?.lineage?.delegatedFrom,
+    thread?.source?.lineage?.delegatedFrom,
+  ];
+}
+
+function extractLineageCandidates(thread) {
+  return [
+    thread?.lineage,
+    thread?.source?.lineage,
+    thread?.metadata?.lineage,
+    thread?.source?.metadata?.lineage,
+  ];
 }
 
 function hasDelegatedFromParent(thread) {
-  const delegatedFrom = thread?.delegatedFrom ?? thread?.source?.delegatedFrom;
-  if (typeof delegatedFrom === "string" && delegatedFrom) return true;
-  if (delegatedFrom && typeof delegatedFrom === "object") {
-    const parentId = delegatedFrom.threadId ?? delegatedFrom.parentThreadId ?? delegatedFrom.id;
-    return Boolean(parentId);
+  for (const delegatedFrom of extractDelegatedFromCandidates(thread)) {
+    if (typeof delegatedFrom === "string" && delegatedFrom.trim()) return true;
+    if (delegatedFrom && typeof delegatedFrom === "object") {
+      const parentId = delegatedFrom.threadId ?? delegatedFrom.parentThreadId ?? delegatedFrom.id;
+      if (typeof parentId === "string" && parentId.trim()) return true;
+    }
   }
   return false;
 }
@@ -2457,10 +2688,11 @@ export function isSubagentThread(thread) {
       ? thread.source.id
       : "";
   if (id.startsWith("thread:delegated-task:")) return true;
-  const lineage = thread?.lineage ?? thread?.source?.lineage;
-  if (lineage?.relationshipToParent === "subagent") return true;
-  if (lineage?.kind === "subagent" || lineage?.kind === "delegate" || lineage?.kind === "delegate_task") {
-    return true;
+  for (const lineage of extractLineageCandidates(thread)) {
+    if (lineage?.relationshipToParent === "subagent") return true;
+    if (lineage?.kind === "subagent" || lineage?.kind === "delegate" || lineage?.kind === "delegate_task") {
+      return true;
+    }
   }
   if (thread?.isSubagent === true || thread?.source?.isSubagent === true) return true;
   return false;
@@ -2468,20 +2700,37 @@ export function isSubagentThread(thread) {
 
 function getDirectParentLookupKeys(thread) {
   const keys = [];
-  const delegatedFrom = thread?.delegatedFrom ?? thread?.source?.delegatedFrom;
-  if (typeof delegatedFrom === "string" && delegatedFrom) {
-    keys.push(delegatedFrom);
-  } else if (delegatedFrom && typeof delegatedFrom === "object") {
-    const parentEnv = delegatedFrom.environmentId ?? delegatedFrom.parentEnvironmentId ?? thread?.environmentId;
-    const parentId = delegatedFrom.threadId ?? delegatedFrom.parentThreadId ?? delegatedFrom.id;
-    if (parentEnv && parentId) keys.push(`${parentEnv}:${parentId}`);
+  const addKey = (key) => {
+    if (typeof key !== "string") return;
+    const trimmed = key.trim();
+    if (trimmed && !keys.includes(trimmed)) keys.push(trimmed);
+  };
+  for (const delegatedFrom of extractDelegatedFromCandidates(thread)) {
+    if (typeof delegatedFrom === "string") {
+      const trimmed = delegatedFrom.trim();
+      if (!trimmed) continue;
+      const isBarePrefixedThreadId = trimmed.startsWith("mcp:") || trimmed.startsWith("thread:");
+      if (isBarePrefixedThreadId) {
+        if (thread?.environmentId) addKey(`${thread.environmentId}:${trimmed}`);
+        addKey(trimmed);
+      } else if (trimmed.includes(":")) {
+        addKey(trimmed);
+      } else {
+        if (thread?.environmentId) addKey(`${thread.environmentId}:${trimmed}`);
+        addKey(trimmed);
+      }
+    } else if (delegatedFrom && typeof delegatedFrom === "object") {
+      const parentEnv = delegatedFrom.environmentId ?? delegatedFrom.parentEnvironmentId ?? thread?.environmentId;
+      const parentId = delegatedFrom.threadId ?? delegatedFrom.parentThreadId ?? delegatedFrom.id;
+      if (parentEnv && parentId) addKey(`${parentEnv}:${parentId}`);
+    }
   }
-  const lineage = thread?.lineage ?? thread?.source?.lineage;
-  if (lineage?.parentThreadId) {
-    const parentEnv = lineage.parentEnvironmentId ?? thread?.environmentId;
-    if (parentEnv) {
-      const key = `${parentEnv}:${lineage.parentThreadId}`;
-      if (!keys.includes(key)) keys.push(key);
+  for (const lineage of extractLineageCandidates(thread)) {
+    if (lineage && typeof lineage === "object" && lineage.parentThreadId) {
+      const parentEnv = lineage.parentEnvironmentId ?? thread?.environmentId;
+      if (parentEnv) {
+        addKey(`${parentEnv}:${lineage.parentThreadId}`);
+      }
     }
   }
   return keys;
@@ -3059,6 +3308,7 @@ export function partitionSidebarThreads({
   getKey = (thread) => `${thread.environmentId}:${thread.id}`,
 } = {}) {
   const rawPendingSet = pendingKeys instanceof Set ? pendingKeys : new Set(pendingKeys);
+  const allList = Array.isArray(allThreads) ? allThreads : [];
   const openQuestionSet = openQuestionKeys instanceof Set
     ? openQuestionKeys
     : Array.isArray(openQuestionKeys)
@@ -3072,7 +3322,6 @@ export function partitionSidebarThreads({
   const settledList = Array.isArray(settled) ? settled : [];
   const snoozedList = Array.isArray(snoozed) ? snoozed : [];
   const workingList = Array.isArray(working) ? working : [];
-  const allList = Array.isArray(allThreads) ? allThreads : [];
   const allListByKey = new Map();
   for (const thread of allList) {
     if (!thread) continue;
@@ -3232,23 +3481,84 @@ export function partitionSidebarThreads({
     };
     const keepPendingOrchKeyByProjectId = new Map();
     const keepPendingGroupByProjectId = new Map();
+    const keepPendingOrchKeyByOrgRepo = new Map();
+    const keepPendingGroupByOrgRepo = new Map();
+    const keepPendingOrchKeyByOrgAndName = new Map();
+    const keepPendingGroupByOrgAndName = new Map();
+    const keepPendingOrchKeyByName = new Map();
+    const keepPendingGroupByName = new Map();
+    const keepPendingOrchKeyByBareNoOrg = new Map();
+    const keepPendingGroupByBareNoOrg = new Map();
     for (const [k, t] of candidateByKey.entries()) {
       const assigned = assignments[k];
       if (!assigned || !validGroupIds.has(assigned) || !keepPendingGroupIds.has(assigned)) continue;
       if (isArchivedThread(t) || isSettledThread(t) || settledByKey.has(k) || isSnoozed(t) || snoozedByKey.has(k)) continue;
       const proj = resolveThreadProject(t, projectLookup);
       if (proj?.isScratch === true) continue;
-      const pid = t?.projectId != null && t.projectId !== "" ? String(t.projectId) : null;
-      if (!pid) continue;
+      const { projectId: pid, orgRepoNames, normalizedNames } = getNormalizedProjectKeys(t, projectLookup);
+      const orgs = extractOrgsFromOrgRepos(orgRepoNames);
       const rank = groupOrderRank(assigned);
-      const prevGroup = keepPendingGroupByProjectId.get(pid);
-      if (!prevGroup || rank < prevGroup.rank) {
-        keepPendingGroupByProjectId.set(pid, { groupId: assigned, rank });
+      const isOrch = resolveIsOrchestrator(t, k);
+      if (pid) {
+        const prevGroup = keepPendingGroupByProjectId.get(pid);
+        if (!prevGroup || rank < prevGroup.rank) {
+          keepPendingGroupByProjectId.set(pid, { groupId: assigned, rank });
+        }
+        if (isOrch) {
+          const prevOrch = keepPendingOrchKeyByProjectId.get(pid);
+          if (!prevOrch || rank < prevOrch.rank) {
+            keepPendingOrchKeyByProjectId.set(pid, { key: k, groupId: assigned, rank });
+          }
+        }
       }
-      if (resolveIsOrchestrator(t, k)) {
-        const prevOrch = keepPendingOrchKeyByProjectId.get(pid);
-        if (!prevOrch || rank < prevOrch.rank) {
-          keepPendingOrchKeyByProjectId.set(pid, { key: k, groupId: assigned, rank });
+      for (const orgRepo of orgRepoNames) {
+        const prevGroup = keepPendingGroupByOrgRepo.get(orgRepo);
+        if (!prevGroup || rank < prevGroup.rank) {
+          keepPendingGroupByOrgRepo.set(orgRepo, { groupId: assigned, rank });
+        }
+        if (isOrch) {
+          const prevOrch = keepPendingOrchKeyByOrgRepo.get(orgRepo);
+          if (!prevOrch || rank < prevOrch.rank) {
+            keepPendingOrchKeyByOrgRepo.set(orgRepo, { key: k, groupId: assigned, rank });
+          }
+        }
+      }
+      for (const name of normalizedNames) {
+        const prevGroup = keepPendingGroupByName.get(name);
+        if (!prevGroup || rank < prevGroup.rank) {
+          keepPendingGroupByName.set(name, { groupId: assigned, rank });
+        }
+        for (const org of orgs) {
+          const orgNameKey = `${org}:${name}`;
+          const prevOrgGroup = keepPendingGroupByOrgAndName.get(orgNameKey);
+          if (!prevOrgGroup || rank < prevOrgGroup.rank) {
+            keepPendingGroupByOrgAndName.set(orgNameKey, { groupId: assigned, rank });
+          }
+        }
+        if (orgs.length === 0) {
+          const prevNoOrg = keepPendingGroupByBareNoOrg.get(name);
+          if (!prevNoOrg || rank < prevNoOrg.rank) {
+            keepPendingGroupByBareNoOrg.set(name, { groupId: assigned, rank });
+          }
+        }
+        if (isOrch) {
+          const prevOrch = keepPendingOrchKeyByName.get(name);
+          if (!prevOrch || rank < prevOrch.rank) {
+            keepPendingOrchKeyByName.set(name, { key: k, groupId: assigned, rank });
+          }
+          for (const org of orgs) {
+            const orgNameKey = `${org}:${name}`;
+            const prevOrgOrch = keepPendingOrchKeyByOrgAndName.get(orgNameKey);
+            if (!prevOrgOrch || rank < prevOrgOrch.rank) {
+              keepPendingOrchKeyByOrgAndName.set(orgNameKey, { key: k, groupId: assigned, rank });
+            }
+          }
+          if (orgs.length === 0) {
+            const prevNoOrg = keepPendingOrchKeyByBareNoOrg.get(name);
+            if (!prevNoOrg || rank < prevNoOrg.rank) {
+              keepPendingOrchKeyByBareNoOrg.set(name, { key: k, groupId: assigned, rank });
+            }
+          }
         }
       }
     }
@@ -3329,15 +3639,83 @@ export function partitionSidebarThreads({
       }
       if (!matchedLineageAncestor && !hasLiveLineageParent) {
         const proj = resolveThreadProject(startThread, projectLookup);
-        const pid = proj?.isScratch !== true && startThread?.projectId != null && startThread.projectId !== ""
-          ? String(startThread.projectId)
-          : null;
-        if (pid) {
-          const orchMatch = keepPendingOrchKeyByProjectId.get(pid);
+        if (proj?.isScratch !== true) {
+          const { projectId: pid, orgRepoNames, normalizedNames } = getNormalizedProjectKeys(startThread, projectLookup);
+          const orgs = extractOrgsFromOrgRepos(orgRepoNames);
+          const hasOrg = orgs.length > 0;
+          let orchMatch = pid ? keepPendingOrchKeyByProjectId.get(pid) : null;
+          if (!orchMatch) {
+            for (const orgRepo of orgRepoNames) {
+              const candidate = keepPendingOrchKeyByOrgRepo.get(orgRepo);
+              if (candidate) {
+                orchMatch = candidate;
+                break;
+              }
+            }
+          }
+          if (!orchMatch) {
+            for (const name of normalizedNames) {
+              if (hasOrg) {
+                for (const org of orgs) {
+                  const candidate = keepPendingOrchKeyByOrgAndName.get(`${org}:${name}`);
+                  if (candidate) {
+                    orchMatch = candidate;
+                    break;
+                  }
+                }
+                if (orchMatch) break;
+                const noOrgCandidate = keepPendingOrchKeyByBareNoOrg.get(name);
+                if (noOrgCandidate) {
+                  orchMatch = noOrgCandidate;
+                  break;
+                }
+              } else {
+                const candidate = keepPendingOrchKeyByName.get(name);
+                if (candidate) {
+                  orchMatch = candidate;
+                  break;
+                }
+              }
+            }
+          }
           if (orchMatch) {
             keepPendingAncestorKeys.add(orchMatch.key);
           } else {
-            const inheritedGroup = keepPendingGroupByProjectId.get(pid);
+            let inheritedGroup = pid ? keepPendingGroupByProjectId.get(pid) : null;
+            if (!inheritedGroup) {
+              for (const orgRepo of orgRepoNames) {
+                const candidate = keepPendingGroupByOrgRepo.get(orgRepo);
+                if (candidate) {
+                  inheritedGroup = candidate;
+                  break;
+                }
+              }
+            }
+            if (!inheritedGroup) {
+              for (const name of normalizedNames) {
+                if (hasOrg) {
+                  for (const org of orgs) {
+                    const candidate = keepPendingGroupByOrgAndName.get(`${org}:${name}`);
+                    if (candidate) {
+                      inheritedGroup = candidate;
+                      break;
+                    }
+                  }
+                  if (inheritedGroup) break;
+                  const noOrgCandidate = keepPendingGroupByBareNoOrg.get(name);
+                  if (noOrgCandidate) {
+                    inheritedGroup = noOrgCandidate;
+                    break;
+                  }
+                } else {
+                  const candidate = keepPendingGroupByName.get(name);
+                  if (candidate) {
+                    inheritedGroup = candidate;
+                    break;
+                  }
+                }
+              }
+            }
             if (inheritedGroup) {
               keepPendingInheritedGroupByKey.set(startKey, inheritedGroup.groupId);
             }
