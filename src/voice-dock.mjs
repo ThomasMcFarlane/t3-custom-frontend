@@ -457,6 +457,14 @@ export function createVoiceDockStore({
     }
   }
 
+  function unregisterDockHost(chatKey, element) {
+    if (typeof chatKey !== "string" || !chatKey || !element) return;
+    if (dockHostByChat.get(chatKey) === element) {
+      dockHostByChat.delete(chatKey);
+      notify();
+    }
+  }
+
   function getDockHost(chatKey) {
     if (typeof chatKey !== "string" || !chatKey) return null;
     return dockHostByChat.get(chatKey) ?? null;
@@ -1124,6 +1132,7 @@ export function createVoiceDockStore({
 
   return {
     registerDockHost,
+    unregisterDockHost,
     getDockHost,
     setVoiceDockActive,
     isVoiceDockActive,
