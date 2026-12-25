@@ -6467,10 +6467,8 @@ export function orderSidebarSections(
     if (isBuiltInSectionId(id) && shouldHideSectionWhenEmpty(id, hideWhenEmpty)) {
       const [header, ...rows] = items;
       const hasVisibleThreadRow = rows.some((row) =>
-        row?.props?.marker !== "settled-placeholder" &&
-        row?.key !== "settled-placeholder" &&
-        row?.props?.marker !== "active-placeholder" &&
-        row?.key !== "active-placeholder",
+        Boolean(extractAnyRowThreadKey(row)) ||
+        (typeof row?.key === "string" && row.key.startsWith("project-folder:")),
       );
       if (
         sectionIdFromHeaderKey(header.key) === id &&

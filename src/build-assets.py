@@ -127,6 +127,22 @@ def main(argv=None):
     )
     assert code.count('Gn.length+qn.length+Jn.length+Yn.length') == 2
     code = code.replace('Gn.length+qn.length+Jn.length+Yn.length', '(trialInboxThread?1:0)+trialCustomGroupThreads.size+Gn.length+qn.length+Jn.length+Yn.length')
+    replace_once(
+        'ece({sections:Vr,routeKey:nn,threadKeys:Cr,settledThreads:Xn,loadedThreads:$t})',
+        'ece({sections:Vr,routeKey:nn,threadKeys:Cr,settledThreads:Xn,loadedThreads:$t,draftKeys:trialDraftKeys,orchestratorGroupsByKey:trialOrchestratorGroupsByKey})',
+    )
+    replace_once(
+        'function ece(e){let t=(0,$.c)(10),{routeKey:n,threadKeys:r}=e,[i,a]=ur(Zse,$se,Qse),o;t[0]===a?o=t[1]:(o=(e,t)=>{let n=CY(e,t);a(e=>e.includes(n)?e.filter(e=>e!==n):[...e,n].slice(-200))},t[0]=a,t[1]=o);let s=o,c;if(t[2]!==e.loadedThreads||t[3]!==e.sections||t[4]!==e.settledThreads||t[5]!==n||t[6]!==i||t[7]!==r||t[8]!==s){let a=Xse(e.sections,new Set(i),n,e.settledThreads,e.loadedThreads);c={outlines:a,groupOutlines:new Map([...a.values()].map(nce)),groupOutlinesByGroup:new Map([...a.values()].map(tce)),toggleGroup:s,orderedThreadKeys:r.filter(e=>e===n||!a.get(e)?.collapsed)},t[2]=e.loadedThreads,t[3]=e.sections,t[4]=e.settledThreads,t[5]=n,t[6]=i,t[7]=r,t[8]=s,t[9]=c}else c=t[9];return c}',
+        'function ece(e){let t=(0,$.c)(12),{routeKey:n,threadKeys:r}=e,[i,a]=ur(Zse,$se,Qse),o;t[0]===a?o=t[1]:(o=(e,t)=>{let n=CY(e,t);a(e=>e.includes(n)?e.filter(e=>e!==n):[...e,n].slice(-200))},t[0]=a,t[1]=o);let s=o,c;if(t[2]!==e.loadedThreads||t[3]!==e.sections||t[4]!==e.settledThreads||t[5]!==n||t[6]!==i||t[7]!==r||t[8]!==s||t[10]!==e.draftKeys||t[11]!==e.orchestratorGroupsByKey){let a=Xse(e.sections,new Set(i),n,e.settledThreads,e.loadedThreads);c={outlines:a,groupOutlines:new Map([...a.values()].map(nce)),groupOutlinesByGroup:new Map([...a.values()].map(tce)),toggleGroup:s,orderedThreadKeys:r.filter(t=>t===n||!a.get(t)?.collapsed||Boolean(e.draftKeys?.has?.(t))||Boolean(e.orchestratorGroupsByKey?.get?.(t)?.hasDraftDescendant))},t[2]=e.loadedThreads,t[3]=e.sections,t[4]=e.settledThreads,t[5]=n,t[6]=i,t[7]=r,t[8]=s,t[10]=e.draftKeys,t[11]=e.orchestratorGroupsByKey,t[9]=c}else c=t[9];return c}',
+    )
+    replace_once(
+        '...r.collapsed&&n!==nn?{hidden:!0}:{}',
+        '...r.collapsed&&n!==nn&&!trialDraftKeys.has(n)&&!trialOrchestratorGroupsByKey.get(n)?.hasDraftDescendant?{hidden:!0}:{}',
+    )
+    replace_once(
+        'if(mr!==null&&e.section===`active`)continue;',
+        'if(mr!==null&&trialEverythingExpanded&&e.section===`active`)continue;',
+    )
     replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",[...trialDraftKeys].sort().join(","),trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...trialVisibleChildKeys(g.visibleChildren)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.order),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),JSON.stringify(trialSections.sectionSortModes),...yo.slice(1)].join(`\\0`)')
     replace_once('let Do=Eo.join(`:`)', 'let Do=[[...trialDraftKeys].sort().join(","),trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideWhenEmpty),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),JSON.stringify(trialSections.sectionSortModes),...Eo].join(`:`)')
     replace_once('s=r||!o?hY:gY,c;', 's=r==="all"?trialOrchestratorSortDisabled:r||!o?hY:gY,c;')

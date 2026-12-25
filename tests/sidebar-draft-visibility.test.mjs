@@ -153,3 +153,54 @@ test("mo-wixls0: orderSidebarSections never hides a hideWhenEmpty built-in secti
   assert.ok(ordered.some((el) => el?.key === "settled-shelf-header"));
   assert.ok(ordered.some((el) => el?.key === "hq0:t-draft"));
 });
+
+test("mo-wixls0 R1: hideWhenEmpty hides empty Everything else with upstream pinned/active markers but keeps it when a drafted thread or project folder is visible", () => {
+  const fakeReact = {
+    cloneElement: (el, props) => ({ ...el, props: { ...el.props, ...props } }),
+  };
+  const header = { key: "everything-else-header", props: { "data-t3-section-count": 0 } };
+  const pinnedHeader = { key: "pinned-header", props: { marker: "pinned-header" } };
+  const pinnedDivider = { key: "pinned-divider", props: { marker: "pinned-divider" } };
+  const activePlaceholder = { key: "active-placeholder", props: { marker: "active-placeholder" } };
+
+  // Empty "Everything else" with only upstream marker rows must be hidden when hideWhenEmpty is on.
+  const emptyOrdered = orderSidebarSections(
+    fakeReact,
+    [header, pinnedHeader, pinnedDivider, activePlaceholder],
+    ["everything"],
+    [],
+    [],
+    {},
+    {},
+    { everything: true },
+  );
+  assert.equal(emptyOrdered.some((el) => el?.key === "everything-else-header"), false);
+
+  // With a drafted thread row surfaced, header stays visible.
+  const draftRow = { key: "hq0:t-draft", props: { "data-t3-thread-key": "hq0:t-draft" } };
+  const withDraft = orderSidebarSections(
+    fakeReact,
+    [header, pinnedHeader, pinnedDivider, activePlaceholder, draftRow],
+    ["everything"],
+    [],
+    [],
+    {},
+    {},
+    { everything: true },
+  );
+  assert.equal(withDraft.some((el) => el?.key === "everything-else-header"), true);
+
+  // In project-folder mode, a project-folder row keeps the header visible.
+  const folderRow = { key: "project-folder:hq0:/repo", props: {} };
+  const withFolder = orderSidebarSections(
+    fakeReact,
+    [header, pinnedHeader, pinnedDivider, folderRow],
+    ["everything"],
+    [],
+    [],
+    {},
+    {},
+    { everything: true },
+  );
+  assert.equal(withFolder.some((el) => el?.key === "everything-else-header"), true);
+});
