@@ -27,6 +27,7 @@ import {
 } from "../src/t3-composer-bridge.mjs";
 import {
   createTrialPendingAtom,
+  hasOpenPendingQuestion,
   pendingThreadGroups,
   revealTrialTimelineRequest,
 } from "../src/pending-requests.js";
@@ -1791,4 +1792,176 @@ test("mo-f9jzfi: backedByGlobalFeed blocks stale EmbedWidgetFrame needs_input re
     attentionFeedRegistry: feedRegistry,
   });
   assert.deepEqual(store.getSnapshot(), []);
+});
+
+test("mo-kk423f: open Momento questions roll up from settled/cancelled child to live parent or project orchestrator, match project-only items, and block settle via hasOpenPendingQuestion", () => {
+  const atoms = new Map();
+  const makeAtom = (initial) => {
+    const atom = typeof initial === "function" ? { read: initial } : { value: initial };
+    return atom;
+  };
+  const get = (atom) => (atom.read ? atom.read(get) : atoms.has(atom) ? atoms.get(atom) : atom.value);
+  const registry = {
+    set(atom, value) {
+      atoms.set(atom, value);
+    },
+  };
+
+  const projects = [
+    {
+      id: "proj-displaytap",
+      name: "DisplayTap",
+      workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/DisplayTap",
+    },
+    {
+      id: "proj-other",
+      name: "Other",
+      workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/Other",
+    },
+  ];
+  const displayTapOrch = {
+    environmentId: "hq1",
+    id: "mcp:launch:displaytap-orch-0001",
+    title: "DisplayTap Orchestrator",
+    projectId: "proj-displaytap",
+    settledOverride: null,
+    updatedAt: "2026-12-25T10:00:00Z",
+    source: {},
+  };
+  const settledChild = {
+    environmentId: "hq0",
+    id: "mcp:launch:4391e10a922c7409e9f28750ae494578fdca6f32b0b9089ae6f57ab44da14f0f",
+    title: "DisplayTap worker child",
+    projectId: "proj-displaytap",
+    settledOverride: "settled",
+    delegatedFrom: {
+      environmentId: "hq1",
+      threadId: "mcp:launch:displaytap-orch-0001",
+    },
+    updatedAt: "2026-12-25T09:50:00Z",
+    source: {},
+  };
+  const standaloneSettled = {
+    environmentId: "hq0",
+    id: "mcp:launch:aaaa1111bbbb2222",
+    title: "Standalone settled thread",
+    projectId: "proj-other",
+    settledOverride: "settled",
+    updatedAt: "2026-12-25T09:40:00Z",
+    source: {},
+  };
+
+  const shellsAtom = makeAtom([displayTapOrch, settledChild, standaloneSettled]);
+  const connectedIdsAtom = makeAtom(new Set(["hq0", "hq1"]));
+  const detailAtom = makeAtom(new Map());
+  const knownIdsAtom = makeAtom(new Set(["hq0", "hq1"]));
+  const projectsAtom = makeAtom(projects);
+
+  const storage = makeMemoryStorage();
+  const store = createWidgetAttentionStore({ storage });
+
+  // 1) Settled/cancelled child with t3-<hex> threadKey + project rolls up to live DisplayTap Orchestrator.
+  store.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    mode: "replace",
+    items: [
+      {
+        threadKey: "t3-4391e10a922c",
+        project: "DynacomSolutions/DisplayTap",
+        state: "needs_input",
+        count: 1,
+        label: "moq-fmpz103t",
+      },
+      {
+        // Project-only item (no threadKey/href) also matches DisplayTap Orchestrator and aggregates count.
+        project: "DynacomSolutions/DisplayTap",
+        state: "needs_input",
+        count: 2,
+        label: "Project-scoped question",
+      },
+      {
+        // Standalone settled thread with no live ancestor or live project thread still stays visible in Pending.
+        environmentId: "hq0",
+        threadId: "mcp:launch:aaaa1111bbbb2222",
+        project: "DynacomSolutions/Other",
+        state: "needs_input",
+        count: 1,
+        label: "Standalone open question",
+      },
+    ],
+  });
+
+  const pendingAtom = createTrialPendingAtom(
+    makeAtom,
+    registry,
+    shellsAtom,
+    connectedIdsAtom,
+    detailAtom,
+    knownIdsAtom,
+    store,
+    projectsAtom,
+  );
+
+  const pending = get(pendingAtom);
+  const orchReq = pending.find((r) => r.ref.environmentId === "hq1" && r.ref.threadId === displayTapOrch.id);
+  const standaloneReq = pending.find((r) => r.ref.environmentId === "hq0" && r.ref.threadId === standaloneSettled.id);
+  assert.ok(orchReq, "settled child and project-only attention must roll up to live DisplayTap Orchestrator");
+  assert.equal(orchReq.kind, "widget_attention");
+  assert.equal(orchReq.count, 3, "counts from rolled-up child + project-only question aggregate on orchestrator");
+  assert.ok(standaloneReq, "standalone settled thread with no live project thread must still surface in pending");
+  assert.equal(
+    pending.some((r) => r.ref.threadId === settledChild.id),
+    false,
+    "settled child should roll up to live parent instead of duplicating under child",
+  );
+
+  // hasOpenPendingQuestion blocks settling threads with open questions (by object or key).
+  assert.equal(hasOpenPendingQuestion({ environmentId: "hq1", threadId: displayTapOrch.id }), true);
+  assert.equal(hasOpenPendingQuestion({ environmentId: "hq0", id: standaloneSettled.id }), true);
+  assert.equal(hasOpenPendingQuestion(`hq1:${displayTapOrch.id}`), true);
+  assert.equal(hasOpenPendingQuestion({ environmentId: "hq0", threadId: settledChild.id }), false);
+  assert.equal(hasOpenPendingQuestion(null), false);
+
+  // Partitioning with openQuestionKeys surfaces standalone settled thread in Pending,
+  // while a settled thread without openQuestionKeys stays in Settled.
+  const openQuestionKeys = new Set(
+    pending
+      .filter((item) => item.kind === "widget_attention" || item.kind === "question")
+      .map((item) => `${item.ref.environmentId}:${item.ref.threadId}`),
+  );
+  const part = partitionSidebarThreads({
+    active: [displayTapOrch],
+    settled: [settledChild, standaloneSettled],
+    allThreads: [displayTapOrch, settledChild, standaloneSettled],
+    projects,
+    connectedEnvironmentIds: ["hq0", "hq1"],
+    pendingKeys: new Set([`hq1:${displayTapOrch.id}`, `hq0:${standaloneSettled.id}`]),
+    openQuestionKeys,
+    sectionOrder: ["pending", "everything", "working", "snoozed", "settled"],
+  });
+  assert.equal(part.pendingKeys.has(`hq1:${displayTapOrch.id}`), true);
+  assert.equal(part.pendingKeys.has(`hq0:${standaloneSettled.id}`), true);
+  assert.deepEqual(part.settled.map((t) => t.id), [settledChild.id]);
+
+  // Persistence preserves project on project-only items and clears on state="none".
+  const hydrated = createWidgetAttentionStore({ storage });
+  assert.equal(
+    hydrated.getSnapshot().some((e) => !e.chatKey && !e.threadId && e.project === "DynacomSolutions/DisplayTap"),
+    true,
+    "project-only attention entry must persist and hydrate",
+  );
+  hydrated.applyMessage("momento-global", {
+    protocol: WIDGET_PROTOCOL,
+    type: "t3:widget_attention",
+    project: "DynacomSolutions/DisplayTap",
+    state: "none",
+  });
+  assert.equal(
+    hydrated.getSnapshot().some((e) => !e.chatKey && !e.threadId && e.project === "DynacomSolutions/DisplayTap"),
+    false,
+    "state=none with project clears project-only attention entry",
+  );
+
+  pendingAtom.dispose();
 });

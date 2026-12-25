@@ -11,7 +11,7 @@ def patch_pending(patch, add_module):
     # vf is useAtomValue at module scope.
     patch("main", [
         ("function Yae(e){", "const trialPendingAtom=createTrialPendingAtom("
-         "oo,Y,km.threadShellsAtom,$d.connectedEnvironmentIdsAtom,E1.quietThreadAtom,$d.environmentIdsAtom);"
+         "oo,Y,km.threadShellsAtom,$d.connectedEnvironmentIdsAtom,E1.quietThreadAtom,$d.environmentIdsAtom,void 0,g_.projectsAtom);"
          "function trialUsePendingRequests(){return vf(trialPendingAtom);}"
          "function trialUseThreadShells(){return vf(km.threadShellsAtom);}"
          "function trialUseProjects(){return vf(g_.projectsAtom);}"
@@ -34,8 +34,8 @@ def patch_pending(patch, add_module):
          "resolveSnoozeUntil:async preset=>preset===`custom`?await u6():PU(y,preset,D,u.environmentId,i),"
          "onBulkSnooze:async(keys,until)=>{const nowIso=new Date().toISOString();const ths=keys.map(trialResolveThread).filter(th=>th&&d.has(th.environmentId)&&$p(th,{now:nowIso}));if(ths.length>0)await ts(ths,until);},"
          "onSnooze:(ref,until,opts)=>Xo(ref,until,opts),onUnsnooze:ref=>ga(ref),"
-         "onBulkSettle:keys=>{const ths=keys.map(trialResolveThread).filter(th=>th&&d.has(th.environmentId)&&th.settledOverride!==`settled`&&!wi.current.has(RX(th)));if(ths.length===0)return;const coKeys=new Set(ths.map(RX));for(const th of ths)ra(Nd(th.environmentId,th.id),{coSettlingKeys:coKeys});},"
-         "onSettle:(ref,opts)=>ra(ref,opts),onUnsettle:ref=>ma(ref),"
+         "onBulkSettle:keys=>{const resolved=keys.map(k=>({k,th:trialResolveThread(k)})).filter(x=>x.th);const blocked=resolved.filter(x=>hasOpenPendingQuestion(x.th));const allowed=resolved.filter(x=>!hasOpenPendingQuestion(x.th)).map(x=>x.th);if(blocked.length>0)q.add(C_({type:`error`,title:blocked.length===1?`Cannot settle thread with open question`:`Skipped ${blocked.length} threads with open questions`,description:`Answer or close open questions before settling.`}));const ths=allowed.filter(th=>d.has(th.environmentId)&&th.settledOverride!==`settled`&&!wi.current.has(RX(th)));if(ths.length===0)return;const coKeys=new Set(ths.map(RX));for(const th of ths)ra(Nd(th.environmentId,th.id),{coSettlingKeys:coKeys});},"
+         "onSettle:(ref,opts)=>{if(hasOpenPendingQuestion(ref??trialResolveThread(c))){q.add(C_({type:`error`,title:`Cannot settle thread with open question`,description:`Answer or close the open question before settling this thread.`}));return;}return ra(ref,opts);},onUnsettle:ref=>ma(ref),"
          "onArchive:async ref=>{let archived=!1,res=await ee(ref,{onArchived:()=>{archived=!0}});if(res&&res._tag===`Failure`){if(ct(res))return{ok:!1,cancelled:!0};let err=ec(res);return{ok:!1,archived,error:sd(err,i)??r({$_hash:`4f6f8b15315d1da7`,$_tree:`An error occurred.`})};}return{ok:!0};},"
          "onError:({failedKeys,firstError,reason})=>{q.add(C_({type:`error`,title:reason===`running`?`Cannot archive running threads`:failedKeys.length>0?(failedKeys.length===1?r({$_hash:`bce781677dec6069`,$_tree:`Failed to archive thread`}):`Failed to archive ${failedKeys.length} threads`):r({$_hash:`0b4cbe90b5ec4cd8`,$_tree:`Thread archived, but navigation failed`}),description:firstError??r({$_hash:`4f6f8b15315d1da7`,$_tree:`An error occurred.`})}));},"
          "confirmArchive:E?async count=>{const res=await a(()=>o.dialogs.confirm(count===1?r({$_hash:`4bc62b1c19ddcfc8`,$_tree:[`Archive thread \"`,[`title`],`\"?`]},{title:u.title}):`Archive ${count} selected threads?`));return res._tag!==`Failure`&&Boolean(res.value);}:null}))return;"
@@ -43,7 +43,11 @@ def patch_pending(patch, add_module):
         ("case`ungroup`:jr(CU([u]));return;",
          "case`trial:pin-in-group`:case`trial:unpin-in-group`:notifySidebarUserAction();toggleThreadPinInGroup(getSectionForThread(c),c);return;"
          "case`trial:unassign-custom-group`:notifySidebarUserAction();unassignThreadFromCustomGroup(c);return;case`ungroup`:jr(CU([u]));return;"),
-    ], prefix='import {createTrialPendingAtom,pendingThreadGroups,pendingFallbackRow,selectPendingThread}'
+        ("na=(e,t)=>{let n=t===void 0?{}:t;(async()=>{let t=lc(e);if(vt.current.has(t))return;",
+         "na=(e,t)=>{let n=t===void 0?{}:t;(async()=>{let t=lc(e);if(hasOpenPendingQuestion(e)||hasOpenPendingQuestion(t)){q.add(C_({type:`error`,title:`Cannot settle thread with open question`,description:`Answer or close the open question before settling this thread.`}));return;}if(vt.current.has(t))return;"),
+        ("switch(a.kind){case`settle`:{vt.current.add(l);",
+         "switch(a.kind){case`settle`:{if(hasOpenPendingQuestion(u)||hasOpenPendingQuestion(l)){q.add(C_({type:`error`,title:`Cannot settle thread with open question`,description:`Answer or close the open question before settling this thread.`}));return;}vt.current.add(l);"),
+    ], prefix='import {createTrialPendingAtom,hasOpenPendingQuestion,pendingThreadGroups,pendingFallbackRow,selectPendingThread}'
     ' from "./trial-pending-requests.js";\n'
     'import {useSidebarSections,toggleSection,toggleCustomGroupExpanded,sectionDragWrap,'
     'sectionHeaderLabel,inboxTrayIcon,pinnedSection,orderSidebarSections,shownInView,'

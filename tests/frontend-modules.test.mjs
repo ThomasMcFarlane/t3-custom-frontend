@@ -7149,3 +7149,93 @@ test("mo-8w8tx4 R2: Pass 3 respects explicit custom-group assignment under keepP
     );
   });
 });
+
+test("mo-a0bnxm: collapsed Orchestrators custom group does not swallow unsettled Working or Everything else threads", () => {
+  const projects = [
+    {
+      id: "proj-displaytap",
+      name: "DisplayTap",
+      workspaceRoot: "/home/Storage/Projects/repositories/DynacomSolutions/DisplayTap",
+    },
+  ];
+  const orch = {
+    environmentId: "hq1",
+    id: "orch-displaytap",
+    title: "DisplayTap Orchestrator",
+    projectId: "proj-displaytap",
+    updatedAt: 9000,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const unsettledActive = {
+    environmentId: "hq0",
+    id: "impl-mo-cfjnsj",
+    title: "Implement mo-cfjnsj (18.228)",
+    projectId: "proj-displaytap",
+    updatedAt: 8500,
+    archivedAt: null,
+    settledOverride: null,
+  };
+  const unsettledWorking = {
+    environmentId: "hq0",
+    id: "working-displaytap",
+    title: "Build DisplayTap release",
+    projectId: "proj-displaytap",
+    updatedAt: 8600,
+    archivedAt: null,
+    settledOverride: null,
+  };
+
+  // Collapsed custom Orchestrators group placed above Working and Everything else:
+  // unsettled non-orchestrator threads must stay visible in Working and Everything else.
+  const collapsedCustomGroups = {
+    groups: [{ id: "orchestrators", name: "Orchestrators", expanded: false }],
+    assignments: { "hq1:orch-displaytap": "orchestrators" },
+  };
+  const collapsed = partitionSidebarThreads({
+    active: [orch, unsettledActive],
+    working: [unsettledWorking],
+    allThreads: [orch, unsettledActive, unsettledWorking],
+    projects,
+    connectedEnvironmentIds: ["hq0", "hq1"],
+    pendingKeys: new Set(),
+    customGroups: collapsedCustomGroups,
+    sectionOrder: ["pending", "custom:orchestrators", "working", "everything", "snoozed", "settled"],
+  });
+  assert.deepEqual(
+    collapsed.working.map((t) => t.id),
+    ["working-displaytap"],
+    "working thread must remain visible in Working when Orchestrators group is collapsed",
+  );
+  assert.deepEqual(
+    collapsed.active.map((t) => t.id),
+    ["impl-mo-cfjnsj"],
+    "unsettled active thread must remain visible in Everything else when Orchestrators group is collapsed",
+  );
+  assert.equal(
+    (collapsed.orchestratorGroupsByKey.get("hq1:orch-displaytap")?.children ?? []).length,
+    0,
+    "collapsed Orchestrators group must not swallow Working/Everything else threads",
+  );
+
+  // Expanded custom Orchestrators group preserves normal project nesting under the orchestrator.
+  const expandedCustomGroups = {
+    groups: [{ id: "orchestrators", name: "Orchestrators", expanded: true }],
+    assignments: { "hq1:orch-displaytap": "orchestrators" },
+  };
+  const expanded = partitionSidebarThreads({
+    active: [orch, unsettledActive],
+    working: [unsettledWorking],
+    allThreads: [orch, unsettledActive, unsettledWorking],
+    projects,
+    connectedEnvironmentIds: ["hq0", "hq1"],
+    pendingKeys: new Set(),
+    customGroups: expandedCustomGroups,
+    sectionOrder: ["pending", "custom:orchestrators", "working", "everything", "snoozed", "settled"],
+  });
+  assert.deepEqual(
+    (expanded.orchestratorGroupsByKey.get("hq1:orch-displaytap")?.children ?? []).map((c) => c.thread.id).sort(),
+    ["impl-mo-cfjnsj", "working-displaytap"],
+    "expanded Orchestrators group continues to nest project threads under their orchestrator",
+  );
+});

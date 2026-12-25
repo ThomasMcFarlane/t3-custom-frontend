@@ -2609,6 +2609,7 @@ export function getQualifyingSidebarSections({
   isSettled = false,
   isSnoozed = false,
   isPending = false,
+  hasOpenQuestion = false,
   hasPendingDescendant = false,
   customGroupId = null,
   keepPendingInGroup = false,
@@ -2618,7 +2619,7 @@ export function getQualifyingSidebarSections({
 } = {}) {
   const sections = new Set();
   if (isSettled) {
-    sections.add("settled");
+    sections.add(hasOpenQuestion ? "pending" : "settled");
     return sections;
   }
   if (isSnoozed) {
@@ -3033,6 +3034,7 @@ export function partitionSidebarThreads({
   connectedEnvironmentIds = null,
   isSnoozed = () => false,
   pendingKeys = new Set(),
+  openQuestionKeys = null,
   customGroups = { groups: [], assignments: {} },
   sectionOrder = null,
   pinnedGroups = null,
@@ -3047,6 +3049,11 @@ export function partitionSidebarThreads({
   getKey = (thread) => `${thread.environmentId}:${thread.id}`,
 } = {}) {
   const rawPendingSet = pendingKeys instanceof Set ? pendingKeys : new Set(pendingKeys);
+  const openQuestionSet = openQuestionKeys instanceof Set
+    ? openQuestionKeys
+    : Array.isArray(openQuestionKeys)
+      ? new Set(openQuestionKeys)
+      : new Set();
   const draftKeySet = draftKeys instanceof Set
     ? draftKeys
     : Array.isArray(draftKeys)
@@ -3086,6 +3093,7 @@ export function partitionSidebarThreads({
     : {};
   const validGroupIds = new Set(groups.map((g) => g.id));
   const keepPendingGroupIds = new Set(groups.filter((g) => g.keepPendingInGroup === true).map((g) => g.id));
+  const collapsedCustomGroupIds = new Set(groups.filter((g) => g.expanded === false).map((g) => g.id));
   const effectiveOrder = getEffectiveSectionOrder(
     Array.isArray(sectionOrder) ? sectionOrder : sectionIds,
     Array.isArray(pinnedGroups) ? pinnedGroups : [],
@@ -3348,6 +3356,7 @@ export function partitionSidebarThreads({
       isSettled: isSettledCandidate,
       isSnoozed: isSnoozedCandidate,
       isPending: isPendingCandidate,
+      hasOpenQuestion: openQuestionSet.has(key),
       hasPendingDescendant: keepPendingAncestorKeys.has(key),
       customGroupId: validCustomGroupId,
       keepPendingInGroup: Boolean(validCustomGroupId && keepPendingGroupIds.has(validCustomGroupId)),
@@ -3630,6 +3639,15 @@ export function partitionSidebarThreads({
       : normaliseSectionId(owner.section);
     const ownerCustomId = parseCustomGroupId(ownerSec);
     const ownerIsKeepPendingCustom = Boolean(ownerCustomId && keepPendingGroupIds.has(ownerCustomId));
+    // Never swallow unsettled top-level Working / Everything else threads into an orchestrator
+    // inside a collapsed custom group (mo-a0bnxm), which would hide them and empty those sections.
+    if (
+      ownerCustomId &&
+      collapsedCustomGroupIds.has(ownerCustomId) &&
+      (entrySec === "everything" || entrySec === "working")
+    ) {
+      return false;
+    }
     if (ownerIsKeepPendingCustom) {
       const entryAssigned = assignments[entry.key];
       if (entryAssigned && validGroupIds.has(entryAssigned) && entryAssigned !== ownerCustomId) {
