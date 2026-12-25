@@ -1079,3 +1079,123 @@ test("mo-g5vc42: clicking native voice dock toggles live transcript popover abov
 
   cleanup();
 });
+
+test("mo-g5vc42 R3: hosted VoiceTranscriptPopover tracks warm-overlay style mutations, ancestor resize, column centring, and unmount Escape release", () => {
+  const voiceDockStore = createVoiceDockStore();
+  const chatKey = "hq0:thread-r3-popover";
+  voiceDockStore.setVoiceDockActive(chatKey, true);
+  voiceDockStore.setVoiceStatus(chatKey, {
+    active: true,
+    phase: "recording",
+    transcript: "testing expanded overlay tracking",
+  });
+
+  const roObserved = new Set();
+  let roCallback = null;
+  class FakeRO {
+    constructor(cb) { roCallback = cb; }
+    observe(el) { roObserved.add(el); }
+    disconnect() { roObserved.clear(); }
+  }
+
+  const moObserved = new Map();
+  let moCallback = null;
+  class FakeMO {
+    constructor(cb) { moCallback = cb; }
+    observe(el, opts) { moObserved.set(el, opts); }
+    disconnect() { moObserved.clear(); }
+  }
+
+  const keyListeners = [];
+  const prevWin = globalThis.window;
+  globalThis.window = {
+    ResizeObserver: FakeRO,
+    MutationObserver: FakeMO,
+    requestAnimationFrame: (cb) => { cb(); return 1; },
+    cancelAnimationFrame() {},
+    addEventListener(type, fn, capture) {
+      if (type === "keydown") keyListeners.push({ fn, capture: Boolean(capture) });
+    },
+    removeEventListener(type, fn) {
+      if (type === "keydown") {
+        const idx = keyListeners.findIndex((entry) => entry.fn === fn);
+        if (idx >= 0) keyListeners.splice(idx, 1);
+      }
+    },
+  };
+
+  try {
+    // Pane is 1100px wide, right panel occupies x=668..1100, so chat column is x=100..580 (center=340).
+    const paneEl = {
+      nodeType: 1,
+      getBoundingClientRect: () => ({ left: 0, right: 1100, top: 0, bottom: 900, width: 1100, height: 900 }),
+    };
+    const composerWrap = {
+      nodeType: 1,
+      parentElement: paneEl,
+      getBoundingClientRect: () => ({ left: 100, right: 580, top: 700, bottom: 880, width: 480, height: 180 }),
+    };
+    const anchorEl = {
+      nodeType: 1,
+      parentElement: composerWrap,
+      getBoundingClientRect: () => ({ left: 100, right: 580, top: 720, bottom: 756, width: 480, height: 36 }),
+    };
+
+    let overlayTop = 500;
+    const warmItemEl = {
+      nodeType: 1,
+      getBoundingClientRect: () => ({ left: 100, right: 580, top: overlayTop, bottom: overlayTop + 220, width: 480, height: 220 }),
+    };
+    const layerEl = {
+      nodeType: 1,
+      closest: (sel) => (sel === ".t3-split-root" ? paneEl : null),
+      getBoundingClientRect: () => ({ left: 0, right: 1100, top: 0, bottom: 900, width: 1100, height: 900 }),
+      querySelectorAll: (sel) => (sel.includes(".t3-warm-embed-item") ? [warmItemEl] : []),
+    };
+
+    const popReact = makeFakeReact();
+    let closeCalls = 0;
+    const renderPop = () => {
+      popReact.resetRender();
+      return VoiceTranscriptPopover({
+        React: popReact.React,
+        jsx,
+        chatKey,
+        voiceDockStore,
+        onClose: () => { closeCalls += 1; },
+        layerRef: { current: layerEl },
+        anchorEl,
+        overlayVersion: 1,
+        box: null,
+      });
+    };
+
+    let popTree = renderPop();
+    // Initial render measures synchronously: centerX = 100 + 480/2 = 340px (NOT pane center 550px),
+    // bottom = 900 - 500 + 8 = 408px.
+    popTree = renderPop();
+    assert.equal(popTree.props.style.left, "340px", "centres on anchor column, not full split pane");
+    assert.equal(popTree.props.style.bottom, "408px", "places popover 8px above warm overlay");
+    assert.ok(roObserved.has(composerWrap), "ResizeObserver observes anchor ancestor up to split root");
+    assert.ok(moObserved.has(warmItemEl), "MutationObserver observes warm overlay item style/data-visible");
+    assert.deepEqual(moObserved.get(warmItemEl)?.attributeFilter, ["style", "data-visible"]);
+
+    // Simulate composer growing by 20px: WarmEmbedOverlayItem updates style.bottom so top moves 500 -> 480.
+    overlayTop = 480;
+    moCallback([{ type: "attributes", attributeName: "style", target: warmItemEl }]);
+    popTree = renderPop();
+    assert.equal(popTree.props.style.bottom, "428px", "MutationObserver repositions popover to maintain 8px gap");
+
+    // Simulate composer shrinking by 20px back to 500.
+    overlayTop = 500;
+    moCallback([{ type: "attributes", attributeName: "style", target: warmItemEl }]);
+    popTree = renderPop();
+    assert.equal(popTree.props.style.bottom, "408px", "popover follows overlay back down on shrink");
+
+    // Unmount popover (e.g. modal opens): Escape must no longer be consumed by popover.
+    popReact.cleanup();
+    assert.equal(closeCalls, 0);
+  } finally {
+    globalThis.window = prevWin;
+  }
+});

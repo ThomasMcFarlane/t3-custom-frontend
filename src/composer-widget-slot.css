@@ -170,7 +170,7 @@
   outline-offset: 2px;
 }
 
-/* Live transcript popover rendered above the bottom pill when Thomas clicks
+/* Live transcript popover rendered above the bottom pill when the user clicks
  * the native voice dock. */
 .t3-voice-transcript-popover {
   position: absolute;

@@ -3681,13 +3681,52 @@ export function VoiceTranscriptPopover({
         }
       }
     }
+    // Observe inline style / visibility mutations on warm overlay items because
+    // WarmEmbedOverlayItem repositions via `style.bottom` in its own rAF without
+    // changing the item's width or height (so ResizeObserver does not fire).
+    let mo = null;
+    const MO = win?.MutationObserver ?? globalThis.MutationObserver;
+    if (typeof MO === "function") {
+      const layerEl = layerRef.current;
+      if (layerEl) {
+        const observedItems = new Set();
+        const observeOverlayItems = () => {
+          if (typeof layerEl.querySelectorAll !== "function") return;
+          for (const itemEl of layerEl.querySelectorAll(".t3-warm-embed-item")) {
+            if (observedItems.has(itemEl)) continue;
+            observedItems.add(itemEl);
+            mo.observe(itemEl, { attributes: true, attributeFilter: ["style", "data-visible"] });
+            if (ro) ro.observe(itemEl);
+          }
+        };
+        mo = new MO((records) => {
+          for (const rec of records) {
+            if (rec?.type === "childList") {
+              observeOverlayItems();
+              break;
+            }
+          }
+          scheduleMeasure();
+        });
+        observeOverlayItems();
+        mo.observe(layerEl, { childList: true });
+      }
+    }
     win?.addEventListener?.("resize", scheduleMeasure);
     return () => {
       if (rafId !== null && typeof caf === "function") caf(rafId);
       ro?.disconnect();
+      mo?.disconnect();
       win?.removeEventListener?.("resize", scheduleMeasure);
     };
   }, [layerRef, anchorEl, overlayVersion, box]);
+
+  // Register with the module-level capture Escape interceptor only while the
+  // popover is actually mounted and visible (so an open modal receives Escape
+  // first when WarmEmbedOverlayLayer hides the popover).
+  useEffect(() => registerVoiceTranscriptEscapeHandler(() => {
+    if (typeof onClose === "function") onClose();
+  }), [onClose]);
 
   return jsx("div", {
     className: "t3-voice-transcript-popover",
@@ -3968,13 +4007,6 @@ export function ComposerWidgetSlot({
       voiceDockEl.removeEventListener("click", onNativeClick);
     };
   }, [voiceDockEl, voiceDockActive]);
-
-  // Register with the module-level capture Escape interceptor so Escape closes
-  // the popover BEFORE upstream's composer-mount Escape listener can cancel dictation.
-  useEffect(() => {
-    if (!voiceDockActive || !transcriptOpen) return undefined;
-    return registerVoiceTranscriptEscapeHandler(() => setTranscriptOpen(false));
-  }, [voiceDockActive, transcriptOpen]);
 
   const handleVoiceDockKeyDown = useCallback((event) => {
     if (!voiceDockActive) return;
