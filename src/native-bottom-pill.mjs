@@ -10,6 +10,7 @@
  */
 
 import {
+  DEFAULT_DURATION_STOPS_SECS,
   buildApprovalAnswerBody,
   buildStructuredAnswers,
   createMomentoApiClient,
@@ -19,6 +20,7 @@ import {
   isApprovalQuestion,
   partitionScopedIssues,
   resolveApprovalOptions,
+  resolveDurationControlSpec,
   validateQuestionDrafts,
 } from "./momento-api-client.mjs";
 import {
@@ -28,6 +30,8 @@ import {
 import {
   getHostApprovalsStore,
 } from "./host-approvals.mjs";
+
+export { DEFAULT_DURATION_STOPS_SECS, resolveDurationControlSpec };
 
 const EMPTY_LIST = Object.freeze([]);
 const MAX_SETTLED_QUESTION_IDS = 200;
@@ -41,6 +45,178 @@ function formatDurationSecs(secs) {
   if (secs % 3600 === 0) return `${secs / 3600}h`;
   if (secs % 60 === 0) return `${secs / 60}m`;
   return `${secs}s`;
+}
+
+export function formatDurationLabel(secs) {
+  if (typeof secs !== "number" || !Number.isFinite(secs) || secs <= 0) return "";
+  const rounded = Math.round(secs);
+  if (!Number.isSafeInteger(rounded) || rounded <= 0) return "";
+  if (rounded < 60) return `${rounded} sec`;
+  if (rounded < 3600) {
+    const m = Math.floor(rounded / 60);
+    const s = rounded % 60;
+    return s === 0 ? `${m} min` : `${m}m ${s}s`;
+  }
+  if (rounded === 86400) return "24 hr";
+  if (rounded < 86400) {
+    if (rounded % 3600 === 0) return `${rounded / 3600} hr`;
+    if (rounded % 1800 === 0) return `${rounded / 3600} hr`;
+    const h = Math.floor(rounded / 3600);
+    const rem = rounded % 3600;
+    const m = Math.floor(rem / 60);
+    const s = rem % 60;
+    if (s === 0) return m > 0 ? `${h}h ${m}m` : `${h} hr`;
+    return m > 0 ? `${h}h ${m}m ${s}s` : `${h}h ${s}s`;
+  }
+  if (rounded % 86400 === 0) return `${rounded / 86400}d`;
+  if (rounded % 3600 === 0) return `${rounded / 3600} hr`;
+  const d = Math.floor(rounded / 86400);
+  const remAfterDay = rounded % 86400;
+  const h = Math.floor(remAfterDay / 3600);
+  const remAfterHour = remAfterDay % 3600;
+  const m = Math.floor(remAfterHour / 60);
+  const s = remAfterHour % 60;
+  const parts = [`${d}d`];
+  if (h > 0) parts.push(`${h}h`);
+  if (m > 0) parts.push(`${m}m`);
+  if (s > 0) parts.push(`${s}s`);
+  return parts.join(" ");
+}
+
+export function formatDurationInput(secs) {
+  if (typeof secs !== "number" || !Number.isFinite(secs) || secs <= 0) return "";
+  const rounded = Math.round(secs);
+  if (rounded > 86400 && rounded % 86400 === 0) return `${rounded / 86400}d`;
+  if (rounded === 86400) return "24h";
+  if (rounded >= 3600 && rounded % 3600 === 0) return `${rounded / 3600}h`;
+  if (rounded >= 60 && rounded % 60 === 0) return `${rounded / 60}m`;
+  return `${rounded}s`;
+}
+
+function durationUnitMultiplier(unitRaw) {
+  if (unitRaw === "s" || unitRaw.startsWith("sec")) return 1;
+  if (unitRaw === "m" || unitRaw.startsWith("min")) return 60;
+  if (unitRaw === "h" || unitRaw.startsWith("hr") || unitRaw.startsWith("hour")) return 3600;
+  if (unitRaw === "d" || unitRaw.startsWith("day")) return 86400;
+  return 60;
+}
+
+const DURATION_BARE_NUM_RE = /^(\d+(?:\.\d+)?)$/;
+const DURATION_COMPOUND_RE = /^(?:\d+(?:\.\d+)?\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)\s*)+$/i;
+const DURATION_TOKEN_RE = /(\d+(?:\.\d+)?)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)/gi;
+
+export function parseCustomDurationInput(raw, {
+  minSecs = 60,
+  maxSecs = null,
+  allowCustom = true,
+  allowedSecs = null,
+} = {}) {
+  const str = typeof raw === "string" ? raw.trim() : (typeof raw === "number" && Number.isFinite(raw) ? String(raw) : "");
+  if (!str) {
+    return { ok: false, error: "Enter a duration (e.g. 30, 90m, 2h, 1d)." };
+  }
+
+  let totalRawSecs = 0;
+  const bareMatch = str.match(DURATION_BARE_NUM_RE);
+  if (bareMatch) {
+    const value = Number.parseFloat(bareMatch[1]);
+    if (value === 0) {
+      return { ok: false, error: "Duration must be greater than 0." };
+    }
+    if (!Number.isFinite(value)) {
+      return { ok: false, error: "Duration is out of range." };
+    }
+    totalRawSecs = value * 60;
+  } else if (DURATION_COMPOUND_RE.test(str)) {
+    let sawToken = false;
+    let sawPositive = false;
+    DURATION_TOKEN_RE.lastIndex = 0;
+    let token;
+    while ((token = DURATION_TOKEN_RE.exec(str)) !== null) {
+      sawToken = true;
+      const value = Number.parseFloat(token[1]);
+      if (!Number.isFinite(value)) {
+        return { ok: false, error: "Duration is out of range." };
+      }
+      if (value < 0) {
+        return { ok: false, error: "Duration must be greater than 0." };
+      }
+      if (value > 0) sawPositive = true;
+      const multiplier = durationUnitMultiplier(token[2].toLowerCase());
+      totalRawSecs += value * multiplier;
+      if (!Number.isFinite(totalRawSecs)) {
+        return { ok: false, error: "Duration is out of range." };
+      }
+    }
+    if (!sawToken) {
+      return { ok: false, error: "Invalid duration. Use e.g. 45, 90m, 2h 30m, or 1d." };
+    }
+    if (!sawPositive) {
+      return { ok: false, error: "Duration must be greater than 0." };
+    }
+  } else {
+    return { ok: false, error: "Invalid duration. Use e.g. 45, 90m, 2h 30m, or 1d." };
+  }
+
+  if (!Number.isFinite(totalRawSecs)) {
+    return { ok: false, error: "Duration is out of range." };
+  }
+  const secs = Math.round(totalRawSecs);
+  if (!Number.isSafeInteger(secs)) {
+    return { ok: false, error: "Duration is out of range." };
+  }
+  if (secs <= 0) {
+    return { ok: false, error: "Duration must be greater than 0." };
+  }
+  if (typeof minSecs === "number" && Number.isFinite(minSecs) && minSecs > 0 && secs < minSecs) {
+    return { ok: false, error: `Minimum duration is ${formatDurationLabel(minSecs)}.` };
+  }
+  if (typeof maxSecs === "number" && Number.isFinite(maxSecs) && maxSecs > 0 && secs > maxSecs) {
+    return { ok: false, error: `Maximum duration is ${formatDurationLabel(maxSecs)}.` };
+  }
+  if (allowCustom === false && Array.isArray(allowedSecs) && allowedSecs.length > 0 && !allowedSecs.includes(secs)) {
+    return { ok: false, error: "Select one of the allowed duration options." };
+  }
+  return { ok: true, secs };
+}
+
+export function validateDurationValue(secs, spec) {
+  if (!spec) return null;
+  if (typeof secs !== "number" || !Number.isFinite(secs) || !Number.isSafeInteger(secs) || secs <= 0) {
+    return "Duration must be a positive whole number of seconds.";
+  }
+  if (typeof spec.minSecs === "number" && Number.isFinite(spec.minSecs) && spec.minSecs > 0 && secs < spec.minSecs) {
+    return `Minimum duration is ${formatDurationLabel(spec.minSecs)}.`;
+  }
+  if (typeof spec.maxSecs === "number" && Number.isFinite(spec.maxSecs) && spec.maxSecs > 0 && secs > spec.maxSecs) {
+    return `Maximum duration is ${formatDurationLabel(spec.maxSecs)}.`;
+  }
+  if (!spec.allowCustom && Array.isArray(spec.stops) && spec.stops.length > 0 && !spec.stops.includes(secs)) {
+    return "Select one of the allowed duration options.";
+  }
+  return null;
+}
+
+export function nearestStopIndex(stops, secs) {
+  if (!Array.isArray(stops) || stops.length === 0) return 0;
+  let bestIdx = 0;
+  let bestDiff = Math.abs(stops[0] - secs);
+  for (let i = 1; i < stops.length; i += 1) {
+    const diff = Math.abs(stops[i] - secs);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+function getDurationControl(approval) {
+  if (!approval || !Array.isArray(approval.controls)) return null;
+  for (const control of approval.controls) {
+    if (control?.type === "duration_select") return control;
+  }
+  return null;
 }
 
 function formatBytes(bytes) {
@@ -354,6 +530,9 @@ export function NativeBottomPill({
   const [promptIndex, setPromptIndex] = useState(0);
   const [draftsByQuestionId, setDraftsByQuestionId] = useState(() => ({}));
   const [approvalReasonsById, setApprovalReasonsById] = useState(() => ({}));
+  const [durationSecsById, setDurationSecsById] = useState(() => ({}));
+  const [durationInputById, setDurationInputById] = useState(() => ({}));
+  const [durationErrorById, setDurationErrorById] = useState(() => ({}));
   const [submittingById, setSubmittingById] = useState(() => ({}));
   const [errorMessage, setErrorMessage] = useState(null);
   const [loadError, setLoadError] = useState(null);
@@ -849,17 +1028,54 @@ export function NativeBottomPill({
     stopEvent(event);
     if (!question?.id || !client) return;
     if (inFlightSubmitIdsRef.current.has(question.id)) return;
+    const durationControl = getDurationControl(question.approval);
+    const durationSpec = durationControl ? resolveDurationControlSpec(durationControl) : null;
+    const selectedDurationSecs = durationSpec
+      ? (durationSecsById[question.id] ?? durationSpec.requestedSecs)
+      : null;
+    const activeDurationError = durationSpec
+      ? (question.id in durationErrorById
+        ? durationErrorById[question.id]
+        : validateDurationValue(selectedDurationSecs, durationSpec))
+      : null;
+    if (decision === "approved" && durationSpec && activeDurationError) {
+      return;
+    }
     const opChatKey = chatKey;
     inFlightSubmitIdsRef.current.add(question.id);
     setSubmittingById((prev) => ({ ...prev, [question.id]: true }));
     setErrorMessage(null);
     try {
       const reason = approvalReasonsById[question.id] ?? "";
-      const body = buildApprovalAnswerBody(question, { decision, reason });
+      const body = buildApprovalAnswerBody(question, {
+        decision,
+        reason,
+        ...(decision === "approved" && selectedDurationSecs != null
+          ? { grantedOverrides: { duration_seconds: selectedDurationSecs } }
+          : {}),
+      });
       await client.answerQuestion(question.id, body);
       recordSettledQuestion(question.id);
       setRawQuestions((prev) => prev.filter((item) => item?.id !== question.id));
       setApprovalReasonsById((prev) => {
+        const next = { ...prev };
+        delete next[question.id];
+        return next;
+      });
+      setDurationSecsById((prev) => {
+        if (!(question.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[question.id];
+        return next;
+      });
+      setDurationInputById((prev) => {
+        if (!(question.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[question.id];
+        return next;
+      });
+      setDurationErrorById((prev) => {
+        if (!(question.id in prev)) return prev;
         const next = { ...prev };
         delete next[question.id];
         return next;
@@ -876,7 +1092,7 @@ export function NativeBottomPill({
         return next;
       });
     }
-  }, [client, chatKey, approvalReasonsById, recordSettledQuestion]);
+  }, [client, chatKey, approvalReasonsById, durationSecsById, durationErrorById, recordSettledQuestion]);
 
   const handleRetryLoad = useCallback(async (event) => {
     stopEvent(event);
@@ -1245,6 +1461,20 @@ export function NativeBottomPill({
               const threadTarget = resolveQuestionThreadTarget(q);
               const reasonVal = approvalReasonsById[q.id] ?? "";
               const approvalDetails = extractApprovalDetails(q.approval);
+              const durationControl = getDurationControl(q.approval);
+              const durationSpec = durationControl ? resolveDurationControlSpec(durationControl) : null;
+              const selectedDurationSecs = durationSpec
+                ? (durationSecsById[q.id] ?? durationSpec.requestedSecs)
+                : null;
+              const durationInputVal = durationSpec
+                ? (durationInputById[q.id] ?? formatDurationInput(selectedDurationSecs))
+                : "";
+              const durationError = durationSpec
+                ? (q.id in durationErrorById
+                  ? durationErrorById[q.id]
+                  : validateDurationValue(selectedDurationSecs, durationSpec))
+                : null;
+              const sliderIndex = durationSpec ? nearestStopIndex(durationSpec.stops, selectedDurationSecs) : 0;
               const resolvedOpts = q.approval == null ? resolveApprovalOptions(q) : null;
               const approveLabel = resolvedOpts?.approveOption?.label || "Approve";
               const denyLabel = resolvedOpts?.denyOption?.label || "Deny";
@@ -1326,6 +1556,113 @@ export function NativeBottomPill({
                       }, row.label)),
                     }, "approval-details")]
                     : []),
+                  ...(durationSpec
+                    ? [jsx("div", {
+                      className: "t3-np-duration-control",
+                      "data-t3-duration-control": q.id,
+                      onClick: handleContainerStopPropagation,
+                      onPointerDown: handleContainerStopPropagation,
+                      onMouseDown: handleContainerStopPropagation,
+                      onKeyDown: handleContainerStopPropagation,
+                      onKeyUp: handleContainerStopPropagation,
+                      children: [
+                        jsx("div", {
+                          className: "t3-np-duration-header",
+                          children: [
+                            jsx("span", { className: "t3-np-duration-label", children: durationSpec.label }, "lbl"),
+                            jsx("div", {
+                              className: "t3-np-duration-readout",
+                              children: [
+                                jsx("span", {
+                                  className: "t3-np-duration-badge",
+                                  "data-t3-duration-badge": q.id,
+                                  children: formatDurationLabel(selectedDurationSecs),
+                                }, "badge"),
+                                ...(durationSpec.allowCustom
+                                  ? [jsx("input", {
+                                    type: "text",
+                                    inputMode: "text",
+                                    className: `t3-np-duration-input${durationError ? " is-invalid" : ""}`,
+                                    "data-t3-duration-input": q.id,
+                                    "aria-label": "Custom duration (e.g. 45, 90m, 2h 30m, 1d)",
+                                    "aria-invalid": durationError ? "true" : "false",
+                                    disabled: busy,
+                                    placeholder: "e.g. 90m",
+                                    value: durationInputVal,
+                                    onChange: (event) => {
+                                      const raw = event?.target?.value ?? "";
+                                      setDurationInputById((prev) => ({ ...prev, [q.id]: raw }));
+                                      const parsed = parseCustomDurationInput(raw, {
+                                        minSecs: durationSpec.minSecs,
+                                        maxSecs: durationSpec.maxSecs,
+                                        allowCustom: durationSpec.allowCustom,
+                                        allowedSecs: durationSpec.stops,
+                                      });
+                                      if (parsed.ok) {
+                                        setDurationSecsById((prev) => ({ ...prev, [q.id]: parsed.secs }));
+                                        setDurationErrorById((prev) => ({ ...prev, [q.id]: null }));
+                                      } else {
+                                        setDurationErrorById((prev) => ({ ...prev, [q.id]: parsed.error }));
+                                      }
+                                    },
+                                    onKeyDown: (event) => {
+                                      event?.stopPropagation?.();
+                                    },
+                                  }, "custom-input")]
+                                  : []),
+                              ],
+                            }, "readout"),
+                          ],
+                        }, "dur-header"),
+                        jsx("input", {
+                          type: "range",
+                          className: "t3-np-duration-slider",
+                          "data-t3-duration-slider": q.id,
+                          "aria-label": "Duration slider",
+                          "aria-valuetext": formatDurationLabel(selectedDurationSecs),
+                          min: 0,
+                          max: Math.max(0, durationSpec.stops.length - 1),
+                          step: 1,
+                          disabled: busy,
+                          value: sliderIndex,
+                          onChange: (event) => {
+                            const rawIdx = Number.parseInt(String(event?.target?.value ?? ""), 10);
+                            const clampedIdx = Number.isFinite(rawIdx)
+                              ? Math.max(0, Math.min(durationSpec.stops.length - 1, rawIdx))
+                              : 0;
+                            const nextSecs = durationSpec.stops[clampedIdx];
+                            if (typeof nextSecs === "number" && Number.isFinite(nextSecs)) {
+                              setDurationSecsById((prev) => ({ ...prev, [q.id]: nextSecs }));
+                              setDurationInputById((prev) => ({ ...prev, [q.id]: formatDurationInput(nextSecs) }));
+                              setDurationErrorById((prev) => ({ ...prev, [q.id]: null }));
+                            }
+                          },
+                          onKeyDown: (event) => {
+                            event?.stopPropagation?.();
+                          },
+                        }, "dur-slider"),
+                        jsx("div", {
+                          className: "t3-np-duration-bounds",
+                          children: [
+                            jsx("span", { children: formatDurationLabel(durationSpec.sliderMinSecs) }, "min"),
+                            jsx("span", {
+                              className: "t3-np-duration-hint",
+                              children: `Requested: ${formatDurationLabel(durationSpec.requestedSecs)}`,
+                            }, "req"),
+                            jsx("span", { children: formatDurationLabel(durationSpec.sliderMaxSecs) }, "max"),
+                          ],
+                        }, "dur-bounds"),
+                        ...(durationError
+                          ? [jsx("div", {
+                            className: "t3-np-duration-error",
+                            role: "alert",
+                            "data-t3-duration-error": q.id,
+                            children: durationError,
+                          }, "dur-err")]
+                          : []),
+                      ],
+                    }, "duration-control")]
+                    : []),
                   jsx("input", {
                     type: "text",
                     className: "t3-np-reason-input",
@@ -1348,7 +1685,7 @@ export function NativeBottomPill({
                         type: "button",
                         className: "t3-np-btn t3-np-btn-primary",
                         "data-t3-momento-decision": "approved",
-                        disabled: busy,
+                        disabled: busy || Boolean(durationError),
                         onClick: (event) => void handleMomentoApprovalClick(q, "approved", event),
                         children: approveLabel,
                       }, "approve"),
