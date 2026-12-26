@@ -8,8 +8,12 @@ import {
   createRuntimeVersionsStore,
   formatCliVersion,
   formatComponentLabel,
+  formatCpuUsage,
+  formatMemoryUsage,
+  formatResourcePercent,
   formatShortDigest,
   formatShortVersion,
+  getResourceBarState,
   getRuntimeStatus,
   getRuntimeVersionsStore,
   isCliComponentKey,
@@ -690,5 +694,253 @@ describe("component factories", () => {
     assert.ok(malDetails);
     const malBadge = collectNodes(malDetails, (n) => n.props?.["data-t3-runtime-status"]);
     assert.equal(malBadge[0].props["data-t3-runtime-status"], "update");
+  });
+
+  test("renders nothing extra for resources when absent or null", () => {
+    const fixture = normalizeRuntimeVersionsPayload({
+      latest: { agentGuard: "g1" },
+      threads: {
+        "t-no-res": {
+          agentGuard: "g1",
+          updateAvailable: false,
+          restartRequired: false,
+          outdatedComponents: [],
+        },
+        "t-null-res": {
+          agentGuard: "g1",
+          resources: null,
+          updateAvailable: false,
+          restartRequired: false,
+          outdatedComponents: [],
+        },
+      },
+    });
+    const React = { useSyncExternalStore: () => fixture };
+    const Tooltip = createRuntimeTooltipComponent(React, fakeJsx);
+    const Details = createRuntimeDetailsComponent(React, fakeJsx, fakeJsx, null);
+
+    for (const id of ["t-no-res", "t-null-res"]) {
+      assert.equal(collectNodes(Tooltip({ threadId: id }), (n) => n.props?.["data-t3-runtime-resources"]).length, 0);
+      assert.equal(collectNodes(Details({ threadId: id }), (n) => n.props?.["data-t3-runtime-resources"]).length, 0);
+      assert.equal(collectNodes(Details({ threadId: id }), (n) => n.props?.role === "progressbar").length, 0);
+    }
+  });
+
+  test("renders CPU & memory bars, raised badge, partial limits, and threshold states", () => {
+    const fixture = normalizeRuntimeVersionsPayload({
+      latest: { agentGuard: "g1" },
+      threads: {
+        "t-full": {
+          agentGuard: "g1",
+          updateAvailable: false,
+          restartRequired: false,
+          outdatedComponents: [],
+          resources: {
+            cpuUsedMillicores: 420,
+            cpuLimitMillicores: 4000,
+            cpuPercent: 10.5,
+            memoryUsedBytes: 1610612736,
+            memoryLimitBytes: 8589934592,
+            memoryPercent: 18.75,
+            raised: true,
+            updatedAt: "2026-12-26T13:17:00Z",
+          },
+        },
+        "t-cpu-only": {
+          agentGuard: "g1",
+          resources: {
+            cpuUsedMillicores: 3200,
+            cpuLimitMillicores: 4000,
+            memoryLimitBytes: 0,
+            raised: false,
+          },
+        },
+        "t-mem-only-critical": {
+          resources: {
+            cpuLimitMillicores: -1,
+            memoryUsedBytes: 760 * 1024 * 1024,
+            memoryLimitBytes: 800 * 1024 * 1024,
+            raised: true,
+          },
+        },
+      },
+    });
+    const React = { useSyncExternalStore: () => fixture };
+    const Tooltip = createRuntimeTooltipComponent(React, fakeJsx);
+    const Details = createRuntimeDetailsComponent(React, fakeJsx, fakeJsx, null);
+
+    // Full thread details
+    const fullDetails = Details({ threadId: "t-full" });
+    const fullBars = collectNodes(fullDetails, (n) => n.props?.role === "progressbar");
+    assert.equal(fullBars.length, 2);
+    assert.equal(fullBars[0].props["aria-label"], "CPU");
+    assert.equal(fullBars[0].props["aria-valuenow"], 11);
+    assert.equal(fullBars[1].props["aria-label"], "Memory");
+    assert.equal(fullBars[1].props["aria-valuenow"], 19);
+    const fullUsageTexts = collectNodes(fullDetails, (n) => n.props?.className === "t3-rt-res-usage").map((n) => n.props.children);
+    assert.deepEqual(fullUsageTexts, ["0.42 / 4 vCPU", "1.5 / 8 GiB"]);
+    const fullPctTexts = collectNodes(fullDetails, (n) => String(n.props?.className ?? "").startsWith("t3-rt-res-pct")).map((n) => n.props.children);
+    assert.deepEqual(fullPctTexts, ["11%", "19%"]);
+    assert.equal(collectNodes(fullDetails, (n) => n.props?.["data-t3-runtime-raised"] === "true").length, 1);
+
+    // Full thread tooltip
+    const fullTip = Tooltip({ threadId: "t-full" });
+    const tipBars = collectNodes(fullTip, (n) => n.props?.role === "progressbar");
+    assert.equal(tipBars.length, 2);
+    assert.equal(collectNodes(fullTip, (n) => n.props?.["data-t3-runtime-raised"] === "true").length, 1);
+    const tipUsageTexts = collectNodes(fullTip, (n) => n.props?.className === "t3-rt-res-usage").map((n) => n.props.children);
+    assert.deepEqual(tipUsageTexts, ["0.42 / 4 vCPU", "1.5 / 8 GiB"]);
+
+    // CPU-only warning state
+    const cpuOnlyDetails = Details({ threadId: "t-cpu-only" });
+    const cpuOnlyBars = collectNodes(cpuOnlyDetails, (n) => n.props?.role === "progressbar");
+    assert.equal(cpuOnlyBars.length, 1);
+    assert.equal(cpuOnlyBars[0].props["aria-label"], "CPU");
+    assert.equal(cpuOnlyBars[0].props["aria-valuenow"], 80);
+    assert.equal(collectNodes(cpuOnlyDetails, (n) => String(n.props?.className ?? "").includes("t3-rt-res-fill--warning")).length, 1);
+    assert.equal(collectNodes(cpuOnlyDetails, (n) => n.props?.["data-t3-runtime-raised"] === "true").length, 0);
+
+    // Memory-only critical state without version fields
+    const memTip = Tooltip({ threadId: "t-mem-only-critical" });
+    assert.ok(memTip);
+    const memBars = collectNodes(memTip, (n) => n.props?.role === "progressbar");
+    assert.equal(memBars.length, 1);
+    assert.equal(memBars[0].props["aria-label"], "Memory");
+    assert.equal(memBars[0].props["aria-valuenow"], 95);
+    assert.equal(collectNodes(memTip, (n) => String(n.props?.className ?? "").includes("t3-rt-res-fill--critical")).length, 1);
+    assert.equal(collectNodes(memTip, (n) => n.props?.["data-t3-runtime-raised"] === "true").length, 1);
+    const memUsage = collectNodes(memTip, (n) => n.props?.className === "t3-rt-res-usage").map((n) => n.props.children);
+    assert.deepEqual(memUsage, ["760 / 800 MiB"]);
+
+    const memDetails = Details({ threadId: "t-mem-only-critical" });
+    assert.ok(memDetails);
+    assert.equal(collectNodes(memDetails, (n) => n.props?.role === "progressbar").length, 1);
+  });
+
+  test("matches context bar smallest non-zero fill (max(N%, 6px)) and uncapped over-limit hover title", () => {
+    const fixture = normalizeRuntimeVersionsPayload({
+      threads: {
+        "t-edge": {
+          resources: {
+            cpuUsedMillicores: 4,
+            cpuLimitMillicores: 16000,
+            memoryUsedBytes: 9.75 * 1024 ** 3,
+            memoryLimitBytes: 4 * 1024 ** 3,
+          },
+        },
+      },
+    });
+    const React = { useSyncExternalStore: () => fixture };
+    const Details = createRuntimeDetailsComponent(React, fakeJsx, fakeJsx, null);
+    const out = Details({ threadId: "t-edge" });
+    const fills = collectNodes(out, (n) => String(n.props?.className ?? "").includes("t3-rt-res-fill"));
+    assert.equal(fills.length, 2);
+    assert.equal(fills[0].props.style.width, "max(0.03%, 6px)");
+    assert.equal(fills[1].props.style.width, "max(100%, 6px)");
+    const rows = collectNodes(out, (n) => n.props?.["data-t3-resource-kind"]);
+    assert.equal(rows[1].props.title, "Memory: 9.75 / 4 GiB (243.75%)");
+  });
+});
+
+describe("resource formatting and normalization (mo-6eoiuk)", () => {
+  test("formatCpuUsage formats vCPU cleanly without awkward decimals", () => {
+    assert.equal(formatCpuUsage(420, 4000), "0.42 / 4 vCPU");
+    assert.equal(formatCpuUsage(420.000001, 4000), "0.42 / 4 vCPU");
+    assert.equal(formatCpuUsage(1500, 4000), "1.5 / 4 vCPU");
+    assert.equal(formatCpuUsage(5, 4000), "0.005 / 4 vCPU");
+    assert.equal(formatCpuUsage(0, 2000), "0 / 2 vCPU");
+    assert.equal(formatCpuUsage(null, 4000), "— / 4 vCPU");
+    assert.equal(formatCpuUsage(420, 0), null);
+    assert.equal(formatCpuUsage(420, null), null);
+  });
+
+  test("formatMemoryUsage uses GiB and MiB cleanly", () => {
+    const GiB = 1024 ** 3;
+    const MiB = 1024 ** 2;
+    assert.equal(formatMemoryUsage(1.5 * GiB, 8 * GiB), "1.5 / 8 GiB");
+    assert.equal(formatMemoryUsage(512 * MiB, 768 * MiB), "512 / 768 MiB");
+    assert.equal(formatMemoryUsage(512 * MiB, 8 * GiB), "512 MiB / 8 GiB");
+    assert.equal(formatMemoryUsage(512 * 1024, 512 * MiB), "<1 / 512 MiB");
+    assert.equal(formatMemoryUsage(null, 8 * GiB), "— / 8 GiB");
+    assert.equal(formatMemoryUsage(100, 0), null);
+  });
+
+  test("formatResourcePercent and getResourceBarState handle clamping and thresholds", () => {
+    assert.equal(formatResourcePercent(0), "0%");
+    assert.equal(formatResourcePercent(0.4), "<1%");
+    assert.equal(formatResourcePercent(10.5), "11%");
+    assert.equal(formatResourcePercent(140), "100%");
+    assert.equal(formatResourcePercent(null), null);
+
+    assert.equal(getResourceBarState(null), "unknown");
+    assert.equal(getResourceBarState(10.5), "normal");
+    assert.equal(getResourceBarState(79.9), "normal");
+    assert.equal(getResourceBarState(80), "warning");
+    assert.equal(getResourceBarState(89.9), "warning");
+    assert.equal(getResourceBarState(90), "critical");
+    assert.equal(getResourceBarState(120), "critical");
+  });
+
+  test("normalizeRuntimeVersionsPayload parses, computes, clamps, and guards resources", () => {
+    const payload = normalizeRuntimeVersionsPayload({
+      threads: {
+        "t-contract": {
+          resources: {
+            cpuUsedMillicores: 420,
+            cpuLimitMillicores: 4000,
+            cpuPercent: 10.5,
+            memoryUsedBytes: 1610612736,
+            memoryLimitBytes: 8589934592,
+            memoryPercent: 18.75,
+            raised: true,
+            updatedAt: "2026-12-26T13:17:00Z",
+          },
+        },
+        "t-clamped-and-computed": {
+          resources: {
+            cpuUsedMillicores: "1000",
+            cpuLimitMillicores: "4000",
+            cpuPercent: -10,
+            memoryUsedBytes: 1024 * 1024 * 1024,
+            memoryLimitBytes: 2 * 1024 * 1024 * 1024,
+            memoryPercent: 250,
+            raised: "true",
+          },
+        },
+        "t-invalid-limits": {
+          resources: {
+            cpuUsedMillicores: 100,
+            cpuLimitMillicores: 0,
+            memoryUsedBytes: 100,
+            memoryLimitBytes: "bad",
+            raised: true,
+          },
+        },
+        "t-non-object": {
+          resources: "nope",
+        },
+      },
+    });
+
+    assert.deepEqual(payload.threads["t-contract"].resources, {
+      cpuUsedMillicores: 420,
+      cpuLimitMillicores: 4000,
+      cpuPercent: 10.5,
+      memoryUsedBytes: 1610612736,
+      memoryLimitBytes: 8589934592,
+      memoryPercent: 18.75,
+      raised: true,
+      updatedAt: "2026-12-26T13:17:00Z",
+    });
+
+    const computed = payload.threads["t-clamped-and-computed"].resources;
+    assert.equal(computed.cpuUsedMillicores, 1000);
+    assert.equal(computed.cpuLimitMillicores, 4000);
+    assert.equal(computed.cpuPercent, 25);
+    assert.equal(computed.memoryPercent, 100);
+    assert.equal(computed.raised, false);
+
+    assert.equal(payload.threads["t-invalid-limits"].resources, null);
+    assert.equal(payload.threads["t-non-object"].resources, null);
   });
 });
