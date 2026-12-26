@@ -1684,11 +1684,14 @@ test("mo-004jkk: native T3 approvals stay collapsed in pill bar and render unifi
   // Kind badge uses clean label without circular dot icon.
   const kindBadge = findOne(card, (n) => n.props?.className === "t3-np-badge t3-np-badge-approval");
   assert.equal(kindBadge?.props?.children, "Command Approval");
-  // Structured <dl class="t3-np-approval-details"> shows Command (mono), App, Type, Access, Reason.
+  // S3: Generic "Command approval" title is NOT repeated verbatim below the "Command Approval" badge.
+  const titleNode = findOne(card, (n) => n.props?.className === "t3-np-card-title");
+  assert.equal(titleNode?.props?.children, "Bash");
+  // Structured <dl class="t3-np-approval-details"> shows Command (mono), App, Access, Reason (no redundant Type row).
   const detailsList = findOne(card, (n) => n.props?.["data-t3-approval-details"] === "true");
   assert.ok(detailsList);
   const detailLabels = detailsList.props.children.map((row) => row.props.children[0].props.children);
-  assert.deepEqual(detailLabels, ["Command", "App", "Type", "Access", "Reason"]);
+  assert.deepEqual(detailLabels, ["Command", "App", "Access", "Reason"]);
   const cmdValue = detailsList.props.children[0].props.children[1];
   assert.match(cmdValue.props.className, /\bis-mono\b/);
   assert.equal(cmdValue.props.children, "rm -rf /home/Storage/Projects/repositories/.data/tmp/cache");
@@ -1706,14 +1709,113 @@ test("mo-004jkk: native T3 approvals stay collapsed in pill bar and render unifi
   assert.equal(declineBtn?.props?.children, "Deny");
   assert.match(declineBtn?.props?.className ?? "", /t3-np-btn-danger/);
 
-  // Optional feedback input forwards custom response to submitApprovalDecision.
+  // B1: Feedback input uses decline-only placeholder, is omitted on accept, and sent trimmed on decline.
   const feedbackInput = findOne(card, (n) => n.props?.["data-t3-approval-reason"] === "req-cmd-1");
   assert.ok(feedbackInput);
-  feedbackInput.props.onChange({ target: { value: "only clean target/" } });
+  assert.equal(feedbackInput.props.placeholder, "Reason if you deny...");
+  feedbackInput.props.onChange({ target: { value: "  only clean target/  " } });
   expandedTree = renderPill({ initialExpanded: true, initialTab: "approval" });
   const updatedAccept = findOne(expandedTree, (n) => n.props?.["data-t3-approval-decision"] === "accept");
   await updatedAccept.props.onClick({ preventDefault() {}, stopPropagation() {} });
-  assert.deepEqual(calls, [{ requestId: "req-cmd-1", decision: "accept", feedback: "only clean target/" }]);
+  assert.deepEqual(calls, [{ requestId: "req-cmd-1", decision: "accept", feedback: undefined }]);
+
+  // Re-publish a second approval with feedback support to verify decline sends trimmed feedback.
+  const cmdApproval2 = serialiseHostApproval(
+    {
+      requestId: "req-cmd-2",
+      requestKind: "command",
+      detail: "rm -rf build",
+      supportsFeedback: true,
+      options: [
+        { decision: "accept", label: "Allow once" },
+        { decision: "decline", label: "Deny" },
+      ],
+      responseCapability: "live",
+    },
+    { chatKey: "hq0:t-1", environmentId: "hq0", threadId: "t-1", canOperate: true },
+  );
+  hostApprovalsStore.publishThreadApprovals(
+    "hq0:t-1",
+    [cmdApproval2],
+    async (requestId, decision, feedback) => {
+      calls.push({ requestId, decision, feedback });
+      return { _tag: "Success" };
+    },
+    "owner-cmd",
+  );
+  expandedTree = renderPill({ initialExpanded: true, initialTab: "approval" });
+  const card2 = findOne(expandedTree, (n) => n.props?.["data-t3-host-approval-id"] === "req-cmd-2");
+  const feedbackInput2 = findOne(card2, (n) => n.props?.["data-t3-approval-reason"] === "req-cmd-2");
+  feedbackInput2.props.onChange({ target: { value: "  only clean target/  " } });
+  expandedTree = renderPill({ initialExpanded: true, initialTab: "approval" });
+  const declineBtn2 = findOne(expandedTree, (n) => n.props?.["data-t3-approval-decision"] === "decline");
+  await declineBtn2.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(calls, [
+    { requestId: "req-cmd-1", decision: "accept", feedback: undefined },
+    { requestId: "req-cmd-2", decision: "decline", feedback: "only clean target/" },
+  ]);
+
+  host.cleanup();
+});
+
+test("mo-004jkk R1: preserves option warning/scope and shows unavailable notice when provider process is gone", () => {
+  const host = makeStatefulReact();
+  const hostApprovalsStore = createHostApprovalsStore();
+  const staleApproval = serialiseHostApproval(
+    {
+      requestId: "req-cmd-warn",
+      requestKind: "command",
+      detail: "git push --force",
+      options: [
+        { decision: "accept", label: "Allow once" },
+        {
+          decision: "acceptAlways",
+          label: "Always",
+          scope: "project",
+          warning: "Applies to all threads in this project.",
+        },
+        { decision: "decline", label: "Deny" },
+      ],
+      responseCapability: "not_resumable",
+    },
+    { chatKey: "hq0:t-1", environmentId: "hq0", threadId: "t-1", canOperate: true },
+  );
+  hostApprovalsStore.publishThreadApprovals(
+    "hq0:t-1",
+    [staleApproval],
+    async () => ({ _tag: "Success" }),
+    "owner-warn",
+  );
+
+  host.reset();
+  const tree = NativeBottomPill({
+    React: host.React,
+    jsx,
+    momentoOrigin: "https://momento.dynacom.dev",
+    hostApprovalsStore,
+    context: { chatKey: "hq0:t-1", threadId: "t-1", environmentId: "hq0", scope: "thread" },
+    initialExpanded: true,
+    initialTab: "approval",
+    disableLiveUpdates: true,
+  });
+  host.flush();
+
+  const card = findOne(tree, (n) => n.props?.["data-t3-host-approval-id"] === "req-cmd-warn");
+  assert.ok(card);
+  // S3: Without appName, duplicate generic title "Command approval" is omitted completely.
+  assert.equal(findOne(card, (n) => n.props?.className === "t3-np-card-title"), null);
+  // S1: Scope suffix and tooltip + warning note rendered for acceptAlways.
+  const alwaysBtn = findOne(card, (n) => n.props?.["data-t3-approval-decision"] === "acceptAlways");
+  assert.ok(alwaysBtn);
+  assert.equal(alwaysBtn.props.children, "Always (project)");
+  assert.equal(alwaysBtn.props["data-t3-approval-scope"], "project");
+  assert.equal(alwaysBtn.props.title, "Scope: project — Applies to all threads in this project.");
+  assert.equal(alwaysBtn.props.disabled, true);
+  const warningNode = findOne(card, (n) => n.props?.["data-t3-approval-warning-for"] === "acceptAlways");
+  assert.equal(warningNode?.props?.children, "Always: Applies to all threads in this project.");
+  // S2: Disabled card notice matches upstream message when canRespond === false.
+  const noticeNode = findOne(card, (n) => n.props?.["data-t3-approval-unavailable"] === "true");
+  assert.equal(noticeNode?.props?.children, "Provider process is gone. Interrupt or restart the run to respond.");
 
   host.cleanup();
 });

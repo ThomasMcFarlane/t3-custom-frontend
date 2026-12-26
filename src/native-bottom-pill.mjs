@@ -142,16 +142,6 @@ function extractHostApprovalDetails(approval) {
   if (approval.appName && approval.appName !== approval.title) {
     pushRow("App", approval.appName);
   }
-  if (approval.requestKind) {
-    const kindLabels = {
-      command: "Command",
-      "file-change": "File change",
-      "file-read": "File read",
-      permission: "Permission",
-      "mcp-elicitation": "App access",
-    };
-    pushRow("Type", kindLabels[approval.requestKind] ?? approval.requestKind);
-  }
   if (approval.fullAccessOverride) {
     pushRow("Access", "Full-access override");
   }
@@ -175,7 +165,9 @@ function resolveHostApprovalActions(item) {
         const decision = opt.decision.trim();
         const meta = DEFAULT_HOST_DECISION_META[decision] ?? { label: decision, variant: "secondary", order: 9 };
         const label = typeof opt.label === "string" && opt.label.trim() ? opt.label.trim() : meta.label;
-        return { decision, label, variant: meta.variant, order: meta.order };
+        const scope = typeof opt.scope === "string" && opt.scope.trim() ? opt.scope.trim() : null;
+        const warning = typeof opt.warning === "string" && opt.warning.trim() ? opt.warning.trim() : null;
+        return { decision, label, variant: meta.variant, order: meta.order, scope, warning };
       })
     : [];
 
@@ -195,7 +187,7 @@ function resolveHostApprovalActions(item) {
     if (!decision || seen.has(decision)) continue;
     seen.add(decision);
     const meta = DEFAULT_HOST_DECISION_META[decision] ?? { label: decision, variant: "secondary", order: 9 };
-    resolved.push({ decision, label: meta.label, variant: meta.variant, order: meta.order });
+    resolved.push({ decision, label: meta.label, variant: meta.variant, order: meta.order, scope: null, warning: null });
   }
   return resolved.sort((a, b) => a.order - b.order);
 }
@@ -808,6 +800,7 @@ export function NativeBottomPill({
       const targetChatKey = approval.chatKey ?? chatKey;
       const rawFeedback = approvalReasonsById[key] ?? "";
       const trimmedFeedback = typeof rawFeedback === "string" ? rawFeedback.trim() : "";
+      const feedbackToSend = decision === "decline" && trimmedFeedback ? trimmedFeedback : undefined;
       const payload = {
         owningChatKey: chatKey,
         owningScope: scope,
@@ -815,7 +808,7 @@ export function NativeBottomPill({
         requestId: approval.requestId,
         decision,
         chatKey: targetChatKey,
-        ...(trimmedFeedback ? { feedback: trimmedFeedback } : {}),
+        ...(feedbackToSend ? { feedback: feedbackToSend } : {}),
       };
       if (typeof onApprovalDecision === "function") {
         await onApprovalDecision(payload);
@@ -826,11 +819,11 @@ export function NativeBottomPill({
           targetChatKey,
           requestId: approval.requestId,
           decision,
-          ...(trimmedFeedback ? { feedback: trimmedFeedback } : {}),
+          ...(feedbackToSend ? { feedback: feedbackToSend } : {}),
         });
         if (result && result.ok === false && result.error && activeChatKeyRef.current === opChatKey) {
           setErrorMessage(result.error);
-        } else if (trimmedFeedback) {
+        } else if (feedbackToSend) {
           setApprovalReasonsById((prev) => {
             const next = { ...prev };
             delete next[key];
@@ -1119,9 +1112,22 @@ export function NativeBottomPill({
               const busy = Boolean(item.isResponding || submittingById[hostKey]);
               const actions = resolveHostApprovalActions(item);
               const detailRows = extractHostApprovalDetails(item);
+              const kindBadge = formatHostApprovalKindBadge(item.requestKind);
+              const rawTitle = typeof item.title === "string" ? item.title.trim() : "";
+              const titleDuplicatesBadge = Boolean(rawTitle && rawTitle.toLowerCase() === kindBadge.toLowerCase());
+              const cardTitle = titleDuplicatesBadge
+                ? (typeof item.appName === "string" && item.appName.trim() ? item.appName.trim() : "")
+                : (rawTitle || "Approval required");
               const rawDetail = typeof item.detail === "string" ? item.detail.trim() : "";
               const rawCommand = typeof item.command === "string" ? item.command.trim() : "";
               const summaryText = rawDetail && rawDetail !== rawCommand ? rawDetail : "";
+              const optionWarnings = actions
+                .filter((action) => action.warning)
+                .map((action) => ({
+                  decision: action.decision,
+                  label: action.label,
+                  warning: action.warning,
+                }));
               const feedbackVal = approvalReasonsById[hostKey] ?? "";
               const projLabel = formatShortProject(item.projectKey ?? item.projectName);
               const threadLabel = item.threadTitle ?? (item.chatKey ? threadTitles?.[item.chatKey] : null);
@@ -1134,7 +1140,7 @@ export function NativeBottomPill({
                     children: [
                       jsx("span", {
                         className: "t3-np-badge t3-np-badge-approval",
-                        children: formatHostApprovalKindBadge(item.requestKind),
+                        children: kindBadge,
                       }, "kind"),
                       ...(showCrossThreadBadges && projLabel
                         ? [jsx("span", { className: "t3-np-badge t3-np-badge-project", children: projLabel }, "proj")]
@@ -1153,7 +1159,9 @@ export function NativeBottomPill({
                         : []),
                     ],
                   }, "meta"),
-                  jsx("div", { className: "t3-np-card-title", children: item.title || "Approval required" }, "title"),
+                  ...(cardTitle
+                    ? [jsx("div", { className: "t3-np-card-title", children: cardTitle }, "title")]
+                    : []),
                   ...(summaryText
                     ? [jsx("div", { className: "t3-np-card-detail", children: summaryText }, "detail")]
                     : []),
@@ -1179,7 +1187,7 @@ export function NativeBottomPill({
                       className: "t3-np-reason-input",
                       "data-t3-approval-reason": item.requestId,
                       disabled: busy || item.canRespond === false,
-                      placeholder: "Optional feedback…",
+                      placeholder: "Reason if you deny...",
                       value: feedbackVal,
                       onChange: (event) => {
                         const val = event?.target?.value ?? "";
@@ -1192,15 +1200,41 @@ export function NativeBottomPill({
                     : []),
                   jsx("div", {
                     className: "t3-np-approval-actions",
-                    children: actions.map((action) => jsx("button", {
-                      type: "button",
-                      className: `t3-np-btn t3-np-btn-${action.variant}`,
-                      "data-t3-approval-decision": action.decision,
-                      disabled: busy || item.canRespond === false,
-                      onClick: (event) => void handleHostApprovalClick(item, action.decision, event),
-                      children: action.label,
-                    }, action.decision)),
+                    children: actions.map((action) => {
+                      const titleParts = [];
+                      if (action.scope) titleParts.push(`Scope: ${action.scope}`);
+                      if (action.warning) titleParts.push(action.warning);
+                      const tooltip = titleParts.length > 0 ? titleParts.join(" — ") : undefined;
+                      return jsx("button", {
+                        type: "button",
+                        className: `t3-np-btn t3-np-btn-${action.variant}`,
+                        "data-t3-approval-decision": action.decision,
+                        "data-t3-approval-scope": action.scope ?? undefined,
+                        title: tooltip,
+                        disabled: busy || item.canRespond === false,
+                        onClick: (event) => void handleHostApprovalClick(item, action.decision, event),
+                        children: action.scope ? `${action.label} (${action.scope})` : action.label,
+                      }, action.decision);
+                    }),
                   }, "actions"),
+                  ...(optionWarnings.length > 0
+                    ? [jsx("div", {
+                      className: "t3-np-approval-warnings",
+                      "data-t3-approval-warnings": "true",
+                      children: optionWarnings.map((entry) => jsx("div", {
+                        className: "t3-np-approval-warning",
+                        "data-t3-approval-warning-for": entry.decision,
+                        children: `${entry.label}: ${entry.warning}`,
+                      }, entry.decision)),
+                    }, "warnings")]
+                    : []),
+                  ...(item.canRespond === false
+                    ? [jsx("div", {
+                      className: "t3-np-approval-notice",
+                      "data-t3-approval-unavailable": "true",
+                      children: "Provider process is gone. Interrupt or restart the run to respond.",
+                    }, "unavailable")]
+                    : []),
                 ],
               }, hostKey);
             }),

@@ -651,6 +651,28 @@
   overflow-x: clip;
 }
 
+.t3-np-approval-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.t3-np-approval-warning {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--warning, #f59e0b);
+  overflow-wrap: anywhere;
+}
+
+.t3-np-approval-notice {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
 .t3-np-empty {
   padding: 16px 8px;
   text-align: center;
