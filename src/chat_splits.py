@@ -820,7 +820,7 @@ def patch_chat(code: str) -> str:
             'if(t.splitKey&&(!t.enabled||!ownsSplitEvent(t.splitKey,i.target)))return;'
             'if(i.key!==`Escape`||!e&&!t.enabled',
         )
-        # Mount ComposerWidgetSlot above composer in $$
+        # Mount ComposerWidgetSlot above composer shell (outside Gv.Shell/Kv.Host border) in $$
         code = replace_once(
             code,
             'function $$(e){let n=(0,Q.c)(918)',
@@ -828,19 +828,19 @@ def patch_chat(code: str) -> str:
         )
         code = replace_once(
             code,
-            'n[724]!==qv||n[725]!==Jv?(Yv=(0,$.jsxs)(`div`,{className:`relative z-10`,children:[qv,Jv]}),n[724]=qv,n[725]=Jv,n[726]=Yv):Yv=n[726]',
-            'n[724]!==qv||n[725]!==Jv||'
+            'n[782]!==Su||n[783]!==Uv||n[784]!==Wv||n[785]!==ny?(iy=(0,$.jsxs)(`div`,{ref:Su,className:Uv,children:[Wv,ny,ry]}),n[782]=Su,n[783]=Uv,n[784]=Wv,n[785]=ny,n[786]=iy):iy=n[786]',
+            'n[782]!==Su||n[783]!==Uv||n[784]!==Wv||n[785]!==ny||'
             'n[918]!==na||n[919]!==a||n[920]!==Gi||n[921]!==ds||n[922]!==oo||n[923]!==ri?'
-            '(Yv=(0,$.jsxs)(`div`,{className:`relative z-10`,children:['
+            '(iy=(0,$.jsxs)(`div`,{ref:Su,className:Uv,children:['
             '(0,$.jsx)(ComposerWidgetSlot,{React:Z,jsx:$.jsx,chatKey:na,environmentId:a,threadId:Gi,'
             'workspacePath:ds??ri?.worktreePath??oo?.workspaceRoot??null,'
             'projectKey:oo?.repositoryIdentity?.nameWithOwner??oo?.repositoryIdentity?.slug??null,'
             'projectName:oo?.title??null,threadTitle:ri?.title??null,'
             'activeProject:oo??null,projectsAtom:trialSlotProjects.projectsAtom,'
             'threadShellsAtom:trialSlotThreads.threadShellsAtom,useAtomValue:kr,'
-            'faviconCache:trialSlotFaviconCache,faviconAtomFamily:trialSlotFaviconAtom,atomRegistry:cl}),qv,Jv]}),'
-            'n[724]=qv,n[725]=Jv,'
-            'n[918]=na,n[919]=a,n[920]=Gi,n[921]=ds,n[922]=oo,n[923]=ri,n[726]=Yv):Yv=n[726]',
+            'faviconCache:trialSlotFaviconCache,faviconAtomFamily:trialSlotFaviconAtom,atomRegistry:cl}),Wv,ny,ry]}),'
+            'n[782]=Su,n[783]=Uv,n[784]=Wv,n[785]=ny,'
+            'n[918]=na,n[919]=a,n[920]=Gi,n[921]=ds,n[922]=oo,n[923]=ri,n[786]=iy):iy=n[786]',
         )
         # Wire custom right panels and startTurn RPC in $$
         code = replace_once(
