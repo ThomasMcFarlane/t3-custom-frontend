@@ -33,6 +33,8 @@ const {
   DEFAULT_INPUT_DISPLAY_LEVEL,
   INPUT_DISPLAY_LEVELS,
   customSectionId,
+  createCustomGroup,
+  deleteCustomGroup,
   getSectionInputLevel,
   isSectionTopLevelInputOnly,
   setSectionInputLevel,
@@ -427,5 +429,105 @@ test("build-assets.py and patch-pending.py wire sectionInputLevels for both 0.1.
     (buildAssets.match(/forceTopLevelNeedsInput=/g) ?? []).length,
     2,
     "both 0.1.17 and 0.1.19 must compute forceTopLevelNeedsInput for top-level mode",
+  );
+});
+
+test("shouldSuppressSubagentPending: never hides indicator in top-level mode across nested pending cases (R1 F1)", () => {
+  const orch = makeThread({ id: "orch-f1", title: "Alpha Orchestrator", updatedAt: 500 });
+  const child = makeThread({
+    id: "child-f1",
+    title: "Child Worker",
+    updatedAt: 400,
+    delegatedFrom: { environmentId: "hq0", threadId: "orch-f1" },
+  });
+  const grand = makeThread({
+    id: "grand-f1",
+    title: "Grandchild Pending",
+    updatedAt: 300,
+    delegatedFrom: { environmentId: "hq0", threadId: "child-f1" },
+    isSubagent: true,
+  });
+  const pendingKeys = new Set(["hq0:grand-f1"]);
+
+  // Case A: orchestrator expanded, child collapsed, grandchild pending
+  const topCollapsedChild = partitionSidebarThreads({
+    active: [orch, child, grand],
+    allThreads: [orch, child, grand],
+    pendingKeys,
+    orchestratorExpanded: { "hq0:orch-f1": true, "hq0:child-f1": false },
+    sectionInputLevels: { pending: "top-level" },
+  });
+  const grpA = topCollapsedChild.orchestratorGroupsByKey.get("hq0:orch-f1");
+  assert.equal(grpA.hasPendingDescendant, true);
+  assert.equal(shouldSuppressSubagentPending(grpA, pendingKeys), false);
+
+  // Case B: orchestrator collapsed, child is open route thread, grandchild pending
+  const topRouteChild = partitionSidebarThreads({
+    active: [orch, child, grand],
+    allThreads: [orch, child, grand],
+    pendingKeys,
+    routeKey: "hq0:child-f1",
+    orchestratorExpanded: { "hq0:orch-f1": false },
+    sectionInputLevels: { pending: "top-level" },
+  });
+  const grpB = topRouteChild.orchestratorGroupsByKey.get("hq0:orch-f1");
+  assert.equal(grpB.hasPendingDescendant, true);
+  assert.deepEqual(grpB.visibleChildren.map((c) => c.key), ["hq0:child-f1"]);
+  assert.equal(shouldSuppressSubagentPending(grpB, pendingKeys), false);
+
+  // Case C: orchestrator expanded, pending grandchild behind "Show more"
+  const extraSubs = Array.from({ length: 6 }, (_, i) => makeThread({
+    id: `sub-${i}`,
+    title: `Sub ${i}`,
+    updatedAt: 490 - i,
+    delegatedFrom: { environmentId: "hq0", threadId: "child-f1" },
+  }));
+  const topShowMore = partitionSidebarThreads({
+    active: [orch, child, ...extraSubs, grand],
+    allThreads: [orch, child, ...extraSubs, grand],
+    pendingKeys,
+    orchestratorExpanded: { "hq0:orch-f1": true, "hq0:child-f1": true },
+    sectionInputLevels: { pending: "top-level" },
+  });
+  const grpC = topShowMore.orchestratorGroupsByKey.get("hq0:orch-f1");
+  assert.equal(grpC.hasPendingDescendant, true);
+  assert.equal(shouldSuppressSubagentPending(grpC, pendingKeys), false);
+
+  // Control: in subthreads mode, pending grandchild IS visible so parent suppresses duplicate indicator
+  const subVisible = partitionSidebarThreads({
+    active: [orch, child, grand],
+    allThreads: [orch, child, grand],
+    pendingKeys,
+    orchestratorExpanded: { "hq0:orch-f1": true, "hq0:child-f1": false },
+    sectionInputLevels: { pending: "subthreads" },
+  });
+  const grpSub = subVisible.orchestratorGroupsByKey.get("hq0:orch-f1");
+  assert.equal(shouldSuppressSubagentPending(grpSub, pendingKeys), true);
+});
+
+test("deleteCustomGroup cleans sectionInputLevels and toggleSectionInputLevel flips displayed value (R1 non-blocking)", () => {
+  storage.clear();
+  reloadSidebarState();
+  const group = createCustomGroup("Cleanup Group");
+  const secId = customSectionId(group.id);
+  setSectionInputLevel(secId, "top-level");
+  assert.equal(getSectionInputLevel(secId), "top-level");
+  deleteCustomGroup(group.id);
+  assert.equal(secId in getSidebarState().sectionInputLevels, false);
+
+  // Simulate another window writing "top-level" while this window's state still displays "subthreads"
+  storage.setItem(sectionInputLevelKey, JSON.stringify({ pending: "top-level", working: "top-level" }));
+  assert.equal(getSectionInputLevel("pending"), "subthreads");
+  const flipped = toggleSectionInputLevel("pending");
+  assert.equal(flipped, "top-level");
+  // Other group's concurrent write in storage is preserved
+  assert.equal(getSectionInputLevel("working"), "top-level");
+});
+
+test("chat-splits.css touch media rule keeps all 3 section action buttons visible in top-level mode (R1 F2)", () => {
+  const css = readFileSync(new URL("../src/chat-splits.css", import.meta.url), "utf8");
+  assert.match(
+    css,
+    /@media\s*\(hover:\s*none\)[\s\S]*\.t3-section-drag\[data-t3-section-input-level="top-level"\]\s*\.t3-section-actions\s*\{[\s\S]*width:\s*70px/,
   );
 });

@@ -737,10 +737,9 @@ export function setSectionInputLevel(id, level) {
 export function toggleSectionInputLevel(id) {
   const key = normaliseSectionId(id);
   if (!key) return DEFAULT_INPUT_DISPLAY_LEVEL;
-  const rawStored = readJson(sectionInputLevelKey);
-  const hasStored = rawStored !== null && typeof rawStored === "object" && !Array.isArray(rawStored);
-  const baseLevels = hasStored ? normaliseSectionInputLevels(rawStored) : normaliseSectionInputLevels(state.sectionInputLevels);
-  const current = getSectionInputLevel(key, baseLevels);
+  // Toggle from the currently displayed level so a click in this window always flips visibly,
+  // while setSectionInputLevel still merges against storage to preserve other groups' writes.
+  const current = getSectionInputLevel(key, state.sectionInputLevels);
   return setSectionInputLevel(key, current === "top-level" ? "subthreads" : "top-level");
 }
 
@@ -1850,6 +1849,11 @@ export function deleteCustomGroup(groupId) {
     const pinnedThreads = { ...state.pinnedThreads };
     delete pinnedThreads[secId];
     next.pinnedThreads = pinnedThreads;
+  }
+  if (secId in state.sectionInputLevels) {
+    const sectionInputLevels = { ...state.sectionInputLevels };
+    delete sectionInputLevels[secId];
+    next.sectionInputLevels = sectionInputLevels;
   }
   update(next);
   return true;
@@ -5496,7 +5500,6 @@ export function shouldSuppressSubagentPending(node, pendingKeys = null) {
   for (const child of node.visibleChildren) {
     if (
       isNodeDirectlyPending(child, pendingKeys) ||
-      Boolean(child.hasPendingDescendant) ||
       Boolean(child.thread?.pendingSubagentRequest) ||
       shouldSuppressSubagentPending(child, pendingKeys)
     ) {

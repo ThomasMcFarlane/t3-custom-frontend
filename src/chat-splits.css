@@ -943,7 +943,8 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
     opacity: 1;
     pointer-events: auto;
   }
-  .t3-section-actions {
+  .t3-section-actions,
+  .t3-section-drag[data-t3-section-input-level="top-level"] .t3-section-actions {
     width: 70px;
     opacity: 0.85;
     pointer-events: auto;
