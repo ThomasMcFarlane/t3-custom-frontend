@@ -36,6 +36,13 @@ import {
   getHostApprovalsStore,
   isHostApprovalsReadyMessage,
 } from "./host-approvals.mjs";
+import {
+  extractMomentoOriginFromWidget,
+  isMomentoBottomPillWidget,
+} from "./momento-api-client.mjs";
+import {
+  NativeBottomPill,
+} from "./native-bottom-pill.mjs";
 
 export {
   ALLOWED_WIDGET_SCOPES,
@@ -4683,9 +4690,14 @@ export function ComposerWidgetSlot({
   };
 
   const slotWidgets = mergeDefaultAndPinnedWidgets(defaultWidgets, pinnedWidgets, baseContext);
+  const nativeBottomPillWidget = slotWidgets.find((widget) => isMomentoBottomPillWidget(widget)) ?? null;
+  const hasNativeBottomPill = Boolean(nativeBottomPillWidget);
   const visibleWidgets = slotWidgets.filter((widget) => {
     if (widget.kind === "html") return true;
     const visKey = `${chatKey ?? ""}\0${widget.widgetId}`;
+    if (isMomentoBottomPillWidget(widget)) {
+      return embedVisibility[visKey] === true || Boolean(voiceDockActive);
+    }
     if (widget.isDefault) {
       const cached = embedStateCache?.get?.(chatKey, widget.widgetId);
       if (cached) return cached.visible === true;
@@ -4698,7 +4710,7 @@ export function ComposerWidgetSlot({
   const hasVisible = hasVisibleWidgets || voiceDockActive;
   let hasExpandedWidget = false;
   for (const widget of visibleWidgets) {
-    if (widget.kind === "url" && widget.isDefault) {
+    if (widget.kind === "url" && widget.isDefault && !isMomentoBottomPillWidget(widget)) {
       const cached = embedStateCache?.get?.(chatKey, widget.widgetId) ?? null;
       if (cached?.visible && cached?.expanded) {
         hasExpandedWidget = true;
@@ -4706,24 +4718,27 @@ export function ComposerWidgetSlot({
     }
   }
   const isSoleVisibleDefaultWidget = Boolean(
-    visibleWidgets.length === 1
+    !hasNativeBottomPill
+    && visibleWidgets.length === 1
     && visibleWidgets[0].kind === "url"
     && visibleWidgets[0].isDefault,
   );
-  const voiceJoinMode = !voiceDockActive || !isSoleVisibleDefaultWidget
-    ? "none"
-    : hasExpandedWidget
-      ? (hostedPaneId ? "inset" : "none")
-      : isDesktopViewport
-        ? "side"
-        : "none";
-  const isVoiceJoinCandidate = voiceJoinMode !== "none";
+  const voiceJoinMode = hasNativeBottomPill
+    ? "inline"
+    : !voiceDockActive || !isSoleVisibleDefaultWidget
+      ? "none"
+      : hasExpandedWidget
+        ? (hostedPaneId ? "inset" : "none")
+        : isDesktopViewport
+          ? "side"
+          : "none";
+  const isVoiceJoinCandidate = voiceJoinMode !== "none" && voiceJoinMode !== "inline";
   const defaultWidgetVoiceSlotRect = isSoleVisibleDefaultWidget && hasExpandedWidget
     ? (embedStateCache?.get?.(chatKey, visibleWidgets[0].widgetId)?.voiceSlotRect ?? null)
     : null;
   const hasReservedVoiceSlot = Boolean(defaultWidgetVoiceSlotRect);
   const isHostedInsetVoice = Boolean(
-    hostedPaneId && voiceDockActive && voiceJoinMode === "inset" && hasReservedVoiceSlot,
+    !hasNativeBottomPill && hostedPaneId && voiceDockActive && voiceJoinMode === "inset" && hasReservedVoiceSlot,
   );
   const context = {
     ...baseContext,
@@ -4733,7 +4748,7 @@ export function ComposerWidgetSlot({
   };
 
   const hostedDefaultWidgets = hostedPaneId
-    ? slotWidgets.filter((widget) => widget.kind === "url" && widget.isDefault)
+    ? slotWidgets.filter((widget) => widget.kind === "url" && widget.isDefault && !isMomentoBottomPillWidget(widget))
     : EMPTY_LIST;
   const hostedWidgetSignature = hostedDefaultWidgets
     .map((widget) => `${widget.widgetId}:${widget.urlTemplate ?? widget.url}`)
@@ -4754,7 +4769,7 @@ export function ComposerWidgetSlot({
       widgets: hostedDefaultWidgets,
       openThread,
       placeholders: new Map(placeholderRefs.current),
-      transcriptOpen: Boolean(voiceDockActive && transcriptOpen),
+      transcriptOpen: Boolean(!hasNativeBottomPill && voiceDockActive && transcriptOpen),
       onCloseTranscript: closeTranscript,
       slotEl: slotElementRef.current,
       voiceDockEl,
@@ -4818,12 +4833,31 @@ export function ComposerWidgetSlot({
       joinedPillWidth = cached.pillWidth;
     }
   }
-  const domVoiceJoinMode = voiceJoinMode === "inset" && hasReservedVoiceSlot
-    ? "inset"
-    : (voiceJoinMode === "side" && joinedPillWidth ? "side" : "none");
+  const domVoiceJoinMode = hasNativeBottomPill
+    ? "inline"
+    : voiceJoinMode === "inset" && hasReservedVoiceSlot
+      ? "inset"
+      : (voiceJoinMode === "side" && joinedPillWidth ? "side" : "none");
   const voiceJoined = domVoiceJoinMode !== "none";
 
   const widgetChildren = slotWidgets.map((widget) => {
+    if (isMomentoBottomPillWidget(widget)) {
+      const isPrimaryNative = widget === nativeBottomPillWidget;
+      return jsx(NativeBottomPill, {
+        React,
+        jsx,
+        widgetId: widget.widgetId,
+        momentoOrigin: extractMomentoOriginFromWidget(widget),
+        context,
+        hostApprovalsStore,
+        openThread,
+        voiceDockActive: isPrimaryNative ? voiceDockActive : false,
+        voiceDockRef: isPrimaryNative ? voiceDockRef : null,
+        transcriptOpen: isPrimaryNative ? transcriptOpen : false,
+        onVoiceDockKeyDown: isPrimaryNative ? handleVoiceDockKeyDown : null,
+        onVisibilityChange: handleVisibilityChange,
+      }, `native-pill:${widget.widgetId}`);
+    }
     if (widget.kind === "url" && widget.isDefault && hostedPaneId) {
       const cached = embedStateCache?.get?.(chatKey, widget.widgetId) ?? null;
       const isVisible = Boolean(cached?.visible);
@@ -4896,7 +4930,7 @@ export function ComposerWidgetSlot({
           : undefined,
         children: widgetChildren,
       }, "pill-widgets"),
-      ...(!isHostedInsetVoice
+      ...(!isHostedInsetVoice && !hasNativeBottomPill
         ? [jsx("div", {
           ref: voiceDockRef,
           className: "t3-composer-voice-dock",
@@ -4911,7 +4945,7 @@ export function ComposerWidgetSlot({
           onKeyDown: handleVoiceDockKeyDown,
         }, "voice-dock")]
         : []),
-      ...(!hostedPaneId && voiceDockActive && transcriptOpen
+      ...((!hostedPaneId || hasNativeBottomPill) && voiceDockActive && transcriptOpen
         ? [jsx(VoiceTranscriptPopover, {
           React,
           jsx,

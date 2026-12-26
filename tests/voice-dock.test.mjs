@@ -1173,10 +1173,10 @@ test("mo-hp8quu: ComposerWidgetSlot sets data-voice-joined only for sole collaps
     subscribe: () => () => {},
     getSnapshot: () => [
       {
-        widgetId: "momento-pill",
+        widgetId: "custom-pill",
         kind: "url",
-        title: "Momento",
-        url: "https://momento.example.test/embed/pinned-feed",
+        title: "Custom Pill",
+        url: "https://widgets.example.test/embed/status-dock",
       },
     ],
   };
@@ -1190,7 +1190,7 @@ test("mo-hp8quu: ComposerWidgetSlot sets data-voice-joined only for sole collaps
         type: "t3:widget_state",
         ...cachedState,
       });
-      embedStateCache.set("hq0:t-1", "momento-pill", parsed);
+      embedStateCache.set("hq0:t-1", "custom-pill", parsed);
     }
     const voiceDockStore = createVoiceDockStore({ documentImpl: null });
     if (voiceActive) {
@@ -1382,13 +1382,13 @@ test("mo-d0s0t9: ComposerWidgetSlot propagates host-viewport-gated voiceJoined w
   };
   const jsx = (type, props, key) => ({ type, props, key });
   const defaultWidget = {
-    widgetId: "momento-feed",
+    widgetId: "custom-feed",
     kind: "url",
-    url: "https://momento.dynacom.dev/embed/pinned-feed",
-    origin: "https://momento.dynacom.dev",
+    url: "https://widgets.example.test/embed/status-feed",
+    origin: "https://widgets.example.test",
     isDefault: true,
     defaultVisible: true,
-    title: "Momento",
+    title: "Custom Feed",
   };
   const themeStore = {
     subscribe: () => () => {},
@@ -1408,7 +1408,7 @@ test("mo-d0s0t9: ComposerWidgetSlot propagates host-viewport-gated voiceJoined w
   } = {}) {
     const embedStateCache = createEmbedWidgetStateCache();
     if (cachedState) {
-      embedStateCache.set("hq0:t-1", "momento-feed", cachedState);
+      embedStateCache.set("hq0:t-1", "custom-feed", cachedState);
     }
     const voiceDockStore = {
       subscribe: () => () => {},

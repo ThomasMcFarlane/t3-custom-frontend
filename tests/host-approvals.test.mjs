@@ -582,10 +582,10 @@ test("mo-8ufjw8 R1: hidden pill does not suppress native cards and in-place ifra
   const runtimeConfigStore = {
     subscribe: () => () => {},
     getSnapshot: () => [{
-      widgetId: "momento-questions",
+      widgetId: "custom-approvals-dock",
       kind: "url",
-      title: "Momento",
-      url: "https://momento.example.test/embed/pinned-feed?scope={scope}",
+      title: "Custom Dock",
+      url: "https://widgets.example.test/embed/status-dock?scope={scope}",
     }],
   };
 
@@ -624,7 +624,7 @@ test("mo-8ufjw8 R1: hidden pill does not suppress native cards and in-place ifra
   };
   const dispatchFromIframe = (data) => {
     for (const fn of [...listeners]) {
-      fn({ source: fakeWin, origin: "https://momento.example.test", data });
+      fn({ source: fakeWin, origin: "https://widgets.example.test", data });
     }
   };
 

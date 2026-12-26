@@ -270,11 +270,11 @@ test("mo-g3mzez: ComposerWidgetSlot feeds live atom threadTitles/projectIcons an
 
   const defaultWidgets = [
     {
-      widgetId: "momento-feed",
+      widgetId: "custom-status-feed",
       kind: "url",
-      url: "https://momento.dynacom.dev/embed/pinned-feed",
-      origin: "https://momento.dynacom.dev",
-      title: "Momento",
+      url: "https://widgets.example.test/embed/status-feed",
+      origin: "https://widgets.example.test",
+      title: "Custom Feed",
       isDefault: true,
       scopes: ["inbox", "project", "thread"],
     },
@@ -294,7 +294,7 @@ test("mo-g3mzez: ComposerWidgetSlot feeds live atom threadTitles/projectIcons an
 
   const renderSlot = ({ isDesktop = true, expanded = true, pillWidth = 220, voiceSlotRect = null, pinned = [] } = {}) => {
     resetRender();
-    embedStateCache.set("hq0:mcp:launch:aaa", "momento-feed", {
+    embedStateCache.set("hq0:mcp:launch:aaa", "custom-status-feed", {
       visible: true,
       expanded,
       height: expanded ? 340 : 36,
@@ -584,11 +584,11 @@ test("mo-g3mzez: threadProjectMeta updates warm slot registration when projects 
   const useAtomValue = (atom) => (atom === projectsAtom ? currentProjects : threadShellsData);
   const defaultWidgets = [
     {
-      widgetId: "momento-feed",
+      widgetId: "custom-status-feed",
       kind: "url",
-      url: "https://momento.dynacom.dev/embed/pinned-feed",
-      origin: "https://momento.dynacom.dev",
-      title: "Momento",
+      url: "https://widgets.example.test/embed/status-feed",
+      origin: "https://widgets.example.test",
+      title: "Custom Feed",
       isDefault: true,
       scopes: ["inbox", "project", "thread"],
     },

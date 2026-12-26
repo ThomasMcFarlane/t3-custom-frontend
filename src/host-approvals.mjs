@@ -531,6 +531,8 @@ export function createHostApprovalsStore() {
   const globalEnvPermissions = new Map();
   // Cached merged frozen arrays per chatKey for referential stability in useSyncExternalStore.
   const mergedCache = new Map();
+  // Cached inbox rollup frozen arrays per inboxChatKey for referential stability in useSyncExternalStore.
+  const inboxCache = new Map();
   // Guard against duplicate concurrent submissions for the same requestId.
   const inFlightRequests = new Set();
   // Keep succeeded requests marked as responding until the host snapshot removes them.
@@ -600,6 +602,7 @@ export function createHostApprovalsStore() {
   };
 
   const notifyApprovals = () => {
+    inboxCache.clear();
     for (const listener of [...approvalListeners]) {
       try {
         listener();
@@ -845,6 +848,7 @@ export function createHostApprovalsStore() {
 
   const registerGlobalResponders = (ownerToken, responders) => {
     const token = ownerToken ?? DEFAULT_OWNER_TOKEN;
+    inboxCache.clear();
     if (!responders || typeof responders !== "object") {
       if (globalResponders.delete(token)) notifyApprovals();
       return;
@@ -863,11 +867,13 @@ export function createHostApprovalsStore() {
 
   const unregisterGlobalResponders = (ownerToken) => {
     const token = ownerToken ?? DEFAULT_OWNER_TOKEN;
+    inboxCache.clear();
     globalResponders.delete(token);
   };
 
   const getApprovalsForInbox = (inboxChatKey = null) => {
     const ownKey = cleanString(inboxChatKey);
+    const cacheKey = ownKey ?? "";
     const seen = new Set();
     const merged = [];
     const pushItem = (item, applyGlobal = false) => {
@@ -901,7 +907,31 @@ export function createHostApprovalsStore() {
     for (const entry of globalEntries) {
       pushItem(entry.item, true);
     }
-    return merged.length > 0 ? Object.freeze(merged) : EMPTY_APPROVALS;
+    if (merged.length === 0) {
+      inboxCache.set(cacheKey, EMPTY_APPROVALS);
+      return EMPTY_APPROVALS;
+    }
+    const prev = inboxCache.get(cacheKey);
+    if (
+      prev
+      && prev.length === merged.length
+      && prev.every((item, idx) => {
+        const next = merged[idx];
+        return item === next || (
+          item.requestId === next.requestId
+          && item.chatKey === next.chatKey
+          && item.canRespond === next.canRespond
+          && item.isResponding === next.isResponding
+          && item.title === next.title
+          && item.detail === next.detail
+        );
+      })
+    ) {
+      return prev;
+    }
+    const result = Object.freeze(merged);
+    inboxCache.set(cacheKey, result);
+    return result;
   };
 
   const getApprovalsForScope = (chatKey, scope = "thread") => {
