@@ -8,8 +8,11 @@ import {
   DEFAULT_EXECUTE_RELOAD_BYPASS_MS,
   DEFAULT_VERSION_FETCH_TIMEOUT_MS,
   RELOAD_BANNER_ID,
+  SIDEBAR_ANCHOR_INSET_PX,
   allowChunkReload,
+  createInfinityLogoElement,
   createReloadGuard,
+  findLeftSidebarAnchor,
   hasActiveVoiceDomIndicator,
   hasUnsentComposerText,
   isDesktopApp,
@@ -507,11 +510,15 @@ test("editor and voice DOM helpers ignore zero-width spaces, hidden editors, and
 
 test("reload-guard.css constrains banner width and wrapping for desktop and 360px mobile", () => {
   const css = readFileSync(new URL("../src/reload-guard.css", import.meta.url), "utf8");
-  assert.match(css, /max-width:\s*min\(380px,\s*calc\(100vw - 32px\)\)/);
+  assert.match(css, /left:\s*12px/);
+  assert.match(css, /bottom:\s*12px/);
+  assert.match(css, /max-width:\s*calc\(100vw - 24px\)/);
   assert.match(css, /min-width:\s*0/);
   assert.match(css, /overflow-x:\s*clip/);
   assert.match(css, /overflow-wrap:\s*anywhere/);
+  assert.match(css, /@media\s*\(max-width:\s*768px\)/);
   assert.match(css, /@media\s*\(max-width:\s*480px\)/);
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 });
 
 test("xterm helper textarea and non-composer controls inside split panes never trip typing guard", () => {
@@ -1424,4 +1431,205 @@ test("mo-nfr1m4 nit: executeReload bypass is finite and re-arms after timeout", 
   windowImpl.dispatch("beforeunload", after);
   assert.equal(after.defaultPrevented, true);
   guard.uninstall();
+});
+
+function makeSidebarFakeElement({
+  tagName = "DIV",
+  attrs = {},
+  rect = { left: 0, top: 0, width: 260, height: 800, right: 260, bottom: 800 },
+  selectors = {},
+} = {}) {
+  const el = makeFakeElement({ tagName, attrs });
+  el.style = {
+    props: {},
+    setProperty(k, v) {
+      this.props[k] = String(v);
+    },
+    removeProperty(k) {
+      delete this.props[k];
+    },
+  };
+  el.getBoundingClientRect = () => ({ ...rect });
+  el.querySelector = (selector) => {
+    for (const [key, match] of Object.entries(selectors)) {
+      if (selector.includes(key)) return match;
+    }
+    return null;
+  };
+  return el;
+}
+
+test("mo-59dmk5: anchors popup above left sidebar footer on desktop and falls back when collapsed/missing/mobile", () => {
+  const footer = makeSidebarFakeElement({
+    tagName: "DIV",
+    attrs: { "data-slot": "sidebar-footer" },
+    rect: { left: 0, top: 744, width: 260, height: 56, right: 260, bottom: 800 },
+  });
+  const container = makeSidebarFakeElement({
+    tagName: "DIV",
+    attrs: { "data-slot": "sidebar-container" },
+    rect: { left: 0, top: 0, width: 260, height: 800, right: 260, bottom: 800 },
+  });
+  const sidebar = makeSidebarFakeElement({
+    tagName: "DIV",
+    attrs: { "data-slot": "sidebar", "data-side": "left", "data-state": "expanded" },
+    rect: { left: 0, top: 0, width: 260, height: 800, right: 260, bottom: 800 },
+    selectors: { "sidebar-container": container, "sidebar-footer": footer },
+  });
+
+  const { documentImpl, windowImpl, body } = makeFakeDom();
+  const baseQueryAll = documentImpl.querySelectorAll.bind(documentImpl);
+  documentImpl.querySelectorAll = (selector) => {
+    if (selector.includes('data-slot="sidebar"')) return [sidebar];
+    return baseQueryAll(selector);
+  };
+  windowImpl.innerWidth = 1280;
+  windowImpl.innerHeight = 800;
+
+  // Replace createElement so bannerEl gets a style mock supporting setProperty/removeProperty.
+  documentImpl.createElement = (tag) => makeSidebarFakeElement({ tagName: tag.toUpperCase() });
+
+  const guard = createReloadGuard({ windowImpl, documentImpl, isVoiceActive: () => false });
+  guard.install();
+  guard.requestReload(() => true);
+
+  const banner = body.children[0];
+  assert.equal(banner.id, RELOAD_BANNER_ID);
+  assert.equal(banner.getAttribute("data-placement"), "sidebar");
+  assert.equal(banner.style.props.left, `${SIDEBAR_ANCHOR_INSET_PX}px`);
+  assert.equal(banner.style.props.width, `${260 - SIDEBAR_ANCHOR_INSET_PX * 2}px`);
+  assert.equal(banner.style.props.bottom, `${800 - 744 + SIDEBAR_ANCHOR_INSET_PX}px`);
+  assert.equal(banner.style.props.right, "auto");
+  assert.equal(banner.style.props.top, "auto");
+
+  // Collapsing sidebar falls back cleanly to bottom-left floating card.
+  sidebar.setAttribute("data-state", "collapsed");
+  guard.updateBannerPosition();
+  assert.equal(banner.getAttribute("data-placement"), "floating");
+  assert.equal(banner.style.props.left, undefined);
+  assert.equal(banner.style.props.bottom, undefined);
+  assert.equal(banner.style.props.width, undefined);
+
+  // Expanding again re-docks; shrinking viewport to mobile (360px) forces floating fallback.
+  sidebar.setAttribute("data-state", "expanded");
+  windowImpl.innerWidth = 360;
+  assert.equal(findLeftSidebarAnchor(documentImpl, windowImpl), null);
+  guard.updateBannerPosition();
+  assert.equal(banner.getAttribute("data-placement"), "floating");
+
+  guard.uninstall();
+});
+
+test("mo-59dmk5: renders inline SVG T3 Infinity logo safely via createElementNS without innerHTML", () => {
+  const src = readFileSync(new URL("../src/reload-guard.mjs", import.meta.url), "utf8");
+  assert.equal(src.includes("innerHTML"), false, "reload-guard.mjs must never use innerHTML");
+
+  const nsCalls = [];
+  const doc = {
+    createElement(tag) {
+      return makeFakeElement({ tagName: tag.toUpperCase() });
+    },
+    createElementNS(ns, tag) {
+      nsCalls.push({ ns, tag });
+      return makeFakeElement({ tagName: tag.toUpperCase() });
+    },
+  };
+
+  const logo = createInfinityLogoElement(doc);
+  assert.ok(logo);
+  assert.equal(logo.className, "t3-reload-guard-logo");
+  assert.equal(logo.getAttribute("aria-hidden"), "true");
+  assert.ok(nsCalls.length > 0);
+  assert.ok(nsCalls.every((c) => c.ns === "http://www.w3.org/2000/svg"));
+  assert.equal(logo.children[0].tagName, "SVG");
+  assert.equal(logo.children[0].getAttribute("viewBox"), "0 0 32 32");
+});
+
+test("mo-59dmk5: disconnects ResizeObserver, MutationObserver, and resize listener on hideBanner and uninstall", () => {
+  const events = {
+    resizeAdded: 0,
+    resizeRemoved: 0,
+    roObserved: 0,
+    roDisconnected: 0,
+    moObserved: 0,
+    moDisconnected: 0,
+  };
+  const footer = makeSidebarFakeElement({
+    tagName: "DIV",
+    attrs: { "data-slot": "sidebar-footer" },
+    rect: { left: 0, top: 744, width: 260, height: 56, right: 260, bottom: 800 },
+  });
+  const container = makeSidebarFakeElement({
+    tagName: "DIV",
+    attrs: { "data-slot": "sidebar-container" },
+    rect: { left: 0, top: 0, width: 260, height: 800, right: 260, bottom: 800 },
+  });
+  const sidebar = makeSidebarFakeElement({
+    tagName: "DIV",
+    attrs: { "data-slot": "sidebar", "data-side": "left", "data-state": "expanded" },
+    rect: { left: 0, top: 0, width: 260, height: 800, right: 260, bottom: 800 },
+    selectors: { "sidebar-container": container, "sidebar-footer": footer },
+  });
+
+  const { documentImpl, windowImpl, body } = makeFakeDom();
+  const baseQueryAll = documentImpl.querySelectorAll.bind(documentImpl);
+  documentImpl.querySelectorAll = (selector) => {
+    if (selector.includes('data-slot="sidebar"')) return [sidebar];
+    return baseQueryAll(selector);
+  };
+  documentImpl.createElement = (tag) => makeSidebarFakeElement({ tagName: tag.toUpperCase() });
+  windowImpl.innerWidth = 1280;
+  windowImpl.innerHeight = 800;
+  const origAdd = windowImpl.addEventListener.bind(windowImpl);
+  const origRemove = windowImpl.removeEventListener.bind(windowImpl);
+  windowImpl.addEventListener = (type, fn, opts) => {
+    if (type === "resize") events.resizeAdded += 1;
+    origAdd(type, fn, opts);
+  };
+  windowImpl.removeEventListener = (type, fn, opts) => {
+    if (type === "resize") events.resizeRemoved += 1;
+    origRemove(type, fn, opts);
+  };
+  windowImpl.ResizeObserver = class {
+    observe() {
+      events.roObserved += 1;
+    }
+    unobserve() {}
+    disconnect() {
+      events.roDisconnected += 1;
+    }
+  };
+  windowImpl.MutationObserver = class {
+    observe() {
+      events.moObserved += 1;
+    }
+    disconnect() {
+      events.moDisconnected += 1;
+    }
+  };
+
+  const guard = createReloadGuard({ windowImpl, documentImpl, isVoiceActive: () => false });
+  guard.install();
+  guard.requestReload(() => true);
+
+  assert.equal(body.children.length, 1);
+  assert.equal(events.resizeAdded, 1);
+  assert.ok(events.roObserved >= 1);
+  assert.equal(events.moObserved, 1);
+
+  guard.hideBanner();
+  assert.equal(body.children.length, 0);
+  assert.equal(events.resizeRemoved, 1);
+  assert.equal(events.roDisconnected, 1);
+  assert.equal(events.moDisconnected, 1);
+
+  // Re-show and verify uninstall() also cleans up.
+  guard.requestReload(() => true);
+  assert.equal(events.resizeAdded, 2);
+  assert.equal(events.moObserved, 2);
+
+  guard.uninstall();
+  assert.equal(events.resizeRemoved, 2);
+  assert.equal(events.roDisconnected, 2);
+  assert.equal(events.moDisconnected, 2);
 });
