@@ -777,7 +777,7 @@ test("mo-lsmwj9 + stack-both-pills: ComposerWidgetSlot stacks original Momento i
   // No separate external voice-dock div outside NativeBottomPill
   const externalVoiceDock = tree.props.children.find((c) => c?.key === "voice-dock");
   assert.equal(externalVoiceDock, undefined);
-  // Warm embed registry receives the original Momento iframe widget while keeping transcriptOpen=false
+  // Warm embed registry receives the original Momento iframe widget and hosts the voice transcript popover when opened
   const registeredSlot = warmEmbedRegistry.getSlot("pane-1");
   assert.equal(registeredSlot.widgets.length, 1);
   assert.equal(registeredSlot.widgets[0].widgetId, "momento-dock");
@@ -795,6 +795,33 @@ test("mo-lsmwj9 + stack-both-pills: ComposerWidgetSlot stacks original Momento i
   assert.equal(widgetChildren[1].key, "native-pill:momento-dock");
   assert.equal(widgetChildren[1].type, NativeBottomPill);
   assert.equal(widgetChildren[1].props.voiceDockActive, true);
+
+  // Activating the voice dock opens the transcript in the warm overlay layer (above any expanded iframe)
+  widgetChildren[1].props.onVoiceDockKeyDown({ key: "Enter", preventDefault() {} });
+  host.reset();
+  const treeOpen = ComposerWidgetSlot({
+    React: host.React,
+    jsx,
+    chatKey: "hq0:t-1",
+    environmentId: "hq0",
+    threadId: "t-1",
+    projectKey: "ThomasMcFarlane/t3-infinity",
+    threadTitle: "Feature thread",
+    themeStore,
+    pinnedStore,
+    runtimeConfigStore,
+    embedStateCache,
+    warmEmbedRegistry,
+    voiceDockStore,
+    hostApprovalsStore,
+  });
+  host.flush();
+  assert.equal(warmEmbedRegistry.getSlot("pane-1").transcriptOpen, true);
+  assert.equal(
+    treeOpen.props.children.find((c) => c?.key === "voice-transcript-popover"),
+    undefined,
+    "hosted pane must render VoiceTranscriptPopover in warm overlay, not inside chat pane"
+  );
 
   assert.equal(widgetChildren[2].key, "pinned:custom-html-card");
   assert.equal(widgetChildren[3].key, "embed:hq0:t-1:custom-url-card");

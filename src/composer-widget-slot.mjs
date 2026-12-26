@@ -4791,7 +4791,7 @@ export function ComposerWidgetSlot({
       widgets: hostedDefaultWidgets,
       openThread,
       placeholders: new Map(placeholderRefs.current),
-      transcriptOpen: Boolean(!hasNativeBottomPill && voiceDockActive && transcriptOpen),
+      transcriptOpen: Boolean(voiceDockActive && transcriptOpen),
       onCloseTranscript: closeTranscript,
       slotEl: slotElementRef.current,
       voiceDockEl,
@@ -4979,7 +4979,7 @@ export function ComposerWidgetSlot({
           onKeyDown: handleVoiceDockKeyDown,
         }, "voice-dock")]
         : []),
-      ...((!hostedPaneId || hasNativeBottomPill) && voiceDockActive && transcriptOpen
+      ...(!hostedPaneId && voiceDockActive && transcriptOpen
         ? [jsx(VoiceTranscriptPopover, {
           React,
           jsx,
