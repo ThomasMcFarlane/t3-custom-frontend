@@ -11,6 +11,8 @@ import {
   formatShortDigest,
   formatShortVersion,
   getRuntimeStatus,
+  getRuntimeVersionsStore,
+  isCliComponentKey,
   normalizeRuntimeVersionsPayload,
   resolveRuntimeVersionsUrl,
 } from "../src/runtime-versions.mjs";
@@ -19,7 +21,6 @@ function makeFakeReact(snapshotRef) {
   return {
     useSyncExternalStore(subscribe, getSnapshot) {
       if (subscribe) {
-        // Keep test synchronous without leaking timers.
         const snap = getSnapshot();
         return snap ?? snapshotRef.value;
       }
@@ -30,6 +31,21 @@ function makeFakeReact(snapshotRef) {
 
 function fakeJsx(type, props, key) {
   return { type, props: props ?? {}, key: key ?? null };
+}
+
+function collectNodes(node, predicate, out = []) {
+  if (!node) return out;
+  if (Array.isArray(node)) {
+    for (const child of node) collectNodes(child, predicate, out);
+    return out;
+  }
+  if (typeof node === "object") {
+    if (predicate(node)) out.push(node);
+    if (node.props && node.props.children !== undefined) {
+      collectNodes(node.props.children, predicate, out);
+    }
+  }
+  return out;
 }
 
 describe("resolveRuntimeVersionsUrl", () => {
@@ -76,31 +92,39 @@ describe("formatting helpers", () => {
     assert.equal(formatShortVersion(undefined), null);
   });
 
-  test("formatCliVersion and formatComponentLabel", () => {
+  test("formatCliVersion, isCliComponentKey, and formatComponentLabel", () => {
     assert.equal(formatCliVersion({ name: "agy", version: "2.1.0" }), "agy 2.1.0");
     assert.equal(formatCliVersion({ name: "claude" }), "claude");
     assert.equal(formatCliVersion({ version: "1.0.0" }), "1.0.0");
     assert.equal(formatCliVersion(null), null);
+    assert.equal(isCliComponentKey("cli"), true);
+    assert.equal(isCliComponentKey("cli:codex"), true);
+    assert.equal(isCliComponentKey("agentGuard"), false);
     assert.equal(formatComponentLabel("agentRuntimeDigest"), "Pod image");
     assert.equal(formatComponentLabel("agentGuard"), "agent-guard");
     assert.equal(formatComponentLabel("ais"), ".ais");
     assert.equal(formatComponentLabel("cli"), "CLI");
+    assert.equal(formatComponentLabel("cli:codex"), "codex CLI");
+    assert.equal(formatComponentLabel("cli:agy"), "agy CLI");
+    // Prototype key guard
+    assert.equal(formatComponentLabel("constructor"), "constructor");
+    assert.equal(formatComponentLabel("toString"), "toString");
   });
 });
 
 describe("getRuntimeStatus", () => {
-  test("returns Up to date when matching latest", () => {
+  test("uses server flags as the only source of truth (v1.2.3 vs 1.2.3 is current)", () => {
     const latest = {
       agentRuntimeDigest: "sha256:111111111111222222222222",
       agentGuard: "abc123",
       ais: "def456",
-      clis: { agy: "2.0.0" },
+      clis: { agy: "1.2.3", codex: "1.2.3" },
     };
     const entry = {
       agentRuntimeDigest: "sha256:111111111111222222222222",
-      agentGuard: "abc123",
+      agentGuard: "vabc123",
       ais: "def456",
-      cli: { name: "agy", version: "2.0.0" },
+      cli: { name: "agy", version: "v1.2.3" },
       updateAvailable: false,
       restartRequired: false,
       outdatedComponents: [],
@@ -110,6 +134,25 @@ describe("getRuntimeStatus", () => {
     assert.equal(status.label, "Up to date");
     assert.equal(status.updateAvailable, false);
     assert.equal(status.restartRequired, false);
+    assert.deepEqual(status.outdatedComponents, []);
+  });
+
+  test("does NOT run client-side drift comparison when server says current", () => {
+    const status = getRuntimeStatus(
+      {
+        agentGuard: "old-sha",
+        cli: { name: "codex", version: "0.9.0" },
+        updateAvailable: false,
+        restartRequired: false,
+        outdatedComponents: [],
+      },
+      {
+        agentGuard: "new-sha",
+        clis: { codex: "1.0.0" },
+      },
+    );
+    assert.equal(status.state, "current");
+    assert.equal(status.label, "Up to date");
     assert.deepEqual(status.outdatedComponents, []);
   });
 
@@ -125,40 +168,111 @@ describe("getRuntimeStatus", () => {
     assert.deepEqual(status.outdatedComponents, ["agentRuntimeDigest", "agentGuard"]);
   });
 
-  test("detects drift against latest even when outdatedComponents is empty", () => {
+  test("returns Update available for cli:codex when server reports it outdated", () => {
     const status = getRuntimeStatus(
       {
-        agentGuard: "old-sha",
         cli: { name: "codex", version: "0.9.0" },
-        updateAvailable: false,
+        updateAvailable: true,
         restartRequired: false,
+        outdatedComponents: ["cli:codex"],
       },
       {
-        agentGuard: "new-sha",
         clis: { codex: "1.0.0" },
       },
     );
     assert.equal(status.state, "update");
     assert.equal(status.label, "Update available");
-    assert.deepEqual(status.outdatedComponents, ["agentGuard", "cli"]);
+    assert.deepEqual(status.outdatedComponents, ["cli:codex"]);
+  });
+
+  test("returns Unknown when thread has no version data (eu2 fixture) or latest is empty", () => {
+    const emptyEu2 = {
+      podName: "agent-run-eu2",
+      node: "eu2",
+      agentRuntimeDigest: null,
+      agentGuard: null,
+      ais: null,
+      cli: null,
+      updateAvailable: false,
+      restartRequired: false,
+      outdatedComponents: [],
+    };
+    const latest = {
+      agentRuntimeDigest: "sha256:111111111111222222222222",
+      agentGuard: "abc123",
+      ais: "def456",
+      clis: { codex: "1.2.3" },
+    };
+    const statusNoVersions = getRuntimeStatus(emptyEu2, latest);
+    assert.equal(statusNoVersions.state, "unknown");
+    assert.equal(statusNoVersions.label, "Unknown");
+
+    const statusNoLatest = getRuntimeStatus(
+      {
+        agentGuard: "abc123",
+        updateAvailable: false,
+        restartRequired: false,
+        outdatedComponents: [],
+      },
+      null,
+    );
+    assert.equal(statusNoLatest.state, "unknown");
+    assert.equal(statusNoLatest.label, "Unknown");
   });
 });
 
 describe("normalizeRuntimeVersionsPayload", () => {
-  test("rejects invalid payloads", () => {
+  test("rejects invalid top-level payloads", () => {
     assert.equal(normalizeRuntimeVersionsPayload(null), null);
     assert.equal(normalizeRuntimeVersionsPayload([]), null);
     assert.equal(normalizeRuntimeVersionsPayload({}), null);
     assert.equal(normalizeRuntimeVersionsPayload({ threads: [] }), null);
   });
 
-  test("accepts valid payload shape", () => {
+  test("coerces malformed non-string fields to null so React never crashes", () => {
     const normalized = normalizeRuntimeVersionsPayload({
-      latest: { agentGuard: "123" },
-      threads: { t1: { podName: "agent-run-1" } },
+      latest: {
+        agentRuntimeDigest: { bad: true },
+        agentGuard: 12345,
+        ais: "good-ais",
+        clis: { codex: "1.2.3", bad: { v: 2 }, constructor: "ignored-non-issue" },
+        updatedAt: [],
+      },
+      threads: {
+        "t-malformed": {
+          podName: { a: 1 },
+          node: 42,
+          environmentId: false,
+          provider: ["gemini"],
+          podStartedAt: { ts: 1 },
+          agentRuntimeDigest: 999,
+          agentGuard: null,
+          ais: "   ",
+          cli: { name: "codex", version: { nested: "obj" } },
+          updateAvailable: false,
+          restartRequired: false,
+          outdatedComponents: ["cli:codex", 123, { x: 1 }, ""],
+        },
+      },
     });
-    assert.deepEqual(normalized.latest, { agentGuard: "123" });
-    assert.deepEqual(normalized.threads.t1, { podName: "agent-run-1" });
+    assert.equal(normalized.latest.agentRuntimeDigest, null);
+    assert.equal(normalized.latest.agentGuard, null);
+    assert.equal(normalized.latest.ais, "good-ais");
+    assert.equal(normalized.latest.clis.codex, "1.2.3");
+    assert.equal(normalized.latest.clis.bad, undefined);
+    assert.equal(normalized.latest.updatedAt, null);
+
+    const t = normalized.threads["t-malformed"];
+    assert.equal(t.podName, null);
+    assert.equal(t.node, null);
+    assert.equal(t.environmentId, null);
+    assert.equal(t.provider, null);
+    assert.equal(t.podStartedAt, null);
+    assert.equal(t.agentRuntimeDigest, null);
+    assert.equal(t.agentGuard, null);
+    assert.equal(t.ais, null);
+    assert.deepEqual(t.cli, { name: "codex", version: null });
+    assert.deepEqual(t.outdatedComponents, ["cli:codex"]);
   });
 });
 
@@ -184,8 +298,8 @@ describe("createRuntimeVersionsStore", () => {
     const p1 = store.refresh();
     const p2 = store.refresh();
     assert.equal(calls, 1);
-    assert.equal(lastArgs.length, 1);
     assert.equal(lastArgs[0], RUNTIME_VERSIONS_PATH);
+    assert.equal(lastArgs[1]?.headers, undefined);
 
     resolveFetch({
       ok: true,
@@ -214,6 +328,108 @@ describe("createRuntimeVersionsStore", () => {
     assert.ok(info);
     assert.equal(info.status.state, "restart");
     assert.equal(store.getThreadEntry("missing"), null);
+  });
+
+  test("aborts hung fetches after timeout and clears timeout in finally", async () => {
+    let timeoutCleared = false;
+    let capturedSignal = null;
+    let scheduledCb = null;
+    const store = createRuntimeVersionsStore({
+      fetchImpl: (_url, opts) => new Promise((_resolve, reject) => {
+        capturedSignal = opts?.signal ?? null;
+        capturedSignal?.addEventListener("abort", () => {
+          reject(new Error("aborted"));
+        });
+      }),
+      win: { location: { protocol: "https:" } },
+      doc: { visibilityState: "visible", addEventListener() {}, removeEventListener() {} },
+      pollIntervalMs: 0,
+      fetchTimeoutMs: 50,
+      setTimeoutImpl(fn) {
+        scheduledCb = fn;
+        return 77;
+      },
+      clearTimeoutImpl(id) {
+        if (id === 77) timeoutCleared = true;
+      },
+    });
+
+    const p = store.refresh();
+    assert.ok(capturedSignal);
+    assert.equal(typeof scheduledCb, "function");
+    scheduledCb();
+    await p;
+    assert.equal(capturedSignal.aborted, true);
+    assert.equal(timeoutCleared, true);
+  });
+
+  test("skips immediate re-fetch on hover when snapshot is fresh (< 60s old)", async () => {
+    let calls = 0;
+    let now = 1_000_000;
+    const store = createRuntimeVersionsStore({
+      fetchImpl: async () => {
+        calls += 1;
+        return { ok: true, async json() { return { latest: null, threads: {} }; } };
+      },
+      win: { location: { protocol: "https:" } },
+      doc: { visibilityState: "visible", addEventListener() {}, removeEventListener() {} },
+      pollIntervalMs: 60_000,
+      nowImpl: () => now,
+      setIntervalImpl: () => 1,
+      clearIntervalImpl: () => {},
+    });
+
+    const unsub1 = store.subscribe(() => {});
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls, 1);
+    unsub1();
+
+    // Hover again 10s later -> snapshot is fresh, no fetch.
+    now += 10_000;
+    const unsub2 = store.subscribe(() => {});
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls, 1);
+    unsub2();
+
+    // Hover again 61s later -> snapshot is stale, fetches.
+    now += 51_000;
+    const unsub3 = store.subscribe(() => {});
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls, 2);
+    unsub3();
+  });
+
+  test("expires stale snapshot after 3 consecutive failed polls", async () => {
+    let fail = false;
+    const store = createRuntimeVersionsStore({
+      fetchImpl: async () => {
+        if (fail) return { ok: false, status: 503 };
+        return {
+          ok: true,
+          async json() {
+            return {
+              latest: { agentGuard: "g1" },
+              threads: { t1: { agentGuard: "g1" } },
+            };
+          },
+        };
+      },
+      win: { location: { protocol: "https:" } },
+      doc: { visibilityState: "visible", addEventListener() {}, removeEventListener() {} },
+      pollIntervalMs: 0,
+      maxConsecutiveFailures: 3,
+    });
+
+    await store.refresh();
+    assert.ok(store.getSnapshot());
+
+    fail = true;
+    await store.refresh();
+    assert.ok(store.getSnapshot());
+    await store.refresh();
+    assert.ok(store.getSnapshot());
+    await store.refresh();
+    assert.equal(store.getSnapshot(), null);
   });
 
   test("degrades silently on 404 and network errors", async () => {
@@ -291,5 +507,105 @@ describe("component factories", () => {
     const Details = createRuntimeDetailsComponent(React, fakeJsx, fakeJsx, null);
     assert.equal(Tooltip({ threadId: "unknown-thread" }), null);
     assert.equal(Details({ threadId: "unknown-thread" }), null);
+  });
+
+  test("renders populated .cluster #6605 fixtures including cli:codex, v1.2.3 vs 1.2.3, and empty eu2 entry", () => {
+    const fixture = normalizeRuntimeVersionsPayload({
+      latest: {
+        agentRuntimeDigest: "sha256:abcdef01234567890000111122223333",
+        agentGuard: "1111222233334444",
+        ais: "aaaabbbbccccdddd",
+        clis: { codex: "1.2.3", agy: "2.0.0" },
+        updatedAt: "2026-12-26T09:00:00Z",
+      },
+      threads: {
+        "t-outdated": {
+          podName: "agent-run-hq0",
+          node: "hq0",
+          provider: "codex",
+          podStartedAt: "2026-12-26T08:00:00Z",
+          agentRuntimeDigest: "sha256:99998888777766665555444433332222",
+          agentGuard: "1111222233334444",
+          ais: "aaaabbbbccccdddd",
+          cli: { name: "codex", version: "1.1.0" },
+          updateAvailable: true,
+          restartRequired: true,
+          outdatedComponents: ["agentRuntimeDigest", "cli:codex"],
+        },
+        "t-vprefix": {
+          podName: "agent-run-hq1",
+          node: "hq1",
+          provider: "codex",
+          agentRuntimeDigest: "sha256:abcdef01234567890000111122223333",
+          agentGuard: "1111222233334444",
+          ais: "aaaabbbbccccdddd",
+          cli: { name: "codex", version: "v1.2.3" },
+          updateAvailable: false,
+          restartRequired: false,
+          outdatedComponents: [],
+        },
+        "t-eu2-empty": {
+          podName: "agent-run-eu2",
+          node: "eu2",
+          agentRuntimeDigest: null,
+          agentGuard: null,
+          ais: null,
+          cli: null,
+          updateAvailable: false,
+          restartRequired: false,
+          outdatedComponents: [],
+        },
+        "t-malformed": {
+          podName: { nested: "bad" },
+          node: 123,
+          agentRuntimeDigest: "sha256:abcdef01234567890000111122223333",
+          cli: { name: "agy", version: { bad: true } },
+          updateAvailable: false,
+          restartRequired: false,
+          outdatedComponents: ["cli:agy", 42],
+        },
+      },
+    });
+
+    const originalGetSnapshot = getRuntimeVersionsStore().getSnapshot;
+    const React = {
+      useSyncExternalStore(_sub, _getSnap) {
+        return fixture;
+      },
+    };
+    assert.equal(typeof originalGetSnapshot, "function");
+
+    const Tooltip = createRuntimeTooltipComponent(React, fakeJsx);
+    const Details = createRuntimeDetailsComponent(React, fakeJsx, fakeJsx, null);
+
+    // Outdated thread with cli:codex
+    const outdatedDetails = Details({ threadId: "t-outdated" });
+    const outdatedBadges = collectNodes(outdatedDetails, (n) => n.props?.["data-t3-runtime-status"]);
+    assert.equal(outdatedBadges[0].props["data-t3-runtime-status"], "restart");
+    const outdatedSummaryNodes = collectNodes(outdatedDetails, (n) => n.props?.className === "t3-rt-outdated-summary");
+    assert.equal(outdatedSummaryNodes[0].props.children, "Outdated: Pod image, codex CLI");
+    const outdatedRows = collectNodes(outdatedDetails, (n) => String(n.props?.className ?? "").includes("t3-rt-row--outdated"));
+    assert.equal(outdatedRows.length, 2);
+
+    const outdatedTip = Tooltip({ threadId: "t-outdated" });
+    const outdatedTipBadge = collectNodes(outdatedTip, (n) => n.props?.["data-t3-runtime-status"]);
+    assert.equal(outdatedTipBadge[0].props["data-t3-runtime-status"], "restart");
+
+    // v1.2.3 vs 1.2.3 thread is Up to date (server says current)
+    const vprefixDetails = Details({ threadId: "t-vprefix" });
+    const vprefixBadge = collectNodes(vprefixDetails, (n) => n.props?.["data-t3-runtime-status"]);
+    assert.equal(vprefixBadge[0].props["data-t3-runtime-status"], "current");
+
+    // Empty eu2 entry renders Unknown (not green Up to date)
+    const eu2Details = Details({ threadId: "t-eu2-empty" });
+    const eu2Badge = collectNodes(eu2Details, (n) => n.props?.["data-t3-runtime-status"]);
+    assert.equal(eu2Badge[0].props["data-t3-runtime-status"], "unknown");
+    assert.equal(Tooltip({ threadId: "t-eu2-empty" }), null);
+
+    // Malformed payload does not crash render
+    const malDetails = Details({ threadId: "t-malformed" });
+    assert.ok(malDetails);
+    const malBadge = collectNodes(malDetails, (n) => n.props?.["data-t3-runtime-status"]);
+    assert.equal(malBadge[0].props["data-t3-runtime-status"], "update");
   });
 });

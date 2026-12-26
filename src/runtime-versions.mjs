@@ -8,6 +8,8 @@
 
 export const RUNTIME_VERSIONS_PATH = "/api/runtime-versions";
 export const RUNTIME_VERSIONS_POLL_INTERVAL_MS = 60_000;
+export const RUNTIME_VERSIONS_FETCH_TIMEOUT_MS = 12_000;
+export const RUNTIME_VERSIONS_MAX_CONSECUTIVE_FAILURES = 3;
 export const SHORT_DIGEST_HEX_LEN = 12;
 
 const COMPONENT_LABELS = Object.freeze({
@@ -16,6 +18,16 @@ const COMPONENT_LABELS = Object.freeze({
   ais: ".ais",
   cli: "CLI",
 });
+
+function nonEmptyString(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
 
 /**
  * Resolve the HTTP origin for /api/runtime-versions.
@@ -55,8 +67,7 @@ export function resolveRuntimeVersionsUrl(win = typeof window !== "undefined" ? 
  * Format a sha256:... image digest to 12 hex characters (e.g. "sha256:abcdef012345..." -> "abcdef012345").
  */
 export function formatShortDigest(digest, hexLen = SHORT_DIGEST_HEX_LEN) {
-  if (typeof digest !== "string") return null;
-  const trimmed = digest.trim();
+  const trimmed = nonEmptyString(digest);
   if (!trimmed) return null;
   const match = /^sha256:([a-fA-F0-9]+)$/.exec(trimmed);
   if (match) {
@@ -69,8 +80,7 @@ export function formatShortDigest(digest, hexLen = SHORT_DIGEST_HEX_LEN) {
  * Format a git SHA or version string compactly.
  */
 export function formatShortVersion(value, maxLen = 12) {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
+  const trimmed = nonEmptyString(value);
   if (!trimmed) return null;
   if (/^[a-fA-F0-9]{13,}$/.test(trimmed)) {
     return trimmed.slice(0, Math.min(maxLen, 12)).toLowerCase();
@@ -79,105 +89,194 @@ export function formatShortVersion(value, maxLen = 12) {
 }
 
 /**
+ * Return true if a component key represents a CLI (either "cli" or "cli:<name>").
+ */
+export function isCliComponentKey(key) {
+  return typeof key === "string" && (key === "cli" || key.startsWith("cli:"));
+}
+
+/**
  * Return a human-readable label for an outdated component key.
  */
 export function formatComponentLabel(key) {
-  if (typeof key !== "string" || !key) return "";
-  return COMPONENT_LABELS[key] ?? key;
+  const trimmed = nonEmptyString(key);
+  if (!trimmed) return "";
+  if (isCliComponentKey(trimmed)) {
+    const name = trimmed.startsWith("cli:") ? trimmed.slice(4).trim() : "";
+    return name ? `${name} CLI` : "CLI";
+  }
+  return Object.hasOwn(COMPONENT_LABELS, trimmed) ? COMPONENT_LABELS[trimmed] : trimmed;
 }
 
 /**
  * Format a provider CLI entry as "<name> <version>" (or whichever side is present).
  */
 export function formatCliVersion(cli) {
-  if (!cli || typeof cli !== "object") return null;
-  const name = typeof cli.name === "string" ? cli.name.trim() : "";
-  const version = typeof cli.version === "string" ? cli.version.trim() : "";
+  if (!isPlainObject(cli)) return null;
+  const name = nonEmptyString(cli.name);
+  const version = nonEmptyString(cli.version);
   if (name && version) return `${name} ${version}`;
   if (name) return name;
   if (version) return version;
   return null;
 }
 
+function hasAnyVersionInfo(entry) {
+  if (!isPlainObject(entry)) return false;
+  return Boolean(
+    nonEmptyString(entry.agentRuntimeDigest)
+    || nonEmptyString(entry.agentGuard)
+    || nonEmptyString(entry.ais)
+    || (isPlainObject(entry.cli) && nonEmptyString(entry.cli.version)),
+  );
+}
+
+function hasLatestInfo(latest) {
+  if (!isPlainObject(latest)) return false;
+  if (
+    nonEmptyString(latest.agentRuntimeDigest)
+    || nonEmptyString(latest.agentGuard)
+    || nonEmptyString(latest.ais)
+  ) {
+    return true;
+  }
+  if (isPlainObject(latest.clis)) {
+    for (const key of Object.keys(latest.clis)) {
+      if (nonEmptyString(latest.clis[key])) return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Compare a thread entry against latest and return structured outdated info.
+ * Compute status purely from server-provided updateAvailable, restartRequired,
+ * and outdatedComponents (no client-side version string comparison).
  */
 export function getRuntimeStatus(entry, latest = null) {
-  if (!entry || typeof entry !== "object") return null;
+  if (!isPlainObject(entry)) return null;
   const outdatedSet = new Set(
     Array.isArray(entry.outdatedComponents)
-      ? entry.outdatedComponents.filter((k) => typeof k === "string" && k.length > 0)
+      ? entry.outdatedComponents.map(nonEmptyString).filter(Boolean)
       : [],
   );
 
-  if (latest && typeof latest === "object") {
-    if (
-      latest.agentRuntimeDigest &&
-      entry.agentRuntimeDigest &&
-      entry.agentRuntimeDigest !== latest.agentRuntimeDigest
-    ) {
-      outdatedSet.add("agentRuntimeDigest");
-    }
-    if (latest.agentGuard && entry.agentGuard && entry.agentGuard !== latest.agentGuard) {
-      outdatedSet.add("agentGuard");
-    }
-    if (latest.ais && entry.ais && entry.ais !== latest.ais) {
-      outdatedSet.add("ais");
-    }
-    const cliName = entry.cli && typeof entry.cli.name === "string" ? entry.cli.name : null;
-    const latestCliVersion = cliName && latest.clis && typeof latest.clis === "object"
-      ? latest.clis[cliName]
-      : null;
-    if (latestCliVersion && entry.cli?.version && entry.cli.version !== latestCliVersion) {
-      outdatedSet.add("cli");
-    }
-  }
-
   const outdatedComponents = [...outdatedSet];
   const restartRequired = Boolean(entry.restartRequired);
-  const updateAvailable = Boolean(entry.updateAvailable || outdatedComponents.length > 0 || restartRequired);
+  const updateAvailable = Boolean(entry.updateAvailable);
 
-  let state = "current";
-  let label = "Up to date";
   if (restartRequired) {
-    state = "restart";
-    label = "Restart required";
-  } else if (updateAvailable) {
-    state = "update";
-    label = "Update available";
+    return {
+      state: "restart",
+      label: "Restart required",
+      updateAvailable: true,
+      restartRequired: true,
+      outdatedComponents,
+    };
   }
-
+  if (updateAvailable || outdatedComponents.length > 0) {
+    return {
+      state: "update",
+      label: "Update available",
+      updateAvailable: true,
+      restartRequired: false,
+      outdatedComponents,
+    };
+  }
+  if (!hasAnyVersionInfo(entry) || !hasLatestInfo(latest)) {
+    return {
+      state: "unknown",
+      label: "Unknown",
+      updateAvailable: false,
+      restartRequired: false,
+      outdatedComponents,
+    };
+  }
   return {
-    state,
-    label,
-    updateAvailable,
-    restartRequired,
+    state: "current",
+    label: "Up to date",
+    updateAvailable: false,
+    restartRequired: false,
+    outdatedComponents,
+  };
+}
+
+function normalizeCliEntry(raw) {
+  if (!isPlainObject(raw)) return null;
+  const name = nonEmptyString(raw.name);
+  const version = nonEmptyString(raw.version);
+  if (!name && !version) return null;
+  return { name, version };
+}
+
+function normalizeLatest(raw) {
+  if (!isPlainObject(raw)) return null;
+  const clis = Object.create(null);
+  if (isPlainObject(raw.clis)) {
+    for (const key of Object.keys(raw.clis)) {
+      const value = nonEmptyString(raw.clis[key]);
+      if (value) {
+        clis[key] = value;
+      }
+    }
+  }
+  return {
+    agentRuntimeDigest: nonEmptyString(raw.agentRuntimeDigest),
+    agentGuard: nonEmptyString(raw.agentGuard),
+    ais: nonEmptyString(raw.ais),
+    clis,
+    updatedAt: nonEmptyString(raw.updatedAt),
+  };
+}
+
+function normalizeThreadEntry(raw) {
+  if (!isPlainObject(raw)) return null;
+  const outdatedComponents = Array.isArray(raw.outdatedComponents)
+    ? raw.outdatedComponents.map(nonEmptyString).filter(Boolean)
+    : [];
+  return {
+    podName: nonEmptyString(raw.podName),
+    node: nonEmptyString(raw.node),
+    environmentId: nonEmptyString(raw.environmentId),
+    provider: nonEmptyString(raw.provider),
+    podStartedAt: nonEmptyString(raw.podStartedAt),
+    agentRuntimeDigest: nonEmptyString(raw.agentRuntimeDigest),
+    agentGuard: nonEmptyString(raw.agentGuard),
+    ais: nonEmptyString(raw.ais),
+    cli: normalizeCliEntry(raw.cli),
+    updateAvailable: Boolean(raw.updateAvailable),
+    restartRequired: Boolean(raw.restartRequired),
     outdatedComponents,
   };
 }
 
 /**
- * Normalize raw API JSON safely. Returns null if payload shape is invalid.
+ * Normalize and strictly type-validate raw API JSON.
+ * Returns null if the top-level payload or threads map is invalid.
  */
 export function normalizeRuntimeVersionsPayload(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const threads = raw.threads && typeof raw.threads === "object" && !Array.isArray(raw.threads)
-    ? raw.threads
-    : null;
-  if (!threads) return null;
-  const latest = raw.latest && typeof raw.latest === "object" && !Array.isArray(raw.latest)
-    ? raw.latest
-    : null;
-  return { latest, threads };
+  if (!isPlainObject(raw)) return null;
+  if (!isPlainObject(raw.threads)) return null;
+  const threads = Object.create(null);
+  for (const threadId of Object.keys(raw.threads)) {
+    const normalized = normalizeThreadEntry(raw.threads[threadId]);
+    if (normalized) {
+      threads[threadId] = normalized;
+    }
+  }
+  return {
+    latest: normalizeLatest(raw.latest),
+    threads,
+  };
 }
 
 /**
  * Format an ISO timestamp as a compact local/UTC string for display.
  */
 export function formatStartedAt(isoString) {
-  if (typeof isoString !== "string" || !isoString.trim()) return null;
-  const ms = Date.parse(isoString);
-  if (!Number.isFinite(ms)) return isoString.trim();
+  const trimmed = nonEmptyString(isoString);
+  if (!trimmed) return null;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return trimmed;
   try {
     return new Date(ms).toLocaleString(undefined, {
       month: "short",
@@ -186,7 +285,7 @@ export function formatStartedAt(isoString) {
       minute: "2-digit",
     });
   } catch {
-    return isoString.trim();
+    return trimmed;
   }
 }
 
@@ -198,10 +297,17 @@ export function createRuntimeVersionsStore({
   win = typeof window !== "undefined" ? window : null,
   doc = typeof document !== "undefined" ? document : null,
   pollIntervalMs = RUNTIME_VERSIONS_POLL_INTERVAL_MS,
+  fetchTimeoutMs = RUNTIME_VERSIONS_FETCH_TIMEOUT_MS,
+  maxConsecutiveFailures = RUNTIME_VERSIONS_MAX_CONSECUTIVE_FAILURES,
+  nowImpl = () => Date.now(),
   setIntervalImpl = globalThis.setInterval,
   clearIntervalImpl = globalThis.clearInterval,
+  setTimeoutImpl = globalThis.setTimeout,
+  clearTimeoutImpl = globalThis.clearTimeout,
 } = {}) {
   let snapshot = null;
+  let lastSuccessAt = 0;
+  let consecutiveFailures = 0;
   let inFlight = null;
   let timer = null;
   let visibilityBound = false;
@@ -221,6 +327,24 @@ export function createRuntimeVersionsStore({
     return Boolean(doc && doc.visibilityState === "hidden");
   }
 
+  function isSnapshotFresh() {
+    if (!snapshot || pollIntervalMs <= 0) return false;
+    return nowImpl() - lastSuccessAt < pollIntervalMs;
+  }
+
+  function recordFailure() {
+    consecutiveFailures += 1;
+    if (
+      snapshot !== null
+      && maxConsecutiveFailures > 0
+      && consecutiveFailures >= maxConsecutiveFailures
+    ) {
+      snapshot = null;
+      lastSuccessAt = 0;
+      notify();
+    }
+  }
+
   async function refresh() {
     if (inFlight) return inFlight;
     if (!fetchImpl) return snapshot;
@@ -228,20 +352,48 @@ export function createRuntimeVersionsStore({
     if (!url) return snapshot;
 
     inFlight = (async () => {
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      let timeoutId = null;
       try {
+        if (controller && fetchTimeoutMs > 0 && typeof setTimeoutImpl === "function") {
+          timeoutId = setTimeoutImpl(() => {
+            try {
+              controller.abort();
+            } catch {
+              // Ignore abort errors.
+            }
+          }, fetchTimeoutMs);
+          if (timeoutId && typeof timeoutId.unref === "function") {
+            timeoutId.unref();
+          }
+        }
         // Simple CORS GET with no custom headers or credentials.
-        const response = await fetchImpl(url);
-        if (!response || !response.ok) return snapshot;
+        const response = controller
+          ? await fetchImpl(url, { signal: controller.signal })
+          : await fetchImpl(url);
+        if (!response || !response.ok) {
+          recordFailure();
+          return snapshot;
+        }
         const json = await response.json();
         const normalized = normalizeRuntimeVersionsPayload(json);
-        if (!normalized) return snapshot;
+        if (!normalized) {
+          recordFailure();
+          return snapshot;
+        }
+        consecutiveFailures = 0;
+        lastSuccessAt = nowImpl();
         snapshot = normalized;
         notify();
         return snapshot;
       } catch {
-        // Degrade silently on 404/5xx/offline/parse errors.
+        // Degrade silently on 404/5xx/timeout/offline/parse errors.
+        recordFailure();
         return snapshot;
       } finally {
+        if (timeoutId !== null && typeof clearTimeoutImpl === "function") {
+          clearTimeoutImpl(timeoutId);
+        }
         inFlight = null;
       }
     })();
@@ -250,7 +402,7 @@ export function createRuntimeVersionsStore({
   }
 
   function onVisibilityChange() {
-    if (!isHidden() && listeners.size > 0) {
+    if (!isHidden() && listeners.size > 0 && !isSnapshotFresh()) {
       void refresh();
     }
   }
@@ -270,7 +422,7 @@ export function createRuntimeVersionsStore({
       doc.addEventListener("visibilitychange", onVisibilityChange);
       visibilityBound = true;
     }
-    if (!isHidden()) {
+    if (!isHidden() && !isSnapshotFresh()) {
       void refresh();
     }
   }
@@ -353,9 +505,9 @@ export function useThreadRuntimeVersion(React, threadId) {
   };
 }
 
-function renderStatusBadge(jsx, status, compact = false) {
-  const state = status?.state ?? "current";
-  const label = status?.label ?? "Up to date";
+function renderStatusBadge(jsx, status, compact = false, key = undefined) {
+  const state = status?.state ?? "unknown";
+  const label = status?.label ?? "Unknown";
   const cls = compact
     ? `t3-rt-badge t3-rt-badge--compact t3-rt-badge--${state}`
     : `t3-rt-badge t3-rt-badge--${state}`;
@@ -363,10 +515,31 @@ function renderStatusBadge(jsx, status, compact = false) {
     className: cls,
     "data-t3-runtime-status": state,
     children: [
-      jsx("span", { className: "t3-rt-dot", "aria-hidden": true }),
-      jsx("span", { className: "t3-rt-badge-label", children: label }),
+      jsx("span", { className: "t3-rt-dot", "aria-hidden": true }, "dot"),
+      jsx("span", { className: "t3-rt-badge-label", children: label }, "label"),
     ],
-  });
+  }, key);
+}
+
+function isCliOutdated(outdatedSet, cliName) {
+  if (outdatedSet.has("cli")) return true;
+  if (cliName && outdatedSet.has(`cli:${cliName}`)) return true;
+  for (const key of outdatedSet) {
+    if (key.startsWith("cli:") && !cliName) return true;
+  }
+  return false;
+}
+
+function deduplicateOutdatedLabels(outdatedComponents) {
+  const labels = [];
+  const seen = new Set();
+  for (const key of outdatedComponents) {
+    const label = formatComponentLabel(key);
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    labels.push(label);
+  }
+  return labels;
 }
 
 function renderTooltipSummary(React, jsx, threadId) {
@@ -416,8 +589,8 @@ function renderTooltipSummary(React, jsx, threadId) {
       jsx("div", {
         className: "t3-rt-tooltip-header",
         children: [
-          jsx("span", { className: "t3-rt-tooltip-title", children: "Runtime" }),
-          renderStatusBadge(jsx, status, true),
+          jsx("span", { className: "t3-rt-tooltip-title", children: "Runtime" }, "title"),
+          renderStatusBadge(jsx, status, true, "badge"),
         ],
       }, "hdr"),
       jsx("div", {
@@ -434,17 +607,17 @@ function renderVersionRow(jsx, jsxs, key, label, value, { title, outdated, lates
   return jsxs("div", {
     className: `t3-rt-row${outdated ? " t3-rt-row--outdated" : ""}`,
     children: [
-      jsx("span", { className: "t3-rt-row-label", children: label }),
+      jsx("span", { className: "t3-rt-row-label", children: label }, "lbl"),
       jsxs("span", {
         className: "t3-rt-row-value",
         title: latestHint ? `${fullTitle} (latest: ${latestHint})` : fullTitle,
         children: [
-          jsx("span", { className: "t3-rt-row-code", children: value }),
+          jsx("span", { className: "t3-rt-row-code", children: value }, "code"),
           outdated && latestHint
-            ? jsx("span", { className: "t3-rt-row-latest", children: `→ ${latestHint}` })
+            ? jsx("span", { className: "t3-rt-row-latest", children: `→ ${latestHint}` }, "latest")
             : null,
         ],
-      }),
+      }, "val"),
     ],
   }, key);
 }
@@ -460,16 +633,17 @@ function renderDetailsSection(React, jsx, jsxs, SectionComp, threadId) {
   const shortGuard = formatShortVersion(thread.agentGuard);
   const latestGuard = latest ? formatShortVersion(latest.agentGuard) : null;
   const cliText = formatCliVersion(thread.cli);
-  const cliName = thread.cli && typeof thread.cli.name === "string" ? thread.cli.name.trim() : null;
-  const latestCli = cliName && latest?.clis && typeof latest.clis[cliName] === "string"
-    ? latest.clis[cliName].trim()
+  const cliName = thread.cli ? nonEmptyString(thread.cli.name) : null;
+  const latestCli = cliName && latest?.clis && Object.hasOwn(latest.clis, cliName)
+    ? nonEmptyString(latest.clis[cliName])
     : null;
   const shortAis = formatShortVersion(thread.ais);
   const latestAis = latest ? formatShortVersion(latest.ais) : null;
   const startedLabel = formatStartedAt(thread.podStartedAt);
 
-  const outdatedSummary = status && status.outdatedComponents.length > 0
-    ? `Outdated: ${status.outdatedComponents.map(formatComponentLabel).join(", ")}`
+  const outdatedLabels = status ? deduplicateOutdatedLabels(status.outdatedComponents) : [];
+  const outdatedSummary = outdatedLabels.length > 0
+    ? `Outdated: ${outdatedLabels.join(", ")}`
     : null;
 
   const rows = [
@@ -485,7 +659,7 @@ function renderDetailsSection(React, jsx, jsxs, SectionComp, threadId) {
     }),
     renderVersionRow(jsx, jsxs, "cli", "CLI", cliText, {
       title: cliText,
-      outdated: outdatedSet.has("cli"),
+      outdated: isCliOutdated(outdatedSet, cliName),
       latestHint: latestCli,
     }),
     renderVersionRow(jsx, jsxs, "ais", ".ais", shortAis, {
@@ -507,13 +681,13 @@ function renderDetailsSection(React, jsx, jsxs, SectionComp, threadId) {
       jsxs("div", {
         className: "t3-rt-details-status",
         children: [
-          renderStatusBadge(jsx, status, false),
+          renderStatusBadge(jsx, status, false, "badge"),
           outdatedSummary
-            ? jsx("span", { className: "t3-rt-outdated-summary", title: outdatedSummary, children: outdatedSummary })
+            ? jsx("span", { className: "t3-rt-outdated-summary", title: outdatedSummary, children: outdatedSummary }, "summary")
             : null,
         ],
-      }),
-      jsx("div", { className: "t3-rt-rows", children: rows }),
+      }, "status"),
+      jsx("div", { className: "t3-rt-rows", children: rows }, "rows"),
     ],
   });
 

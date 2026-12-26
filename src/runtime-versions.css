@@ -99,6 +99,13 @@
   border-color: color-mix(in srgb, var(--success, #22c55e) 26%, transparent);
 }
 
+.t3-rt-badge--unknown {
+  color: var(--muted-foreground, currentColor);
+  opacity: 0.8;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border-color: color-mix(in srgb, currentColor 18%, transparent);
+}
+
 .t3-rt-badge--update {
   color: var(--warning, #f59e0b);
   background: color-mix(in srgb, var(--warning, #f59e0b) 14%, transparent);
@@ -183,7 +190,10 @@
 }
 
 .t3-rt-row-latest {
-  flex-shrink: 0;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 0.625rem;
   color: var(--warning, #f59e0b);
   white-space: nowrap;
