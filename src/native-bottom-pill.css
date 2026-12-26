@@ -673,13 +673,6 @@
   overflow-wrap: anywhere;
 }
 
-.t3-np-approval-notice {
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--muted-foreground);
-  overflow-wrap: anywhere;
-}
-
 /* --- Duration slider + custom duration input (mo-2qrref) --- */
 .t3-np-duration-control {
   display: flex;

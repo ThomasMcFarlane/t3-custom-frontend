@@ -10,6 +10,7 @@
  */
 
 import {
+  DEFAULT_DURATION_STOPS_SECS,
   buildApprovalAnswerBody,
   buildStructuredAnswers,
   createMomentoApiClient,
@@ -19,6 +20,7 @@ import {
   isApprovalQuestion,
   partitionScopedIssues,
   resolveApprovalOptions,
+  resolveDurationControlSpec,
   validateQuestionDrafts,
 } from "./momento-api-client.mjs";
 import {
@@ -29,16 +31,13 @@ import {
   getHostApprovalsStore,
 } from "./host-approvals.mjs";
 
+export { DEFAULT_DURATION_STOPS_SECS, resolveDurationControlSpec };
+
 const EMPTY_LIST = Object.freeze([]);
 const MAX_SETTLED_QUESTION_IDS = 200;
 const SETTLED_QUESTION_TTL_MS = 60_000;
 
 export const PILL_TABS = Object.freeze(["own", "waiting", "input", "approval"]);
-
-export const DEFAULT_DURATION_STOPS_SECS = Object.freeze([
-  300, 600, 900, 1200, 1800, 2700, 3600,
-  5400, 7200, 10800, 14400, 21600, 28800, 43200, 86400,
-]);
 
 function formatDurationSecs(secs) {
   if (typeof secs !== "number" || !Number.isFinite(secs) || secs <= 0) return null;
@@ -51,24 +50,37 @@ function formatDurationSecs(secs) {
 export function formatDurationLabel(secs) {
   if (typeof secs !== "number" || !Number.isFinite(secs) || secs <= 0) return "";
   const rounded = Math.round(secs);
+  if (!Number.isSafeInteger(rounded) || rounded <= 0) return "";
   if (rounded < 60) return `${rounded} sec`;
   if (rounded < 3600) {
-    if (rounded % 60 === 0) return `${rounded / 60} min`;
-    return `${Math.round((rounded / 60) * 10) / 10} min`;
+    const m = Math.floor(rounded / 60);
+    const s = rounded % 60;
+    return s === 0 ? `${m} min` : `${m}m ${s}s`;
   }
   if (rounded === 86400) return "24 hr";
   if (rounded < 86400) {
     if (rounded % 3600 === 0) return `${rounded / 3600} hr`;
     if (rounded % 1800 === 0) return `${rounded / 3600} hr`;
     const h = Math.floor(rounded / 3600);
-    const m = Math.round((rounded % 3600) / 60);
-    return m > 0 ? `${h}h ${m}m` : `${h} hr`;
+    const rem = rounded % 3600;
+    const m = Math.floor(rem / 60);
+    const s = rem % 60;
+    if (s === 0) return m > 0 ? `${h}h ${m}m` : `${h} hr`;
+    return m > 0 ? `${h}h ${m}m ${s}s` : `${h}h ${s}s`;
   }
   if (rounded % 86400 === 0) return `${rounded / 86400}d`;
   if (rounded % 3600 === 0) return `${rounded / 3600} hr`;
   const d = Math.floor(rounded / 86400);
-  const h = Math.round((rounded % 86400) / 3600);
-  return h > 0 ? `${d}d ${h}h` : `${d}d`;
+  const remAfterDay = rounded % 86400;
+  const h = Math.floor(remAfterDay / 3600);
+  const remAfterHour = remAfterDay % 3600;
+  const m = Math.floor(remAfterHour / 60);
+  const s = remAfterHour % 60;
+  const parts = [`${d}d`];
+  if (h > 0) parts.push(`${h}h`);
+  if (m > 0) parts.push(`${m}m`);
+  if (s > 0) parts.push(`${s}s`);
+  return parts.join(" ");
 }
 
 export function formatDurationInput(secs) {
@@ -81,27 +93,79 @@ export function formatDurationInput(secs) {
   return `${rounded}s`;
 }
 
-export function parseCustomDurationInput(raw, { minSecs = 60, maxSecs = null } = {}) {
+function durationUnitMultiplier(unitRaw) {
+  if (unitRaw === "s" || unitRaw.startsWith("sec")) return 1;
+  if (unitRaw === "m" || unitRaw.startsWith("min")) return 60;
+  if (unitRaw === "h" || unitRaw.startsWith("hr") || unitRaw.startsWith("hour")) return 3600;
+  if (unitRaw === "d" || unitRaw.startsWith("day")) return 86400;
+  return 60;
+}
+
+const DURATION_BARE_NUM_RE = /^(\d+(?:\.\d+)?)$/;
+const DURATION_COMPOUND_RE = /^(?:\d+(?:\.\d+)?\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)\s*)+$/i;
+const DURATION_TOKEN_RE = /(\d+(?:\.\d+)?)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)/gi;
+
+export function parseCustomDurationInput(raw, {
+  minSecs = 60,
+  maxSecs = null,
+  allowCustom = true,
+  allowedSecs = null,
+} = {}) {
   const str = typeof raw === "string" ? raw.trim() : (typeof raw === "number" && Number.isFinite(raw) ? String(raw) : "");
   if (!str) {
     return { ok: false, error: "Enter a duration (e.g. 30, 90m, 2h, 1d)." };
   }
-  const match = str.match(/^(\d+(?:\.\d+)?)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)?$/i);
-  if (!match) {
-    return { ok: false, error: "Invalid duration. Use e.g. 45, 90m, 1.5h, 2h, or 1d." };
+
+  let totalRawSecs = 0;
+  const bareMatch = str.match(DURATION_BARE_NUM_RE);
+  if (bareMatch) {
+    const value = Number.parseFloat(bareMatch[1]);
+    if (value === 0) {
+      return { ok: false, error: "Duration must be greater than 0." };
+    }
+    if (!Number.isFinite(value)) {
+      return { ok: false, error: "Duration is out of range." };
+    }
+    totalRawSecs = value * 60;
+  } else if (DURATION_COMPOUND_RE.test(str)) {
+    let sawToken = false;
+    let sawPositive = false;
+    DURATION_TOKEN_RE.lastIndex = 0;
+    let token;
+    while ((token = DURATION_TOKEN_RE.exec(str)) !== null) {
+      sawToken = true;
+      const value = Number.parseFloat(token[1]);
+      if (!Number.isFinite(value)) {
+        return { ok: false, error: "Duration is out of range." };
+      }
+      if (value < 0) {
+        return { ok: false, error: "Duration must be greater than 0." };
+      }
+      if (value > 0) sawPositive = true;
+      const multiplier = durationUnitMultiplier(token[2].toLowerCase());
+      totalRawSecs += value * multiplier;
+      if (!Number.isFinite(totalRawSecs)) {
+        return { ok: false, error: "Duration is out of range." };
+      }
+    }
+    if (!sawToken) {
+      return { ok: false, error: "Invalid duration. Use e.g. 45, 90m, 2h 30m, or 1d." };
+    }
+    if (!sawPositive) {
+      return { ok: false, error: "Duration must be greater than 0." };
+    }
+  } else {
+    return { ok: false, error: "Invalid duration. Use e.g. 45, 90m, 2h 30m, or 1d." };
   }
-  const value = Number.parseFloat(match[1]);
-  if (!Number.isFinite(value) || value <= 0) {
-    return { ok: false, error: "Duration must be greater than 0." };
+
+  if (!Number.isFinite(totalRawSecs)) {
+    return { ok: false, error: "Duration is out of range." };
   }
-  const unitRaw = (match[2] ?? "m").toLowerCase();
-  let multiplier = 60;
-  if (unitRaw === "s" || unitRaw.startsWith("sec")) multiplier = 1;
-  else if (unitRaw === "m" || unitRaw.startsWith("min")) multiplier = 60;
-  else if (unitRaw === "h" || unitRaw.startsWith("hr") || unitRaw.startsWith("hour")) multiplier = 3600;
-  else if (unitRaw === "d" || unitRaw.startsWith("day")) multiplier = 86400;
-  const secs = Math.round(value * multiplier);
-  if (!Number.isFinite(secs) || secs <= 0) {
+  const secs = Math.round(totalRawSecs);
+  if (!Number.isSafeInteger(secs)) {
+    return { ok: false, error: "Duration is out of range." };
+  }
+  if (secs <= 0) {
     return { ok: false, error: "Duration must be greater than 0." };
   }
   if (typeof minSecs === "number" && Number.isFinite(minSecs) && minSecs > 0 && secs < minSecs) {
@@ -110,75 +174,27 @@ export function parseCustomDurationInput(raw, { minSecs = 60, maxSecs = null } =
   if (typeof maxSecs === "number" && Number.isFinite(maxSecs) && maxSecs > 0 && secs > maxSecs) {
     return { ok: false, error: `Maximum duration is ${formatDurationLabel(maxSecs)}.` };
   }
+  if (allowCustom === false && Array.isArray(allowedSecs) && allowedSecs.length > 0 && !allowedSecs.includes(secs)) {
+    return { ok: false, error: "Select one of the allowed duration options." };
+  }
   return { ok: true, secs };
 }
 
-function toPositiveFiniteNumber(value) {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : null;
-}
-
-export function resolveDurationControlSpec(control) {
-  if (!control || typeof control !== "object" || control.type !== "duration_select") return null;
-
-  const requestedSecs = toPositiveFiniteNumber(control.requested_secs)
-    ?? toPositiveFiniteNumber(control.default_secs)
-    ?? (typeof control.requested_minutes === "number" && Number.isFinite(control.requested_minutes) && control.requested_minutes > 0
-      ? Math.round(control.requested_minutes * 60) : null)
-    ?? (typeof control.default_minutes === "number" && Number.isFinite(control.default_minutes) && control.default_minutes > 0
-      ? Math.round(control.default_minutes * 60) : null)
-    ?? (typeof control.duration_minutes === "number" && Number.isFinite(control.duration_minutes) && control.duration_minutes > 0
-      ? Math.round(control.duration_minutes * 60) : null)
-    ?? 900;
-
-  const explicitMinSecs = toPositiveFiniteNumber(control.min_secs)
-    ?? (typeof control.min_minutes === "number" && Number.isFinite(control.min_minutes) && control.min_minutes > 0
-      ? Math.round(control.min_minutes * 60) : null);
-
-  const explicitMaxSecs = toPositiveFiniteNumber(control.max_secs)
-    ?? (typeof control.max_minutes === "number" && Number.isFinite(control.max_minutes) && control.max_minutes > 0
-      ? Math.round(control.max_minutes * 60) : null);
-
-  const rawStops = [...DEFAULT_DURATION_STOPS_SECS, requestedSecs];
-  const candidateLists = [control.options, control.presets];
-  for (const list of candidateLists) {
-    if (!Array.isArray(list)) continue;
-    for (const item of list) {
-      if (typeof item === "number" && Number.isFinite(item) && item > 0) {
-        rawStops.push(Math.round(item));
-      } else if (item && typeof item === "object") {
-        const s = toPositiveFiniteNumber(item.secs)
-          ?? toPositiveFiniteNumber(item.seconds)
-          ?? toPositiveFiniteNumber(item.value)
-          ?? (typeof item.minutes === "number" && Number.isFinite(item.minutes) && item.minutes > 0
-            ? Math.round(item.minutes * 60) : null);
-        if (s) rawStops.push(s);
-      }
-    }
+export function validateDurationValue(secs, spec) {
+  if (!spec) return null;
+  if (typeof secs !== "number" || !Number.isFinite(secs) || !Number.isSafeInteger(secs) || secs <= 0) {
+    return "Duration must be a positive whole number of seconds.";
   }
-
-  if (explicitMinSecs != null) rawStops.push(explicitMinSecs);
-  if (explicitMaxSecs != null) rawStops.push(explicitMaxSecs);
-
-  const filtered = rawStops.filter((s) => {
-    if (explicitMinSecs != null && s < explicitMinSecs) return false;
-    if (explicitMaxSecs != null && s > explicitMaxSecs) return false;
-    return true;
-  });
-
-  const uniqueSorted = [...new Set(filtered.length > 0 ? filtered : [requestedSecs])].sort((a, b) => a - b);
-  const sliderMinSecs = uniqueSorted[0];
-  const sliderMaxSecs = uniqueSorted[uniqueSorted.length - 1];
-  const minSecs = explicitMinSecs ?? Math.min(60, sliderMinSecs);
-  const maxSecs = explicitMaxSecs ?? null;
-
-  return {
-    requestedSecs,
-    stops: uniqueSorted,
-    sliderMinSecs,
-    sliderMaxSecs,
-    minSecs,
-    maxSecs,
-  };
+  if (typeof spec.minSecs === "number" && Number.isFinite(spec.minSecs) && spec.minSecs > 0 && secs < spec.minSecs) {
+    return `Minimum duration is ${formatDurationLabel(spec.minSecs)}.`;
+  }
+  if (typeof spec.maxSecs === "number" && Number.isFinite(spec.maxSecs) && spec.maxSecs > 0 && secs > spec.maxSecs) {
+    return `Maximum duration is ${formatDurationLabel(spec.maxSecs)}.`;
+  }
+  if (!spec.allowCustom && Array.isArray(spec.stops) && spec.stops.length > 0 && !spec.stops.includes(secs)) {
+    return "Select one of the allowed duration options.";
+  }
+  return null;
 }
 
 export function nearestStopIndex(stops, secs) {
@@ -1014,7 +1030,15 @@ export function NativeBottomPill({
     if (inFlightSubmitIdsRef.current.has(question.id)) return;
     const durationControl = getDurationControl(question.approval);
     const durationSpec = durationControl ? resolveDurationControlSpec(durationControl) : null;
-    if (decision === "approved" && durationSpec && durationErrorById[question.id]) {
+    const selectedDurationSecs = durationSpec
+      ? (durationSecsById[question.id] ?? durationSpec.requestedSecs)
+      : null;
+    const activeDurationError = durationSpec
+      ? (question.id in durationErrorById
+        ? durationErrorById[question.id]
+        : validateDurationValue(selectedDurationSecs, durationSpec))
+      : null;
+    if (decision === "approved" && durationSpec && activeDurationError) {
       return;
     }
     const opChatKey = chatKey;
@@ -1023,13 +1047,10 @@ export function NativeBottomPill({
     setErrorMessage(null);
     try {
       const reason = approvalReasonsById[question.id] ?? "";
-      const selectedDurationSecs = durationSpec
-        ? (durationSecsById[question.id] ?? durationSpec.requestedSecs)
-        : null;
       const body = buildApprovalAnswerBody(question, {
         decision,
         reason,
-        ...(selectedDurationSecs != null
+        ...(decision === "approved" && selectedDurationSecs != null
           ? { grantedOverrides: { duration_seconds: selectedDurationSecs } }
           : {}),
       });
@@ -1448,7 +1469,11 @@ export function NativeBottomPill({
               const durationInputVal = durationSpec
                 ? (durationInputById[q.id] ?? formatDurationInput(selectedDurationSecs))
                 : "";
-              const durationError = durationSpec ? (durationErrorById[q.id] ?? null) : null;
+              const durationError = durationSpec
+                ? (q.id in durationErrorById
+                  ? durationErrorById[q.id]
+                  : validateDurationValue(selectedDurationSecs, durationSpec))
+                : null;
               const sliderIndex = durationSpec ? nearestStopIndex(durationSpec.stops, selectedDurationSecs) : 0;
               const resolvedOpts = q.approval == null ? resolveApprovalOptions(q) : null;
               const approveLabel = resolvedOpts?.approveOption?.label || "Approve";
@@ -1544,7 +1569,7 @@ export function NativeBottomPill({
                         jsx("div", {
                           className: "t3-np-duration-header",
                           children: [
-                            jsx("span", { className: "t3-np-duration-label", children: "Grant duration" }, "lbl"),
+                            jsx("span", { className: "t3-np-duration-label", children: durationSpec.label }, "lbl"),
                             jsx("div", {
                               className: "t3-np-duration-readout",
                               children: [
@@ -1553,34 +1578,38 @@ export function NativeBottomPill({
                                   "data-t3-duration-badge": q.id,
                                   children: formatDurationLabel(selectedDurationSecs),
                                 }, "badge"),
-                                jsx("input", {
-                                  type: "text",
-                                  inputMode: "text",
-                                  className: `t3-np-duration-input${durationError ? " is-invalid" : ""}`,
-                                  "data-t3-duration-input": q.id,
-                                  "aria-label": "Custom duration (e.g. 45, 90m, 2h, 1d)",
-                                  "aria-invalid": durationError ? "true" : "false",
-                                  disabled: busy,
-                                  placeholder: "e.g. 90m",
-                                  value: durationInputVal,
-                                  onChange: (event) => {
-                                    const raw = event?.target?.value ?? "";
-                                    setDurationInputById((prev) => ({ ...prev, [q.id]: raw }));
-                                    const parsed = parseCustomDurationInput(raw, {
-                                      minSecs: durationSpec.minSecs,
-                                      maxSecs: durationSpec.maxSecs,
-                                    });
-                                    if (parsed.ok) {
-                                      setDurationSecsById((prev) => ({ ...prev, [q.id]: parsed.secs }));
-                                      setDurationErrorById((prev) => ({ ...prev, [q.id]: null }));
-                                    } else {
-                                      setDurationErrorById((prev) => ({ ...prev, [q.id]: parsed.error }));
-                                    }
-                                  },
-                                  onKeyDown: (event) => {
-                                    event?.stopPropagation?.();
-                                  },
-                                }, "custom-input"),
+                                ...(durationSpec.allowCustom
+                                  ? [jsx("input", {
+                                    type: "text",
+                                    inputMode: "text",
+                                    className: `t3-np-duration-input${durationError ? " is-invalid" : ""}`,
+                                    "data-t3-duration-input": q.id,
+                                    "aria-label": "Custom duration (e.g. 45, 90m, 2h 30m, 1d)",
+                                    "aria-invalid": durationError ? "true" : "false",
+                                    disabled: busy,
+                                    placeholder: "e.g. 90m",
+                                    value: durationInputVal,
+                                    onChange: (event) => {
+                                      const raw = event?.target?.value ?? "";
+                                      setDurationInputById((prev) => ({ ...prev, [q.id]: raw }));
+                                      const parsed = parseCustomDurationInput(raw, {
+                                        minSecs: durationSpec.minSecs,
+                                        maxSecs: durationSpec.maxSecs,
+                                        allowCustom: durationSpec.allowCustom,
+                                        allowedSecs: durationSpec.stops,
+                                      });
+                                      if (parsed.ok) {
+                                        setDurationSecsById((prev) => ({ ...prev, [q.id]: parsed.secs }));
+                                        setDurationErrorById((prev) => ({ ...prev, [q.id]: null }));
+                                      } else {
+                                        setDurationErrorById((prev) => ({ ...prev, [q.id]: parsed.error }));
+                                      }
+                                    },
+                                    onKeyDown: (event) => {
+                                      event?.stopPropagation?.();
+                                    },
+                                  }, "custom-input")]
+                                  : []),
                               ],
                             }, "readout"),
                           ],
