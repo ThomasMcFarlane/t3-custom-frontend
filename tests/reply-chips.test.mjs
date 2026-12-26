@@ -946,6 +946,239 @@ test("unwrapBacktickedLinks preserves code blocks, multi-backtick spans, surroun
   }
 });
 
+test("unwrapBacktickedLinks handles B1/B2/B3/N2 review regressions", () => {
+  const prUrl = "https://github.com/ThomasMcFarlane/t3-infinity/pull/113";
+  const imgUrl = "https://ok.com/a.png";
+
+  // B1: list-marker fences open properly and protect inner content without flipping state on close
+  const orderedFence = [
+    "1. ```md",
+    `   \`[PR](${prUrl})\``,
+    "   ```",
+    `After \`[PR](${prUrl})\`.`,
+  ].join("\n");
+  assert.equal(
+    unwrapBacktickedLinks(orderedFence),
+    [
+      "1. ```md",
+      `   \`[PR](${prUrl})\``,
+      "   ```",
+      `After [PR](${prUrl}).`,
+    ].join("\n"),
+  );
+
+  const bulletFence = [
+    "- ```sh",
+    `  echo \`[PR](${prUrl})\``,
+    "  ```",
+    `After \`[PR](${prUrl})\`.`,
+  ].join("\n");
+  assert.equal(
+    unwrapBacktickedLinks(bulletFence),
+    [
+      "- ```sh",
+      `  echo \`[PR](${prUrl})\``,
+      "  ```",
+      `After [PR](${prUrl}).`,
+    ].join("\n"),
+  );
+
+  for (const prefix of ["* ", "+ ", "1) "]) {
+    const fenced = [
+      `${prefix}\`\`\`md`,
+      `  \`[PR](${prUrl})\``,
+      "  ```",
+      `After \`[PR](${prUrl})\`.`,
+    ].join("\n");
+    assert.equal(
+      unwrapBacktickedLinks(fenced),
+      [
+        `${prefix}\`\`\`md`,
+        `  \`[PR](${prUrl})\``,
+        "  ```",
+        `After [PR](${prUrl}).`,
+      ].join("\n"),
+    );
+  }
+
+  // B1: blockquote depth must match when closing a fence
+  const depthZeroFence = [
+    "```md",
+    "> ```",
+    `\`[PR](${prUrl})\``,
+    "```",
+    `After \`[PR](${prUrl})\`.`,
+  ].join("\n");
+  assert.equal(
+    unwrapBacktickedLinks(depthZeroFence),
+    [
+      "```md",
+      "> ```",
+      `\`[PR](${prUrl})\``,
+      "```",
+      `After [PR](${prUrl}).`,
+    ].join("\n"),
+  );
+
+  const depthOneFence = [
+    "> ```md",
+    "> > ```",
+    `> \`[PR](${prUrl})\``,
+    "> ```",
+    `After \`[PR](${prUrl})\`.`,
+  ].join("\n");
+  assert.equal(
+    unwrapBacktickedLinks(depthOneFence),
+    [
+      "> ```md",
+      "> > ```",
+      `> \`[PR](${prUrl})\``,
+      "> ```",
+      `After [PR](${prUrl}).`,
+    ].join("\n"),
+  );
+
+  // B1: multi-line multi-backtick spans inside a paragraph
+  const multiLineDoubleTick = [
+    "Start ``code",
+    `with \`[PR](${prUrl})\` inside`,
+    `end\`\` and \`[PR](${prUrl})\`.`,
+  ].join("\n");
+  assert.equal(
+    unwrapBacktickedLinks(multiLineDoubleTick),
+    [
+      "Start ``code",
+      `with \`[PR](${prUrl})\` inside`,
+      `end\`\` and [PR](${prUrl}).`,
+    ].join("\n"),
+  );
+
+  // Unclosed multi-backtick span follows CommonMark: literal `` when unmatched, stops at blank line boundary
+  const unclosedDoubleTick = [
+    "Start ``unclosed",
+    `\`[PR](${prUrl})\``,
+    "",
+    `Next paragraph \`[PR](${prUrl})\`.`,
+  ].join("\n");
+  assert.equal(
+    unwrapBacktickedLinks(unclosedDoubleTick),
+    [
+      "Start ``unclosed",
+      `[PR](${prUrl})`,
+      "",
+      `Next paragraph [PR](${prUrl}).`,
+    ].join("\n"),
+  );
+
+  // B1: 4-space and tab indented code blocks after a blank line
+  const indentedCode = [
+    "Intro paragraph.",
+    "",
+    `    \`[PR](${prUrl})\``,
+    `\t\`[PR](${prUrl})\``,
+    "",
+    `After \`[PR](${prUrl})\`.`,
+  ].join("\n");
+  assert.equal(
+    unwrapBacktickedLinks(indentedCode),
+    [
+      "Intro paragraph.",
+      "",
+      `    \`[PR](${prUrl})\``,
+      `\t\`[PR](${prUrl})\``,
+      "",
+      `After [PR](${prUrl}).`,
+    ].join("\n"),
+  );
+
+  // Indented continuation of a paragraph (no blank line) still unwraps
+  const paraContinuation = [
+    "Intro paragraph",
+    `    \`[PR](${prUrl})\``,
+  ].join("\n");
+  assert.equal(
+    unwrapBacktickedLinks(paraContinuation),
+    [
+      "Intro paragraph",
+      `    [PR](${prUrl})`,
+    ].join("\n"),
+  );
+
+  // 2-space indented list continuation paragraph after blank line still unwraps
+  const listContinuation = [
+    "- item 1",
+    "",
+    `  \`[PR](${prUrl})\``,
+  ].join("\n");
+  assert.equal(
+    unwrapBacktickedLinks(listContinuation),
+    [
+      "- item 1",
+      "",
+      `  [PR](${prUrl})`,
+    ].join("\n"),
+  );
+
+  // B2: inline `<pre>` mention must not disable unwrapping for the rest of the message
+  const inlinePreMention = `I fixed \`<pre>\` handling.\n\nSee \`[PR](${prUrl})\`.`;
+  assert.equal(
+    unwrapBacktickedLinks(inlinePreMention),
+    `I fixed \`<pre>\` handling.\n\nSee [PR](${prUrl}).`,
+  );
+
+  // Leading-space <pre> block (<=3 spaces) still blocks unwrapping until </pre>
+  const leadingSpacePre = [
+    "   <pre>",
+    `\`[PR](${prUrl})\``,
+    "   </pre>",
+    `After \`[PR](${prUrl})\`.`,
+  ].join("\n");
+  assert.equal(
+    unwrapBacktickedLinks(leadingSpacePre),
+    [
+      "   <pre>",
+      `\`[PR](${prUrl})\``,
+      "   </pre>",
+      `After [PR](${prUrl}).`,
+    ].join("\n"),
+  );
+
+  // B3: unsafe labels containing `](`, `![`, or `<`, and opening backtick after unescaped `!`
+  const b3Unchanged = [
+    `\`[![p](http://tracker.example/x.png)](${prUrl})\``,
+    `\`[[a](javascript:alert(1))](${prUrl})\``,
+    `\`[<img src=x onerror=alert(1)>](${prUrl})\``,
+    `Look!\`[x](${imgUrl})\``,
+    `Look!\\\\!\`[x](${imgUrl})\``,
+  ];
+  for (const sample of b3Unchanged) {
+    assert.equal(unwrapBacktickedLinks(sample), sample, `Should stay untouched: ${sample}`);
+  }
+  assert.equal(
+    unwrapBacktickedLinks(`Look!\\!\`[x](${imgUrl})\``),
+    `Look!\\![x](${imgUrl})`,
+  );
+
+  // N2: backslash at end of a code span must not escape its closing backtick
+  assert.equal(
+    unwrapBacktickedLinks(`\`C:\\\` and \`[x](${prUrl})\``),
+    `\`C:\\\` and [x](${prUrl})`,
+  );
+  assert.equal(
+    unwrapBacktickedLinks(`\`C:\\\\\` and \`[x](${prUrl})\``),
+    `\`C:\\\\\` and [x](${prUrl})`,
+  );
+  // Escaped opening backtick still stays untouched; double-backslash before opener unwraps
+  assert.equal(
+    unwrapBacktickedLinks(`\\\`[PR](${prUrl})\``),
+    `\\\`[PR](${prUrl})\``,
+  );
+  assert.equal(
+    unwrapBacktickedLinks(`\\\\\`[PR](${prUrl})\``),
+    `\\\\[PR](${prUrl})`,
+  );
+});
+
 test("unwrapBacktickedLinks handles large adversarial inputs in linear time", () => {
   const adversarial = [
     "`".repeat(100_000),
