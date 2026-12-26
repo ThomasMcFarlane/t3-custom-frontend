@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import {
+  DEFAULT_BYPASS_BEFORE_UNLOAD_MS,
   DEFAULT_CHUNK_RELOAD_COOLDOWN_MS,
   DEFAULT_VERSION_FETCH_TIMEOUT_MS,
   RELOAD_BANNER_ID,
@@ -9,6 +10,8 @@ import {
   createReloadGuard,
   hasActiveVoiceDomIndicator,
   hasUnsentComposerText,
+  isDesktopApp,
+  isExplicitReloadOrCloseShortcut,
   readEditorText,
   readEmbeddedBuildVersion,
 } from "../src/reload-guard.mjs";
@@ -964,4 +967,237 @@ test("mo-nfr1m4 F6: rollback to baseline version clears pending version popup", 
   assert.equal(guard.hasPendingReload(), false);
   assert.equal(body.children.length, 0);
   guard.uninstall();
+});
+
+function makeBeforeUnloadEvent() {
+  return {
+    defaultPrevented: false,
+    returnValue: undefined,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+  };
+}
+
+test("mo-nfr1m4 desktop: isDesktopApp detects desktopBridge and t3code: protocol, not https:", () => {
+  assert.equal(isDesktopApp(null), false);
+  assert.equal(isDesktopApp({ location: { protocol: "https:" } }), false);
+  assert.equal(isDesktopApp({ location: { protocol: "http:" } }), false);
+  assert.equal(isDesktopApp({ location: { protocol: "t3code:" } }), true);
+  assert.equal(isDesktopApp({ location: { protocol: "https:" }, desktopBridge: {} }), true);
+});
+
+test("mo-nfr1m4 desktop: idle beforeunload is blocked and shows New version available popup on T3 Desktop", async () => {
+  for (const variant of [
+    { name: "desktopBridge", patch: (w) => { w.location.protocol = "http:"; w.desktopBridge = {}; } },
+    { name: "t3code protocol", patch: (w) => { w.location.protocol = "t3code:"; } },
+  ]) {
+    const { documentImpl, windowImpl, body } = makeFakeDom();
+    variant.patch(windowImpl);
+    const guard = createReloadGuard({
+      windowImpl,
+      documentImpl,
+      isVoiceActive: () => false,
+    });
+    guard.install();
+
+    const ev = makeBeforeUnloadEvent();
+    windowImpl.dispatch("beforeunload", ev);
+    assert.equal(ev.defaultPrevented, true, `${variant.name} should prevent idle beforeunload`);
+    assert.equal(ev.returnValue, "", `${variant.name} should set returnValue`);
+    assert.equal(body.children.length, 1, `${variant.name} should render popup`);
+    assert.equal(body.children[0].id, RELOAD_BANNER_ID);
+    assert.equal(body.children[0].children[0].children[0].textContent, "New version available");
+    assert.equal(
+      body.children[0].children[0].children[1].textContent,
+      "A newer version is ready. Reload when convenient.",
+    );
+
+    // Clicking Reload bypasses beforeunload and triggers location.reload().
+    body.children[0].children[1].children[0].click();
+    assert.equal(windowImpl.reloadCount, 1);
+    const afterReloadClick = makeBeforeUnloadEvent();
+    windowImpl.dispatch("beforeunload", afterReloadClick);
+    assert.equal(afterReloadClick.defaultPrevented, false);
+
+    guard.uninstall();
+  }
+});
+
+test("mo-nfr1m4 desktop: dismissed popup stays hidden across repeated blocked idle beforeunload events until newer version", async () => {
+  const { documentImpl, windowImpl, body } = makeFakeDom();
+  windowImpl.location.protocol = "t3code:";
+  let remoteVersion = "v1";
+  const clock = makeFakeClock(10_000);
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+    fetchImpl: async () => ({
+      ok: true,
+      async json() {
+        return { version: remoteVersion };
+      },
+    }),
+    ...clock,
+  });
+  guard.install();
+
+  await guard.checkForNewVersion({ force: true });
+
+  // First blocked desktop reload shows popup.
+  const first = makeBeforeUnloadEvent();
+  windowImpl.dispatch("beforeunload", first);
+  assert.equal(first.defaultPrevented, true);
+  assert.equal(body.children.length, 1);
+
+  // Dismiss popup -> repeated blocked idle reload still prevents unload, but does not re-pop.
+  body.children[0].children[1].children[1].click();
+  assert.equal(body.children.length, 0);
+
+  const second = makeBeforeUnloadEvent();
+  windowImpl.dispatch("beforeunload", second);
+  assert.equal(second.defaultPrevented, true);
+  assert.equal(body.children.length, 0);
+
+  // Version poll detects v2 -> shows popup again.
+  remoteVersion = "v2";
+  clock.advance(60_000);
+  await guard.checkForNewVersion();
+  assert.equal(body.children.length, 1);
+
+  // Dismiss v2 -> blocked idle reload does not re-pop v2.
+  body.children[0].children[1].children[1].click();
+  assert.equal(body.children.length, 0);
+  const third = makeBeforeUnloadEvent();
+  windowImpl.dispatch("beforeunload", third);
+  assert.equal(third.defaultPrevented, true);
+  assert.equal(body.children.length, 0);
+
+  guard.uninstall();
+});
+
+test("mo-nfr1m4 desktop: normal https web idle beforeunload is NOT blocked", () => {
+  const { documentImpl, windowImpl, body } = makeFakeDom();
+  windowImpl.location.protocol = "https:";
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+  });
+  guard.install();
+
+  const ev = makeBeforeUnloadEvent();
+  windowImpl.dispatch("beforeunload", ev);
+  assert.equal(ev.defaultPrevented, false);
+  assert.equal(ev.returnValue, undefined);
+  assert.equal(body.children.length, 0);
+  guard.uninstall();
+});
+
+test("mo-nfr1m4 desktop: reload/close/quit shortcuts bypass beforeunload briefly then re-arm", () => {
+  const shortcuts = [
+    { name: "Cmd+R", event: { metaKey: true, key: "r" } },
+    { name: "Ctrl+R", event: { ctrlKey: true, key: "r" } },
+    { name: "Cmd+Shift+R", event: { metaKey: true, shiftKey: true, key: "R" } },
+    { name: "Ctrl+Shift+R", event: { ctrlKey: true, shiftKey: true, key: "R" } },
+    { name: "F5", event: { key: "F5" } },
+    { name: "Cmd+Q", event: { metaKey: true, key: "q" } },
+    { name: "Cmd+W", event: { metaKey: true, key: "w" } },
+    { name: "Ctrl+W", event: { ctrlKey: true, key: "w" } },
+  ];
+
+  // Unrelated shortcuts must not trigger bypass.
+  assert.equal(isExplicitReloadOrCloseShortcut({ metaKey: true, key: "k" }), false);
+  assert.equal(isExplicitReloadOrCloseShortcut({ altKey: true, metaKey: true, key: "r" }), false);
+  assert.equal(isExplicitReloadOrCloseShortcut({ ctrlKey: true, key: "q" }), false);
+  assert.equal(isExplicitReloadOrCloseShortcut({ key: "r" }), false);
+
+  for (const { name, event } of shortcuts) {
+    assert.equal(isExplicitReloadOrCloseShortcut(event), true, `${name} should match`);
+    const { documentImpl, windowImpl } = makeFakeDom();
+    windowImpl.location.protocol = "t3code:";
+    const clock = makeFakeClock(50_000);
+    const guard = createReloadGuard({
+      windowImpl,
+      documentImpl,
+      isVoiceActive: () => false,
+      ...clock,
+    });
+    guard.install();
+
+    // Before shortcut -> blocked.
+    const before = makeBeforeUnloadEvent();
+    windowImpl.dispatch("beforeunload", before);
+    assert.equal(before.defaultPrevented, true, `${name}: should block before shortcut`);
+
+    // Shortcut grants brief bypass window.
+    windowImpl.dispatch("keydown", event);
+    const during = makeBeforeUnloadEvent();
+    windowImpl.dispatch("beforeunload", during);
+    assert.equal(during.defaultPrevented, false, `${name}: should bypass during window`);
+
+    // Still bypassed just before expiry.
+    clock.advance(DEFAULT_BYPASS_BEFORE_UNLOAD_MS - 1);
+    const almostExpired = makeBeforeUnloadEvent();
+    windowImpl.dispatch("beforeunload", almostExpired);
+    assert.equal(almostExpired.defaultPrevented, false, `${name}: should still bypass before expiry`);
+
+    // After window expires -> blocked again.
+    clock.advance(1);
+    const after = makeBeforeUnloadEvent();
+    windowImpl.dispatch("beforeunload", after);
+    assert.equal(after.defaultPrevented, true, `${name}: should re-arm after expiry`);
+
+    guard.uninstall();
+  }
+});
+
+test("mo-nfr1m4 desktop: uninstall removes capture keydown listener and clears bypass timer", () => {
+  const { documentImpl, windowImpl } = makeFakeDom();
+  windowImpl.location.protocol = "t3code:";
+  const added = [];
+  const removed = [];
+  const origAdd = windowImpl.addEventListener.bind(windowImpl);
+  const origRemove = windowImpl.removeEventListener.bind(windowImpl);
+  windowImpl.addEventListener = (type, fn, capture) => {
+    added.push({ type, fn, capture });
+    origAdd(type, fn, capture);
+  };
+  windowImpl.removeEventListener = (type, fn, capture) => {
+    removed.push({ type, fn, capture });
+    origRemove(type, fn, capture);
+  };
+
+  let clearedCount = 0;
+  const clock = makeFakeClock(10_000);
+  const origClearTimeout = clock.clearTimeoutImpl.bind(clock);
+  clock.clearTimeoutImpl = (id) => {
+    clearedCount += 1;
+    origClearTimeout(id);
+  };
+
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+    ...clock,
+  });
+  guard.install();
+
+  const keydownEntry = added.find((e) => e.type === "keydown");
+  assert.ok(keydownEntry, "expected window keydown listener");
+  assert.equal(keydownEntry.capture, true, "window keydown listener must use capture phase");
+
+  // Trigger a bypass timer so uninstall must clear it.
+  windowImpl.dispatch("keydown", { metaKey: true, key: "r" });
+  const beforeCleared = clearedCount;
+
+  guard.uninstall();
+
+  const removedKeydown = removed.find((e) => e.type === "keydown");
+  assert.ok(removedKeydown, "expected window keydown listener to be removed on uninstall");
+  assert.equal(removedKeydown.capture, true, "removed keydown listener must pass capture=true");
+  assert.equal(removedKeydown.fn, keydownEntry.fn);
+  assert.ok(clearedCount > beforeCleared, "expected bypass timer to be cleared on uninstall");
 });

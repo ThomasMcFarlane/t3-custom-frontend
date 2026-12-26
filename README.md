@@ -147,7 +147,14 @@ asset manifest (`assets.json`). A missing anchor stops the build.
   idle). It displays a non-disruptive floating **New version available** popup
   with **Reload** and dismiss (**×**) controls so typing, voice input, and
   reading are never interrupted. Dismissing keeps that version hidden until a
-  newer build is deployed.
+  newer build is deployed. On T3 Desktop (`window.desktopBridge` /
+  `t3code:` protocol), `beforeunload` stays armed even when idle so Electron
+  pod-roll `reloadIgnoringCache()` calls are blocked and surface the popup
+  instead of wiping the window; clicking **Reload** or pressing standard
+  reload/close/quit shortcuts (`Cmd+R`, `Ctrl+R`, `Cmd+Shift+R`, `Ctrl+Shift+R`,
+  `F5`, `Cmd+Q`, `Cmd+W`, `Ctrl+W`) temporarily bypasses the guard. Standard
+  web browsers (`http:` / `https:`) only guard `beforeunload` while voice input,
+  an unsent draft, or recent typing is active.
 
 ![Floating New version available popup with Reload and dismiss buttons deferring reload until the user confirms](docs/images/reload-guard.png)
 
