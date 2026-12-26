@@ -462,6 +462,44 @@ class PatcherTests(unittest.TestCase):
             res = subprocess.run(["node", "--check", str(mjs)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_patch_reply_chips_0_1_19_and_unwrap_backticked_links_wiring(self):
+        ns = runpy.run_path(str(SRC / "patch-reply-chips.py"))
+        # 0.1.19 layout includes onCiteAssistantText/onAskAssistantTextInSideChat
+        # and wraps assistant ChatMarkdown in AssistantReplyBlocks.
+        sample_0119 = (
+            "function Timeline(e){let t=(0,a.c)(40),{rows:or}=e;"
+            "let Yr;t[0]!==a?(Yr={pendingApprovals:a,respondingRequestIds:b,"
+            "canOperateThread:c,onRespondToApproval:d,"
+            "onCiteAssistantText:x,onAskAssistantTextInSideChat:y,"
+            "citationRequest:e,onReplyToResponse:f,listRef:N,timestampFormat:g},t[0]=a):Yr=t[0];"
+            "let X={identity:k,rowCount:or.length,sharedState:Yr};return X;}"
+            "function AssistantRow(e){let t=(0,a.c)(12),{row:n}=e,r=u(Ctx),c=n.message.text;"
+            "let T;return t[1]!==c?(T=(0,Z.jsx)(Md,{text:c,renderInsights:!0,"
+            "previewMarkdownFences:!0,cwd:r.markdownCwd,isStreaming:Boolean(n.message.streaming),"
+            "streamingId:n.message.id,mediaSizes:n.message.mediaSizes}),t[1]=c):T=t[1],T;}"
+        )
+        patched = sample_0119
+        patched = ns["inject_timeline_entries"](patched)
+        patched = ns["wrap_assistant_markdown"](patched)
+        self.assertIn("trialTimelineEntries:or,", patched)
+        self.assertIn("renderMarkdown:trialReplyText=>(0,Z.jsx)(Md,{...({text:c,", patched)
+        self.assertIn(",text:trialReplyText})})", patched)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mjs = Path(tmp) / "ReadOnlyThreadTimeline-0.1.19.mjs"
+            mjs.write_text(patched)
+            res = subprocess.run(["node", "--check", str(mjs)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+        # reply-chips.mjs exports unwrapBacktickedLinks and applies it before renderMarkdown.
+        reply_chips_src = (SRC / "reply-chips.mjs").read_text()
+        self.assertIn("export function unwrapBacktickedLinks(", reply_chips_src)
+        self.assertIn('import { parseT3ThreadHref } from "./t3-composer-bridge.mjs";', reply_chips_src)
+        self.assertEqual(
+            reply_chips_src.count("renderMarkdown(unwrapBacktickedLinks(block"),
+            2,
+        )
+
     def test_patch_voice_reconnect_registers_module_and_transforms_bundles(self):
         ns = runpy.run_path(str(SRC / "patch-voice-reconnect.py"))
         modules = []

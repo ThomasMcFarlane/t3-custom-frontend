@@ -13,6 +13,7 @@ import {
   pulseReplyHighlight,
   resolveReplyTarget,
   scrollToAndHighlightReply,
+  unwrapBacktickedLinks,
 } from "../src/reply-chips.mjs";
 import { createPinnedWidgetStore } from "../src/composer-widget-slot.mjs";
 
@@ -850,4 +851,147 @@ test("AssistantReplyBlocks strips directives from markdown and applies chronolog
   });
   await new Promise((resolve) => queueMicrotask(resolve));
   assert.equal(store.getForChat("env-1:thread-9").length, 0);
+});
+
+test("unwrapBacktickedLinks unwraps valid t3-thread:// and https:// inline backticked links", () => {
+  const clusterUrl = "t3-thread://v2/f3837a5f-1d84-4e86-83e2-67f505c42446/mcp:launch:12f96e2b-3c4d-5e6f-7a8b-9c0d1e2f3a4b";
+  const hoardUrl = "t3-thread://v2/f3837a5f-1d84-4e86-83e2-67f505c42446/thread%3Adelegated-task%3Acommand%3Amcp%3Aabc";
+  const prUrl = "https://github.com/ThomasMcFarlane/t3-infinity/pull/110";
+
+  assert.equal(
+    unwrapBacktickedLinks(`\`[.cluster Orchestrator](${clusterUrl})\``),
+    `[.cluster Orchestrator](${clusterUrl})`,
+  );
+  assert.equal(
+    unwrapBacktickedLinks(`Check \`[HoardDB Orchestrator](${hoardUrl})\` and \`[PR #110](${prUrl})\`.`),
+    `Check [HoardDB Orchestrator](${hoardUrl}) and [PR #110](${prUrl}).`,
+  );
+
+  // Trimmed whitespace inside single backticks
+  assert.equal(
+    unwrapBacktickedLinks(`\` [PR #110](${prUrl}) \``),
+    `[PR #110](${prUrl})`,
+  );
+
+  // Nested/escaped brackets, balanced parens in URL, optional title
+  assert.equal(
+    unwrapBacktickedLinks("`[[v2] Report \\[final\\]](https://en.wikipedia.org/wiki/Foo_(bar))`"),
+    "[[v2] Report \\[final\\]](https://en.wikipedia.org/wiki/Foo_(bar))",
+  );
+  assert.equal(
+    unwrapBacktickedLinks('`[Docs](https://example.com/docs "Documentation")`'),
+    '[Docs](https://example.com/docs "Documentation")',
+  );
+
+  // Lists, tables, blockquotes, and CRLF line endings
+  const structured = [
+    `- \`[PR #110](${prUrl})\``,
+    `> \`[.cluster Orchestrator](${clusterUrl})\``,
+    `| \`[PR #110](${prUrl})\` | ok |`,
+  ].join("\r\n");
+  assert.equal(
+    unwrapBacktickedLinks(structured),
+    [
+      `- [PR #110](${prUrl})`,
+      `> [.cluster Orchestrator](${clusterUrl})`,
+      `| [PR #110](${prUrl}) | ok |`,
+    ].join("\r\n"),
+  );
+});
+
+test("unwrapBacktickedLinks preserves code blocks, multi-backtick spans, surrounding text, templates, and unsafe schemes", () => {
+  const validThread = "t3-thread://v2/env-1/thread-123";
+  const validHttps = "https://github.com/ThomasMcFarlane/t3-infinity/pull/110";
+
+  const unchangedCases = [
+    // Fenced code blocks (backtick, tilde, indented, blockquote)
+    ["```markdown", `\`[Title](${validThread})\``, "```"].join("\n"),
+    ["~~~md", `\`[PR](${validHttps})\``, "~~~"].join("\n"),
+    ["  ```", `\`[PR](${validHttps})\``, "  ```"].join("\n"),
+    ["> ```", `> \`[PR](${validHttps})\``, "> ```"].join("\n"),
+    // HTML <pre> blocks (multi-line and single-line)
+    ["<pre><code>", `\`[PR](${validHttps})\``, "</code></pre>"].join("\n"),
+    `<pre><code>\`[PR](${validHttps})\`</code></pre>`,
+    // Multi-backtick inline spans
+    `\`\` \`[Title](${validThread})\` \`\``,
+    `\`\`\` \`[PR](${validHttps})\` \`\`\``,
+    // Surrounding text inside backticks
+    `\`foo [Title](${validThread}) bar\``,
+    `\`[PR](${validHttps}) extra\``,
+    // Escaped opening backtick
+    `\\\`[PR](${validHttps})\``,
+    // Template / placeholder examples
+    "`[Title](t3-thread://...)`",
+    "`[label](https://...)`",
+    "`[Title](t3-thread://v2/<env>/<id>)`",
+    "`[Doc](https://example.com/{id})`",
+    "`[Doc](https://example.com/a…b)`",
+    "`[Doc](https://url)`",
+    "`[Bad](t3-thread://mcp/123)`",
+    // Unsafe / non-https schemes
+    "`[XSS](javascript:alert(1))`",
+    "`[Data](data:text/html,hi)`",
+    "`[File](file:///etc/passwd)`",
+    "`[Insecure](http://example.com/path)`",
+    "`[VB](vbscript:msgbox(1))`",
+    // Non-links and empty labels
+    "`const x = 1`",
+    "`[](https://example.com)`",
+    "`[   ](https://example.com)`",
+    "`[unclosed](https://example.com`",
+  ];
+
+  for (const sample of unchangedCases) {
+    assert.equal(unwrapBacktickedLinks(sample), sample, `Should stay untouched: ${sample}`);
+  }
+});
+
+test("unwrapBacktickedLinks handles large adversarial inputs in linear time", () => {
+  const adversarial = [
+    "`".repeat(100_000),
+    "[".repeat(50_000) + "](".repeat(25_000),
+    "`` `".repeat(15_000),
+  ];
+
+  for (const input of adversarial) {
+    const start = performance.now();
+    const out = unwrapBacktickedLinks(input);
+    const elapsedMs = performance.now() - start;
+    assert.equal(typeof out, "string");
+    assert.ok(elapsedMs < 250, `Expected linear-time execution (<250ms), got ${elapsedMs.toFixed(1)}ms`);
+  }
+});
+
+test("AssistantReplyBlocks unwraps backticked links before renderMarkdown in single and reply-chip blocks", () => {
+  const threadUrl = "t3-thread://v2/env-1/mcp:launch:12f96e2b-3c4d-5e6f-7a8b-9c0d1e2f3a4b";
+  const prUrl = "https://github.com/ThomasMcFarlane/t3-infinity/pull/110";
+
+  // Single block (no reply marker)
+  let singleRendered = null;
+  AssistantReplyBlocks({
+    jsx: (type, props) => ({ type, props }),
+    text: `See \`[.cluster Orchestrator](${threadUrl})\` and \`[PR #110](${prUrl})\`.`,
+    messageId: "a-1",
+    renderMarkdown: (md) => {
+      singleRendered = md;
+      return { type: "ChatMarkdown", props: { text: md } };
+    },
+  });
+  assert.equal(singleRendered, `See [.cluster Orchestrator](${threadUrl}) and [PR #110](${prUrl}).`);
+
+  // Multi-block with reply marker: reply chip quote matching stays untouched, markdown body unwraps
+  const renderedBlocks = [];
+  AssistantReplyBlocks({
+    jsx: (type, props) => ({ type, props }),
+    text: `[[reply:id=u-1]]\nFixed in \`[PR #110](${prUrl})\`.\n\`\`\`\n\`[keep](${prUrl})\`\n\`\`\``,
+    messageId: "a-2",
+    timelineEntries: [{ kind: "message", message: { id: "u-1", role: "user", text: "Fix links" } }],
+    renderMarkdown: (md) => {
+      renderedBlocks.push(md);
+      return { type: "ChatMarkdown", props: { text: md } };
+    },
+  });
+  assert.deepEqual(renderedBlocks, [
+    `Fixed in [PR #110](${prUrl}).\n\`\`\`\n\`[keep](${prUrl})\`\n\`\`\``,
+  ]);
 });

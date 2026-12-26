@@ -3,6 +3,7 @@
 // and React block renderer.
 
 import { getPinnedWidgetStore, parseAllowedWidgetUrl } from "./composer-widget-slot.mjs";
+import { parseT3ThreadHref } from "./t3-composer-bridge.mjs";
 import {
   getAttentionFeedRegistry,
   normaliseAttentionSourceId,
@@ -10,6 +11,13 @@ import {
 } from "./widget-attention.mjs";
 
 const FENCE_OPEN_RE = /^\s*(?:(`{3,})[^`]*$|(~{3,}))/;
+const HTML_PRE_OPEN_RE = /<pre(?:\s|>|$)/i;
+const HTML_PRE_CLOSE_RE = /<\/pre\s*>/i;
+const LINK_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const LINK_WHITESPACE_RE = /\s/;
+const LINK_TEMPLATE_CHAR_RE = /[<>{}]/;
+const MAX_UNWRAP_HREF_LENGTH = 2048;
+const MAX_UNWRAP_LABEL_LENGTH = 512;
 const REPLY_ID_ONLY_RE = /^\s*\[\[reply:\s*id=([^\s"\]]+)\s*\]\]\s*$/;
 const REPLY_QUOTE_ONLY_RE = /^\s*\[\[reply:\s*"((?:\\.|[^"\\])+)"\s*\]\]\s*$/;
 const REPLY_ID_AND_QUOTE_RE = /^\s*\[\[reply:\s*id=([^\s"\]]+)\s+"((?:\\.|[^"\\])+)"\s*\]\]\s*$/;
@@ -361,6 +369,299 @@ function isClosingFence(line, fence) {
     if (trimmed[i] !== fence[0]) return false;
   }
   return true;
+}
+
+function isUnwrappableLinkHref(rawHref) {
+  if (typeof rawHref !== "string") return false;
+  const trimmed = rawHref.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_UNWRAP_HREF_LENGTH) return false;
+  if (LINK_CONTROL_CHAR_RE.test(trimmed) || LINK_WHITESPACE_RE.test(trimmed)) return false;
+  if (trimmed.includes("...") || trimmed.includes("\u2026") || LINK_TEMPLATE_CHAR_RE.test(trimmed)) {
+    return false;
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith("t3-thread://")) {
+    return parseT3ThreadHref(trimmed).ok;
+  }
+
+  if (!lower.startsWith("https://")) {
+    return false;
+  }
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsedUrl.protocol !== "https:") return false;
+  const host = parsedUrl.hostname;
+  if (!host || host.startsWith(".") || host.endsWith(".") || host.includes("..")) {
+    return false;
+  }
+  return host === "localhost" || host.includes(".");
+}
+
+function skipOptionalMarkdownLinkTitle(text, start) {
+  const len = text.length;
+  let k = start;
+  while (k < len && (text[k] === " " || text[k] === "\t")) k += 1;
+  if (k >= len) return k;
+  const quote = text[k];
+  if (quote !== '"' && quote !== "'") return k;
+  k += 1;
+  while (k < len) {
+    const ch = text[k];
+    if (ch === "\\" && k + 1 < len) {
+      k += 2;
+      continue;
+    }
+    if (ch === "\n" || ch === "\r") return -1;
+    if (ch === quote) {
+      k += 1;
+      while (k < len && (text[k] === " " || text[k] === "\t")) k += 1;
+      return k;
+    }
+    k += 1;
+  }
+  return -1;
+}
+
+/**
+ * Parse a single Markdown link `[label](url)` that must span the entire string `inner`.
+ * Linear-time scan supporting nested/escaped brackets in labels and balanced parens in URLs.
+ */
+function parseFullMarkdownLink(inner) {
+  const len = inner.length;
+  if (len < 6 || inner[0] !== "[") return null;
+
+  let i = 1;
+  let bracketDepth = 1;
+  const maxLabelEnd = Math.min(len, 1 + MAX_UNWRAP_LABEL_LENGTH + 1);
+  while (i < maxLabelEnd && bracketDepth > 0) {
+    const ch = inner[i];
+    if (ch === "\\" && i + 1 < len) {
+      i += 2;
+      continue;
+    }
+    if (ch === "\n" || ch === "\r") return null;
+    if (ch === "[") {
+      bracketDepth += 1;
+    } else if (ch === "]") {
+      bracketDepth -= 1;
+      if (bracketDepth === 0) break;
+    }
+    i += 1;
+  }
+  if (bracketDepth !== 0) return null;
+
+  const label = inner.slice(1, i);
+  if (label.trim().length === 0) return null;
+  if (i + 1 >= len || inner[i + 1] !== "(") return null;
+
+  let k = i + 2;
+  while (k < len && (inner[k] === " " || inner[k] === "\t")) k += 1;
+  if (k >= len) return null;
+
+  const destStart = k;
+  const hrefLimit = Math.min(len, destStart + MAX_UNWRAP_HREF_LENGTH + 2);
+  let parenDepth = 0;
+  while (k < hrefLimit) {
+    const ch = inner[k];
+    if (ch === "\\" && k + 1 < len) {
+      k += 2;
+      continue;
+    }
+    if (ch === "\n" || ch === "\r") return null;
+    if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")") {
+      if (parenDepth === 0) break;
+      parenDepth -= 1;
+    } else if (ch === " " || ch === "\t") {
+      break;
+    }
+    k += 1;
+  }
+  if (parenDepth !== 0) return null;
+
+  const rawHref = inner.slice(destStart, k);
+  if (rawHref.length === 0) return null;
+
+  if (k < len && (inner[k] === " " || inner[k] === "\t")) {
+    k = skipOptionalMarkdownLinkTitle(inner, k);
+  }
+  if (k < 0 || k >= len || inner[k] !== ")") return null;
+  if (k + 1 !== len) return null;
+
+  return { label, rawHref };
+}
+
+function buildBacktickRunIndex(line) {
+  const len = line.length;
+  const runsByLen = new Map();
+  let i = 0;
+  while (i < len) {
+    const ch = line[i];
+    if (ch === "\\" && i + 1 < len) {
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      let runEnd = i + 1;
+      while (runEnd < len && line[runEnd] === "`") runEnd += 1;
+      const runLen = runEnd - i;
+      let positions = runsByLen.get(runLen);
+      if (!positions) {
+        positions = [];
+        runsByLen.set(runLen, positions);
+      }
+      positions.push(i);
+      i = runEnd;
+      continue;
+    }
+    i += 1;
+  }
+  return { runsByLen, cursors: new Map() };
+}
+
+function findMatchingBacktickRun(line, start, runLen, index) {
+  const positions = index.runsByLen.get(runLen);
+  if (!positions || positions.length < 2) return -1;
+  let cursor = index.cursors.get(runLen) ?? 0;
+  while (cursor < positions.length && positions[cursor] <= start) {
+    cursor += 1;
+  }
+  index.cursors.set(runLen, cursor);
+  if (cursor >= positions.length) return -1;
+  return positions[cursor];
+}
+
+function unwrapBacktickedLinksOnLine(line) {
+  if (!line.includes("`") || !line.includes("](")) {
+    return line;
+  }
+  const index = buildBacktickRunIndex(line);
+  const len = line.length;
+  let out = "";
+  let plainStart = 0;
+  let changed = false;
+  let i = 0;
+
+  while (i < len) {
+    const ch = line[i];
+    if (ch === "\\" && i + 1 < len) {
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      let runEnd = i + 1;
+      while (runEnd < len && line[runEnd] === "`") runEnd += 1;
+      const runLen = runEnd - i;
+      const closePos = findMatchingBacktickRun(line, i, runLen, index);
+      if (closePos === -1) {
+        i = runEnd;
+        continue;
+      }
+      const spanEnd = closePos + runLen;
+      if (runLen === 1) {
+        const rawInner = line.slice(runEnd, closePos);
+        const trimmedInner = rawInner.trim();
+        const parsed = parseFullMarkdownLink(trimmedInner);
+        if (parsed && isUnwrappableLinkHref(parsed.rawHref)) {
+          out += line.slice(plainStart, i);
+          out += trimmedInner;
+          plainStart = spanEnd;
+          changed = true;
+        }
+      }
+      i = spanEnd;
+      continue;
+    }
+    i += 1;
+  }
+
+  if (!changed) return line;
+  out += line.slice(plainStart);
+  return out;
+}
+
+function stripBlockquotePrefix(line) {
+  let i = 0;
+  while (i < line.length) {
+    while (i < line.length && (line[i] === " " || line[i] === "\t")) i += 1;
+    if (line[i] === ">") {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  return line.slice(i);
+}
+
+/**
+ * Unwrap single-backtick inline code spans whose entire trimmed content is a
+ * valid `[label](t3-thread://...)` or `[label](https://...)` Markdown link so
+ * T3's native Markdown renderer displays them as real clickable links.
+ *
+ * Strictly O(n) (no ReDoS). Preserves fenced code blocks (``` / ~~~), HTML
+ * `<pre>` blocks, multi-backtick code spans, surrounding-text code spans,
+ * template/placeholder URLs, and non-https/unsafe schemes untouched.
+ */
+export function unwrapBacktickedLinks(text) {
+  if (typeof text !== "string" || text.length === 0) {
+    return typeof text === "string" ? text : "";
+  }
+  if (!text.includes("`") || !text.includes("](")) {
+    return text;
+  }
+
+  const lineEnding = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
+  let activeFence = null;
+  let inPreBlock = false;
+  let changed = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const fenceLine = stripBlockquotePrefix(line);
+
+    if (activeFence !== null) {
+      if (isClosingFence(fenceLine, activeFence)) {
+        activeFence = null;
+      }
+      continue;
+    }
+
+    if (inPreBlock) {
+      if (HTML_PRE_CLOSE_RE.test(line)) {
+        inPreBlock = false;
+      }
+      continue;
+    }
+
+    const fenceMatch = FENCE_OPEN_RE.exec(fenceLine);
+    if (fenceMatch) {
+      activeFence = fenceMatch[1] ?? fenceMatch[2];
+      continue;
+    }
+
+    if (HTML_PRE_OPEN_RE.test(line)) {
+      if (!HTML_PRE_CLOSE_RE.test(line)) {
+        inPreBlock = true;
+      }
+      continue;
+    }
+
+    const unwrapped = unwrapBacktickedLinksOnLine(line);
+    if (unwrapped !== line) {
+      lines[i] = unwrapped;
+      changed = true;
+    }
+  }
+
+  return changed ? lines.join(lineEnding) : text;
 }
 
 /**
@@ -973,7 +1274,7 @@ export function AssistantReplyBlocks({
 
   const blocks = parseReplyBlocks(visibleText, { isStreaming });
   if (blocks.length === 1 && blocks[0].reply === null) {
-    return renderMarkdown(blocks[0].markdown, { blockIndex: 0 });
+    return renderMarkdown(unwrapBacktickedLinks(blocks[0].markdown), { blockIndex: 0 });
   }
 
   const factory = makeElementFactory(jsx);
@@ -989,7 +1290,7 @@ export function AssistantReplyBlocks({
       : null;
     const body =
       block.markdown.length > 0
-        ? renderMarkdown(block.markdown, { blockIndex: index })
+        ? renderMarkdown(unwrapBacktickedLinks(block.markdown), { blockIndex: index })
         : null;
 
     if (!chip) {
