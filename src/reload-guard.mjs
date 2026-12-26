@@ -33,6 +33,7 @@ export const SIDEBAR_MIN_HEIGHT_PX = 120;
 export const SIDEBAR_ANCHOR_INSET_PX = 8;
 export const FLOATING_EDGE_INSET_PX = 12;
 export const FLOATING_TOP_OFFSET_PX = 56;
+export const FLOATING_TOP_RIGHT_OFFSET_PX = 12;
 export const FLOATING_BANNER_EST_WIDTH_PX = 300;
 export const FLOATING_BANNER_EST_HEIGHT_PX = 104;
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -46,9 +47,8 @@ const SIDEBAR_CONTAINER_SELECTOR = '[data-slot="sidebar-container"]';
 const SIDEBAR_FOOTER_SELECTOR = '[data-slot="sidebar-footer"], [data-sidebar="footer"]';
 const FLOATING_OBSTACLE_SELECTORS = Object.freeze([
   "[data-chat-composer-main-surface]",
-  "[data-chat-composer]",
-  ".t3-np-host",
-  ".t3-np-pill",
+  ".t3-native-bottom-pill",
+  ".t3-composer-widget-slot",
 ]);
 const STICKY_DISMISS_REASONS = new Set([
   "vite:preloadError",
@@ -528,20 +528,50 @@ export function computeFloatingPlacement(
   const width = currentRect && currentRect.width > 0 ? currentRect.width : fallbackWidth;
   const height = currentRect && currentRect.height > 0 ? currentRect.height : FLOATING_BANNER_EST_HEIGHT_PX;
   const bottom = viewportHeight - FLOATING_EDGE_INSET_PX;
-  const hypotheticalRect = {
-    left: FLOATING_EDGE_INSET_PX,
-    right: FLOATING_EDGE_INSET_PX + width,
-    top: bottom - height,
-    bottom,
-    width,
-    height,
-  };
+  const candidates = [
+    {
+      placement: "floating",
+      rect: {
+        left: FLOATING_EDGE_INSET_PX,
+        right: FLOATING_EDGE_INSET_PX + width,
+        top: bottom - height,
+        bottom,
+        width,
+        height,
+      },
+    },
+    {
+      placement: "floating-top",
+      rect: {
+        left: FLOATING_EDGE_INSET_PX,
+        right: FLOATING_EDGE_INSET_PX + width,
+        top: FLOATING_TOP_OFFSET_PX,
+        bottom: FLOATING_TOP_OFFSET_PX + height,
+        width,
+        height,
+      },
+    },
+  ];
+  if (viewportWidth > 0) {
+    candidates.push({
+      placement: "floating-top-right",
+      rect: {
+        left: viewportWidth - FLOATING_EDGE_INSET_PX - width,
+        right: viewportWidth - FLOATING_EDGE_INSET_PX,
+        top: FLOATING_TOP_RIGHT_OFFSET_PX,
+        bottom: FLOATING_TOP_RIGHT_OFFSET_PX + height,
+        width,
+        height,
+      },
+    });
+  }
 
-  const intersects = obstacles.some(({ rect }) => rectsIntersect(hypotheticalRect, rect));
-  return {
-    placement: intersects ? "floating-top" : "floating",
-    obstacles,
-  };
+  for (const candidate of candidates) {
+    if (!obstacles.some(({ rect }) => rectsIntersect(candidate.rect, rect))) {
+      return { placement: candidate.placement, obstacles };
+    }
+  }
+  return { placement: "yielded", obstacles };
 }
 
 function createSvgElement(documentImpl, tag, attrs = {}) {
@@ -894,6 +924,10 @@ export function createReloadGuard({
     if (anchor?.docked) {
       syncObservedSidebarTargets(anchor, []);
       bannerEl.setAttribute?.("data-placement", "sidebar");
+      bannerEl.removeAttribute?.("aria-hidden");
+      setBannerStyleProp(bannerEl, "visibility", "");
+      setBannerStyleProp(bannerEl, "pointer-events", "");
+      setBannerStyleProp(bannerEl, "opacity", "");
       setBannerStyleProp(bannerEl, "left", `${anchor.left}px`);
       setBannerStyleProp(bannerEl, "bottom", `${anchor.bottom}px`);
       setBannerStyleProp(bannerEl, "width", `${anchor.width}px`);
@@ -906,11 +940,29 @@ export function createReloadGuard({
     const { placement, obstacles } = computeFloatingPlacement(documentImpl, windowImpl, bannerEl);
     syncObservedSidebarTargets(null, obstacles);
     bannerEl.setAttribute?.("data-placement", placement);
+    if (placement === "yielded") {
+      bannerEl.setAttribute?.("aria-hidden", "true");
+      setBannerStyleProp(bannerEl, "visibility", "hidden");
+      setBannerStyleProp(bannerEl, "pointer-events", "none");
+      setBannerStyleProp(bannerEl, "opacity", "0");
+    } else {
+      bannerEl.removeAttribute?.("aria-hidden");
+      setBannerStyleProp(bannerEl, "visibility", "");
+      setBannerStyleProp(bannerEl, "pointer-events", "");
+      setBannerStyleProp(bannerEl, "opacity", "");
+    }
     if (placement === "floating-top") {
       setBannerStyleProp(bannerEl, "top", `${FLOATING_TOP_OFFSET_PX}px`);
       setBannerStyleProp(bannerEl, "bottom", "auto");
       setBannerStyleProp(bannerEl, "left", `${FLOATING_EDGE_INSET_PX}px`);
       setBannerStyleProp(bannerEl, "right", "auto");
+      setBannerStyleProp(bannerEl, "width", "");
+      setBannerStyleProp(bannerEl, "max-width", `calc(100vw - ${FLOATING_EDGE_INSET_PX * 2}px)`);
+    } else if (placement === "floating-top-right") {
+      setBannerStyleProp(bannerEl, "top", `${FLOATING_TOP_RIGHT_OFFSET_PX}px`);
+      setBannerStyleProp(bannerEl, "bottom", "auto");
+      setBannerStyleProp(bannerEl, "left", "auto");
+      setBannerStyleProp(bannerEl, "right", `${FLOATING_EDGE_INSET_PX}px`);
       setBannerStyleProp(bannerEl, "width", "");
       setBannerStyleProp(bannerEl, "max-width", `calc(100vw - ${FLOATING_EDGE_INSET_PX * 2}px)`);
     } else {

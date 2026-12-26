@@ -67,6 +67,20 @@
   max-width: calc(100vw - 24px);
 }
 
+.t3-reload-guard-banner[data-placement="floating-top-right"] {
+  top: 12px;
+  bottom: auto;
+  left: auto;
+  right: 12px;
+  max-width: calc(100vw - 24px);
+}
+
+.t3-reload-guard-banner[data-placement="yielded"] {
+  visibility: hidden;
+  pointer-events: none;
+  opacity: 0;
+}
+
 .t3-reload-guard-logo {
   grid-area: logo;
   display: inline-flex;
@@ -226,7 +240,7 @@
 }
 
 @media (max-width: 768px) {
-  .t3-reload-guard-banner:not([data-placement="floating-top"]) {
+  .t3-reload-guard-banner:not([data-placement="floating-top"]):not([data-placement="floating-top-right"]) {
     left: 12px;
     right: auto;
     bottom: 12px;
@@ -244,7 +258,7 @@
     gap: 8px 10px;
   }
 
-  .t3-reload-guard-banner:not([data-placement="floating-top"]) {
+  .t3-reload-guard-banner:not([data-placement="floating-top"]):not([data-placement="floating-top-right"]) {
     left: 12px;
     right: 12px;
     bottom: 12px;
@@ -255,6 +269,13 @@
     left: 12px;
     right: 12px;
     top: 56px;
+    bottom: auto;
+  }
+
+  .t3-reload-guard-banner[data-placement="floating-top-right"] {
+    left: 12px;
+    right: 12px;
+    top: 12px;
     bottom: auto;
   }
 }

@@ -9,6 +9,7 @@ import {
   DEFAULT_VERSION_FETCH_TIMEOUT_MS,
   FLOATING_EDGE_INSET_PX,
   FLOATING_TOP_OFFSET_PX,
+  FLOATING_TOP_RIGHT_OFFSET_PX,
   RELOAD_BANNER_ID,
   SIDEBAR_ANCHOR_INSET_PX,
   allowChunkReload,
@@ -1705,7 +1706,10 @@ test("mo-59dmk5 B2: floating fallback switches to floating-top to avoid covering
     if (selector === "[data-chat-composer-main-surface]") return [composerEl];
     return baseQueryAll(selector);
   };
-  documentImpl.createElement = (tag) => makeSidebarFakeElement({ tagName: tag.toUpperCase() });
+  documentImpl.createElement = (tag) => makeSidebarFakeElement({
+    tagName: tag.toUpperCase(),
+    rect: { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 },
+  });
 
   const guard = createReloadGuard({ windowImpl, documentImpl, isVoiceActive: () => false });
   guard.install();
@@ -1842,4 +1846,101 @@ test("mo-59dmk5 N3: findLeftSidebarAnchor ignores unrelated <aside> panels", () 
   windowImpl.innerHeight = 800;
 
   assert.equal(findLeftSidebarAnchor(documentImpl, windowImpl), null);
+});
+
+test("mo-59dmk5 R2: uses real Momento pill and widget slot selectors without dead selectors", () => {
+  const src = readFileSync(new URL("../src/reload-guard.mjs", import.meta.url), "utf8");
+  assert.match(src, /"\.t3-native-bottom-pill"/);
+  assert.match(src, /"\.t3-composer-widget-slot"/);
+  assert.match(src, /"\[data-chat-composer-main-surface\]"/);
+  assert.equal(src.includes(".t3-np-host"), false);
+  assert.equal(src.includes(".t3-np-pill"), false);
+  assert.equal(src.includes('"[data-chat-composer]"'), false);
+});
+
+test("mo-59dmk5 R2: floating fallback checks floating -> floating-top -> floating-top-right -> yielded against .t3-native-bottom-pill and .t3-composer-widget-slot", () => {
+  const { documentImpl, windowImpl, body } = makeFakeDom();
+  let pillRect = null;
+  let widgetRect = null;
+
+  const pillEl = makeSidebarFakeElement({ tagName: "DIV", attrs: { class: "t3-native-bottom-pill" } });
+  pillEl.getBoundingClientRect = () => (pillRect ? { ...pillRect } : { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 });
+  const widgetEl = makeSidebarFakeElement({ tagName: "DIV", attrs: { class: "t3-composer-widget-slot" } });
+  widgetEl.getBoundingClientRect = () => (widgetRect ? { ...widgetRect } : { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 });
+
+  const baseQueryAll = documentImpl.querySelectorAll.bind(documentImpl);
+  documentImpl.querySelectorAll = (selector) => {
+    if (selector === ".t3-native-bottom-pill") return pillRect ? [pillEl] : [];
+    if (selector === ".t3-composer-widget-slot") return widgetRect ? [widgetEl] : [];
+    return baseQueryAll(selector);
+  };
+  documentImpl.createElement = (tag) => {
+    const el = makeSidebarFakeElement({
+      tagName: tag.toUpperCase(),
+      rect: { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 },
+    });
+    const attrs = {};
+    el.setAttribute = (k, v) => { attrs[k] = String(v); };
+    el.getAttribute = (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null);
+    el.removeAttribute = (k) => { delete attrs[k]; };
+    return el;
+  };
+
+  const guard = createReloadGuard({ windowImpl, documentImpl, isVoiceActive: () => false });
+  guard.install();
+  guard.requestReload(() => true, { reason: "new-version", version: "v2" });
+  const banner = body.children[0];
+
+  // 1. Collapsed pill at bottom-right/center leaving bottom-left clear -> floating.
+  windowImpl.innerWidth = 1280;
+  windowImpl.innerHeight = 720;
+  pillRect = { left: 400, top: 650, width: 480, height: 50, right: 880, bottom: 700 };
+  widgetRect = null;
+  guard.updateBannerPosition();
+  assert.equal(banner.getAttribute("data-placement"), "floating");
+  assert.equal(banner.getAttribute("aria-hidden"), null);
+
+  // 2. Pill blocks bottom-left, top-left is clear -> floating-top.
+  windowImpl.innerWidth = 1024;
+  windowImpl.innerHeight = 768;
+  pillRect = { left: 100, top: 300, width: 824, height: 440, right: 924, bottom: 740 };
+  guard.updateBannerPosition();
+  assert.equal(banner.getAttribute("data-placement"), "floating-top");
+  assert.equal(banner.style.props.top, `${FLOATING_TOP_OFFSET_PX}px`);
+  assert.equal(banner.style.props.left, `${FLOATING_EDGE_INSET_PX}px`);
+
+  // 3. Expanded Momento pill blocks bottom-left AND top-left (y=80..740, left=100..620),
+  //    but top-right (left=712..1012, top=12..116) is clear -> floating-top-right.
+  windowImpl.innerWidth = 1024;
+  windowImpl.innerHeight = 768;
+  pillRect = { left: 100, top: 80, width: 520, height: 660, right: 620, bottom: 740 };
+  guard.updateBannerPosition();
+  assert.equal(banner.getAttribute("data-placement"), "floating-top-right");
+  assert.equal(banner.style.props.top, `${FLOATING_TOP_RIGHT_OFFSET_PX}px`);
+  assert.equal(banner.style.props.right, `${FLOATING_EDGE_INSET_PX}px`);
+  assert.equal(banner.style.props.left, "auto");
+  assert.equal(banner.getAttribute("aria-hidden"), null);
+
+  // 4. Narrow 360x800 with tall expanded pill reaching near top blocks ALL positions -> yields cleanly without dismissing.
+  windowImpl.innerWidth = 360;
+  windowImpl.innerHeight = 800;
+  pillRect = { left: 8, top: 10, width: 344, height: 770, right: 352, bottom: 780 };
+  assert.equal(computeFloatingPlacement(documentImpl, windowImpl, banner).placement, "yielded");
+  guard.updateBannerPosition();
+  assert.equal(banner.getAttribute("data-placement"), "yielded");
+  assert.equal(banner.getAttribute("aria-hidden"), "true");
+  assert.equal(banner.style.props.visibility, "hidden");
+  assert.equal(banner.style.props["pointer-events"], "none");
+  assert.equal(guard.hasPendingReload(), true, "yielding must NOT mark pending reload dismissed");
+
+  // 5. Pill collapses -> popup automatically re-appears at floating-top (or floating) without re-requesting reload.
+  pillRect = { left: 8, top: 690, width: 344, height: 50, right: 352, bottom: 740 };
+  widgetRect = { left: 8, top: 640, width: 344, height: 42, right: 352, bottom: 682 };
+  guard.updateBannerPosition();
+  assert.equal(banner.getAttribute("data-placement"), "floating-top");
+  assert.equal(banner.getAttribute("aria-hidden"), null);
+  assert.equal(banner.style.props.visibility, undefined);
+  assert.equal(banner.style.props["pointer-events"], undefined);
+
+  guard.uninstall();
 });
