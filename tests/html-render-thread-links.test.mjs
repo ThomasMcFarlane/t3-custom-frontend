@@ -3,9 +3,12 @@ import test from "node:test";
 import vm from "node:vm";
 
 import {
+  HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT,
   HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT,
+  fetchHtmlRenderSrcDoc,
   handleHtmlRenderOpenLinkMessage,
   injectHtmlRenderThreadLinkBridge,
+  isSameOriginHtmlRenderSrc,
   isT3ThreadSchemeHref,
 } from "../src/html-render-thread-links.mjs";
 import { createMomentoBridge } from "../src/momento-bridge.mjs";
@@ -16,12 +19,12 @@ function extractInlineScriptSource(tag) {
   return match[1];
 }
 
-function createIframeBridgeHarness() {
+function createIframeBridgeHarness(scriptTag = HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT, { withUpstreamGuest = false } = {}) {
   const listeners = [];
   const posted = [];
   const fakeParent = {
     postMessage(message, targetOrigin) {
-      posted.push({ message: { ...message }, targetOrigin });
+      posted.push({ message: structuredClone(message), targetOrigin });
     },
   };
   const fakeWindow = {
@@ -35,15 +38,35 @@ function createIframeBridgeHarness() {
   const context = vm.createContext({
     window: fakeWindow,
     document: fakeDocument,
+    URL,
   });
-  const source = extractInlineScriptSource(HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT);
+  const source = extractInlineScriptSource(scriptTag);
   vm.runInContext(source, context);
+
+  if (withUpstreamGuest) {
+    // Mirrors upstream T3 server guest click handler: only posts ui/open-link for /^https?:$/
+    vm.runInContext(
+      `document.addEventListener("click",function(e){
+        if(e.defaultPrevented||e.button!==0)return;
+        var a=e.target&&typeof e.target.closest==="function"?e.target.closest("a[href]"):null;
+        if(!a)return;
+        var raw=a.getAttribute("href");
+        var u;try{u=new URL(raw,"https://t3.example.com/attachment/1");}catch(_){return;}
+        if(!/^https?:$/.test(u.protocol))return;
+        e.preventDefault();
+        window.parent.postMessage({jsonrpc:"2.0",id:"guest-1",method:"ui/open-link",params:{url:u.href,metaKey:Boolean(e.metaKey),ctrlKey:Boolean(e.ctrlKey)}},"*");
+      },false);`,
+      context,
+    );
+  }
 
   function dispatchClick({
     href,
     button = 0,
     defaultPrevented = false,
     useAnchor = true,
+    metaKey = false,
+    ctrlKey = false,
   }) {
     let prevented = false;
     let stopped = false;
@@ -56,7 +79,11 @@ function createIframeBridgeHarness() {
       : null;
     const event = {
       button,
-      defaultPrevented,
+      metaKey,
+      ctrlKey,
+      get defaultPrevented() {
+        return prevented || defaultPrevented;
+      },
       target: {
         closest(selector) {
           return selector === "a[href]" ? anchor : null;
@@ -69,8 +96,15 @@ function createIframeBridgeHarness() {
         stopped = true;
       },
     };
-    for (const listener of listeners) {
+    const captureListeners = listeners.filter((l) => l.capture);
+    const bubbleListeners = listeners.filter((l) => !l.capture);
+    for (const listener of captureListeners) {
       if (listener.type === "click") listener.fn(event);
+    }
+    if (!stopped) {
+      for (const listener of bubbleListeners) {
+        if (listener.type === "click") listener.fn(event);
+      }
     }
     return { prevented, stopped };
   }
@@ -91,23 +125,50 @@ test("isT3ThreadSchemeHref matches only t3-thread:// scheme (case-insensitive, t
   assert.equal(isT3ThreadSchemeHref(null), false);
 });
 
-test("injectHtmlRenderThreadLinkBridge injects safely and is idempotent", () => {
+test("injectHtmlRenderThreadLinkBridge injects safely near start and is idempotent", () => {
   const full = "<!doctype html><html><head><title>t</title></head><body><a href='x'>hi</a></body></html>";
   const injected = injectHtmlRenderThreadLinkBridge(full);
-  assert.ok(injected.includes(`${HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT}</body>`));
+  assert.ok(injected.includes(`<head>${HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT}<title>t</title>`));
   assert.equal(injectHtmlRenderThreadLinkBridge(injected), injected);
 
-  const headOnly = "<html><head><title>t</title></head></html>";
-  assert.ok(injectHtmlRenderThreadLinkBridge(headOnly).includes(`${HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT}</head>`));
+  const htmlNoHead = "<html><body><p>hi</p></body></html>";
+  assert.equal(
+    injectHtmlRenderThreadLinkBridge(htmlNoHead),
+    `<html>${HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT}<body><p>hi</p></body></html>`,
+  );
 
-  const doctypeOnly = "<!doctype html><p>hi</p>";
-  assert.equal(injectHtmlRenderThreadLinkBridge(doctypeOnly), `<!doctype html><p>hi</p>${HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT}`);
+  const doctypeWithMeta = '<!doctype html><meta name="color-scheme" content="light dark"><div>Body</div>';
+  const injectedMeta = injectHtmlRenderThreadLinkBridge(doctypeWithMeta);
+  assert.ok(
+    injectedMeta.startsWith(`<!doctype html><meta name="color-scheme" content="light dark">${HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT}<div>Body</div>`),
+  );
 
   const fragment = "<p>hello</p>";
-  assert.equal(injectHtmlRenderThreadLinkBridge(fragment), `<p>hello</p>${HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT}`);
+  assert.equal(injectHtmlRenderThreadLinkBridge(fragment), `${HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT}<p>hello</p>`);
 
   assert.equal(injectHtmlRenderThreadLinkBridge(""), "");
   assert.equal(injectHtmlRenderThreadLinkBridge(null), null);
+});
+
+test("injectHtmlRenderThreadLinkBridge never splits </body> inside <script> or HTML comments", () => {
+  // Script string literal containing </body> must stay intact.
+  const scriptWithBodyClose = '<!doctype html><html><body><script>const t="<p></p></body>";window.x=t;</script></body></html>';
+  const injectedScript = injectHtmlRenderThreadLinkBridge(scriptWithBodyClose);
+  assert.ok(injectedScript.includes('const t="<p></p></body>";window.x=t;'));
+  assert.ok(injectedScript.startsWith(`<!doctype html><html>${HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT}<body>`));
+
+  // HTML comment containing </body> and <head> must be skipped completely.
+  const commentedTags = "<!-- </body> <head> --><html><head><meta charset='utf-8'></head><body>ok</body></html>";
+  const injectedComment = injectHtmlRenderThreadLinkBridge(commentedTags);
+  assert.ok(injectedComment.startsWith("<!-- </body> <head> --><html><head>"));
+  assert.ok(injectedComment.includes(`<head>${HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT}<meta charset='utf-8'>`));
+  assert.ok(!injectedComment.includes(`<!-- ${HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT}`));
+
+  // <style> raw text containing <head> must be skipped.
+  const styleWithHead = "<style>/* <head> */</style><html><head></head><body>ok</body></html>";
+  const injectedStyle = injectHtmlRenderThreadLinkBridge(styleWithHead);
+  assert.ok(injectedStyle.startsWith("<style>/* <head> */</style><html><head>"));
+  assert.ok(injectedStyle.includes(`<head>${HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT}</head>`));
 });
 
 test("injected click interceptor forwards t3-thread:// clicks and leaves other links untouched", () => {
@@ -165,6 +226,150 @@ test("injected click interceptor forwards t3-thread:// clicks and leaves other l
     { prevented: false, stopped: false },
   );
   assert.equal(harness.posted.length, 2);
+});
+
+test("upstream guest script (/^https?:$/) + injected ui/open-link bridge work together end-to-end", () => {
+  const harness = createIframeBridgeHarness(HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT, {
+    withUpstreamGuest: true,
+  });
+
+  const iframePosted = [];
+  const iframeWin = {
+    postMessage(message, targetOrigin) {
+      iframePosted.push({ message, targetOrigin });
+    },
+  };
+  const frame = {
+    contentWindow: iframeWin,
+    sandbox: "allow-scripts allow-forms",
+    getAttribute(name) {
+      return name === "sandbox" ? this.sandbox : null;
+    },
+  };
+  const opened = [];
+  const ackFn = (id) => ({ jsonrpc: "2.0", id, result: {} });
+
+  // 1. Clicking t3-thread:// is captured by our bridge, posts ui/open-link, and routes to openThread.
+  const t3Res = harness.dispatchClick({ href: "t3-thread://v2/hq0/thread-guest-e2e" });
+  assert.deepEqual(t3Res, { prevented: true, stopped: true });
+  assert.equal(harness.posted.length, 1);
+  assert.equal(harness.posted[0].message.method, "ui/open-link");
+  assert.equal(harness.posted[0].message.params.url, "t3-thread://v2/hq0/thread-guest-e2e");
+
+  const handled = handleHtmlRenderOpenLinkMessage(
+    { source: iframeWin, origin: "null", data: harness.posted[0].message },
+    frame,
+    {
+      openThread: (target) => {
+        opened.push(target);
+        return { ok: true };
+      },
+      ackFn,
+    },
+  );
+  assert.equal(handled, true);
+  assert.deepEqual(opened, [{ environmentId: "hq0", threadId: "thread-guest-e2e" }]);
+  assert.equal(iframePosted.length, 1);
+
+  // 2. Clicking https:// is NOT captured by our bridge; upstream guest script handles it.
+  const httpsRes = harness.dispatchClick({ href: "https://example.com/page" });
+  assert.deepEqual(httpsRes, { prevented: true, stopped: false });
+  assert.equal(harness.posted.length, 2);
+  assert.equal(harness.posted[1].message.id, "guest-1");
+  assert.equal(harness.posted[1].message.params.url, "https://example.com/page");
+  assert.equal(
+    handleHtmlRenderOpenLinkMessage(
+      { source: iframeWin, origin: "null", data: harness.posted[1].message },
+      frame,
+      { openThread: (target) => opened.push(target), ackFn },
+    ),
+    false,
+  );
+  assert.equal(opened.length, 1);
+
+  // 3. javascript: and data: links are ignored by both bridge and upstream guest script.
+  for (const unsafe of ["javascript:alert(1)", "data:text/html,<script>1</script>"]) {
+    const res = harness.dispatchClick({ href: unsafe });
+    assert.deepEqual(res, { prevented: false, stopped: false });
+  }
+  assert.equal(harness.posted.length, 2);
+});
+
+test("isSameOriginHtmlRenderSrc and fetchHtmlRenderSrcDoc upgrade same-origin HTML and fall back safely", async () => {
+  assert.equal(isSameOriginHtmlRenderSrc("/api/att/1", "https://t3.example.com/hq0/t-1"), true);
+  assert.equal(isSameOriginHtmlRenderSrc("https://t3.example.com/api/att/1", "https://t3.example.com/hq0/t-1"), true);
+  assert.equal(isSameOriginHtmlRenderSrc("https://evil.example.com/att/1", "https://t3.example.com/hq0/t-1"), false);
+  assert.equal(isSameOriginHtmlRenderSrc("t3code://app/att/1", "t3code://app/index.html"), true);
+  assert.equal(isSameOriginHtmlRenderSrc("https://other.example/att/1", "t3code://app/index.html"), false);
+  assert.equal(isSameOriginHtmlRenderSrc("javascript:alert(1)", "https://t3.example.com/"), false);
+
+  const calls = [];
+  const doc = await fetchHtmlRenderSrcDoc("/api/att/42", {
+    baseHref: "https://t3.example.com/hq0/t-1",
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return {
+        ok: true,
+        headers: { get: (k) => (k.toLowerCase() === "content-type" ? "text/html; charset=utf-8" : null) },
+        text: async () => "<!doctype html><html><head><title>R</title></head><body><a href='t3-thread://v2/hq0/t-2'>go</a></body></html>",
+      };
+    },
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://t3.example.com/api/att/42");
+  assert.equal(calls[0].init.credentials, "same-origin");
+  assert.ok(doc.includes('<base href="https://t3.example.com/api/att/42">'));
+  assert.ok(doc.includes(HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT));
+
+  // Existing <base> tag is preserved (no duplicate <base> added).
+  const docWithBase = await fetchHtmlRenderSrcDoc("/api/att/43", {
+    baseHref: "https://t3.example.com/hq0/t-1",
+    fetchImpl: async () => ({
+      ok: true,
+      headers: { get: () => "text/html" },
+      text: async () => '<html><head><base href="https://cdn.example/"></head><body>ok</body></html>',
+    }),
+  });
+  assert.equal((docWithBase.match(/<base\b/gi) ?? []).length, 1);
+
+  // Cross-origin skips fetch entirely.
+  let crossCalled = false;
+  assert.equal(
+    await fetchHtmlRenderSrcDoc("https://evil.example.com/att/1", {
+      baseHref: "https://t3.example.com/",
+      fetchImpl: async () => {
+        crossCalled = true;
+        return { ok: true, text: async () => "<p>x</p>" };
+      },
+    }),
+    null,
+  );
+  assert.equal(crossCalled, false);
+
+  // Non-2xx, non-HTML, and network errors return null cleanly.
+  assert.equal(
+    await fetchHtmlRenderSrcDoc("/api/att/404", {
+      baseHref: "https://t3.example.com/",
+      fetchImpl: async () => ({ ok: false, headers: { get: () => "text/html" }, text: async () => "" }),
+    }),
+    null,
+  );
+  assert.equal(
+    await fetchHtmlRenderSrcDoc("/api/att/bin", {
+      baseHref: "https://t3.example.com/",
+      fetchImpl: async () => ({ ok: true, headers: { get: () => "application/octet-stream" }, text: async () => "bin" }),
+    }),
+    null,
+  );
+  assert.equal(
+    await fetchHtmlRenderSrcDoc("/api/att/err", {
+      baseHref: "https://t3.example.com/",
+      fetchImpl: async () => {
+        throw new Error("network down");
+      },
+    }),
+    null,
+  );
 });
 
 test("handleHtmlRenderOpenLinkMessage verifies source, origin, scheme, and payload", () => {

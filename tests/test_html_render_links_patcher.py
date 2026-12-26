@@ -25,6 +25,8 @@ class HtmlRenderLinksPatcherTests(unittest.TestCase):
 
     def test_patches_0116_0117_shape(self):
         sample = (
+            "function Or(){const [x]=Z.useState(null);"
+            "return (0,X.jsx)(`iframe`,{ref:a,src:s,title:re,sandbox:`allow-scripts allow-forms`,allow:`fullscreen`,loading:L,onLoad:R,className:z,style:B});}"
             "function handler(t,n){"
             "let o=ft(n.data);if(o!==void 0){ee(o.url,o),t.contentWindow?.postMessage(Ye(o.id),`*`);return}"
             "}"
@@ -32,10 +34,13 @@ class HtmlRenderLinksPatcherTests(unittest.TestCase):
         patched = self.transform(sample)
         self.assertIn("if(handleHtmlRenderOpenLinkMessage(n,t,{ackFn:Ye})){return}", patched)
         self.assertIn("let o=ft(n.data);", patched)
+        self.assertIn("(0,X.jsx)(HtmlRenderThreadLinkIframe,{React:Z,jsx:X.jsx,iframeRef:a,src:s,title:re,sandbox:`allow-scripts allow-forms`,allow:`fullscreen`,loading:L,onLoad:R,className:z,style:B})", patched)
         self._assert_js_syntax(patched)
 
     def test_patches_0119_shape(self):
         sample = (
+            "function si(){const [x]=Z.useState(null);"
+            "return (0,$.jsx)(`iframe`,{ref:f,src:m,title:me,sandbox:`allow-scripts allow-forms`,allow:`fullscreen`,loading:he,onLoad:B,className:V,style:H});}"
             "function handler(d,f){"
             "let _=qe(f.data);if(_!==void 0){o(_.url,_),d.contentWindow?.postMessage(it(_.id),`*`);return}"
             "}"
@@ -43,14 +48,26 @@ class HtmlRenderLinksPatcherTests(unittest.TestCase):
         patched = self.transform(sample)
         self.assertIn("if(handleHtmlRenderOpenLinkMessage(f,d,{ackFn:it})){return}", patched)
         self.assertIn("let _=qe(f.data);", patched)
+        self.assertIn("(0,$.jsx)(HtmlRenderThreadLinkIframe,{React:Z,jsx:$.jsx,iframeRef:f,src:m,title:me,sandbox:`allow-scripts allow-forms`,allow:`fullscreen`,loading:he,onLoad:B,className:V,style:H})", patched)
         self._assert_js_syntax(patched)
 
     def test_rejects_missing_anchor(self):
         with self.assertRaises(ValueError):
             self.transform("function handler(){return null;}")
 
+    def test_rejects_missing_iframe_anchor(self):
+        sample = (
+            "function handler(d,f){"
+            "let _=qe(f.data);if(_!==void 0){o(_.url,_),d.contentWindow?.postMessage(it(_.id),`*`);return}"
+            "}"
+        )
+        with self.assertRaises(ValueError):
+            self.transform(sample)
+
     def test_rejects_duplicate_anchors(self):
         dup = (
+            "function Or(){const [x]=Z.useState(null);"
+            "return (0,X.jsx)(`iframe`,{ref:a,src:s,title:re,sandbox:`allow-scripts allow-forms`,allow:`fullscreen`,loading:L,onLoad:R,className:z,style:B});}"
             "let o=ft(n.data);if(o!==void 0){ee(o.url,o),t.contentWindow?.postMessage(Ye(o.id),`*`);return}"
             "let _=qe(f.data);if(_!==void 0){o(_.url,_),d.contentWindow?.postMessage(it(_.id),`*`);return}"
         )
@@ -71,6 +88,7 @@ class HtmlRenderLinksPatcherTests(unittest.TestCase):
         self.assertEqual(added, [("html-render-thread-links.mjs", "html-render-thread-links.mjs")])
         self.assertEqual(len(patched), 1)
         self.assertEqual(patched[0][0], "pageScrollController")
+        self.assertIn("HtmlRenderThreadLinkIframe", patched[0][2])
         self.assertIn("handleHtmlRenderOpenLinkMessage", patched[0][2])
 
 
