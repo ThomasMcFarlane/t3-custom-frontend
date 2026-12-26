@@ -1,12 +1,15 @@
 import importlib.util
 import json
 import struct
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
 
 
 def load_build_assets():
@@ -39,7 +42,11 @@ class WebAppManifestTest(unittest.TestCase):
             dist = Path(tmp) / "client"
             dist.mkdir(parents=True)
             index_path = dist / "index.html"
-            index_path.write_text("<!doctype html><html><head><title>T3</title></head><body></body></html>\n")
+            index_path.write_text(
+                '<!doctype html><html><head><title>T3</title>'
+                '<link rel="apple-touch-icon" href="/apple-touch-icon.png">'
+                '</head><body></body></html>\n'
+            )
 
             build_assets.add_web_app_manifest(dist, SRC)
 
@@ -65,12 +72,23 @@ class WebAppManifestTest(unittest.TestCase):
             self.assertIn('<link rel="manifest" href="/manifest.webmanifest">', html)
             self.assertIn('<link rel="icon" type="image/png" href="/icon-192.png">', html)
             self.assertIn('<link rel="apple-touch-icon" href="/icon-192.png">', html)
+            self.assertNotIn('/apple-touch-icon.png', html)
 
             # Calling twice must be idempotent.
             build_assets.add_web_app_manifest(dist, SRC)
             html_after = index_path.read_text()
             self.assertEqual(html_after.count('rel="manifest"'), 1)
             self.assertEqual(html_after.count('rel="apple-touch-icon"'), 1)
+
+    def test_add_web_app_manifest_fails_when_icons_missing(self):
+        build_assets = load_build_assets()
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp) / "client"
+            empty_src = Path(tmp) / "empty-src"
+            dist.mkdir(parents=True)
+            empty_src.mkdir(parents=True)
+            with self.assertRaises(FileNotFoundError):
+                build_assets.add_web_app_manifest(dist, empty_src)
 
 
 if __name__ == "__main__":

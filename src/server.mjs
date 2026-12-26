@@ -21,10 +21,14 @@ const {
   WEB_HOST, WEB_PORT,
 } = process.env;
 const rawWebPort = typeof WEB_PORT === "string" ? WEB_PORT.trim() : "";
-const parsedWebPort = rawWebPort !== "" && /^\d+$/.test(rawWebPort) ? Number(rawWebPort) : Number.NaN;
-const webPort = Number.isInteger(parsedWebPort) && parsedWebPort >= 1 && parsedWebPort <= 65535
-  ? parsedWebPort
-  : null;
+let webPort = null;
+if (rawWebPort !== "") {
+  const parsedWebPort = /^\d+$/.test(rawWebPort) ? Number(rawWebPort) : Number.NaN;
+  if (!Number.isInteger(parsedWebPort) || parsedWebPort < 1 || parsedWebPort > 65535) {
+    throw new Error(`Invalid WEB_PORT value: ${JSON.stringify(rawWebPort)} (expected integer 1..65535)`);
+  }
+  webPort = parsedWebPort;
+}
 const expectedWebHost = typeof WEB_HOST === "string" ? WEB_HOST.trim().toLowerCase() : "";
 const rawDrainGrace = typeof DRAIN_GRACE_MS === "string" ? DRAIN_GRACE_MS.trim() : "";
 const parsedDrainGraceMs = rawDrainGrace === "" ? Number.NaN : Number(rawDrainGrace);
@@ -245,11 +249,21 @@ function sendWebRuntimeConfig(request, response) {
     "Cache-Control": "no-store",
     "Content-Type": type,
     "Content-Length": body.byteLength,
+    "X-Content-Type-Options": "nosniff",
   };
   if (draining) headers.Connection = "close";
   response.writeHead(200, headers);
   count(200);
   response.end(request.method === "HEAD" ? undefined : body);
+}
+
+function matchesIfNoneMatch(headerValue, etag) {
+  if (typeof headerValue !== "string" || headerValue.trim() === "") return false;
+  for (const part of headerValue.split(",")) {
+    const token = part.trim();
+    if (token === "*" || token === etag || token === `W/${etag}`) return true;
+  }
+  return false;
 }
 
 function sendWebAsset(request, response, path) {
@@ -262,17 +276,26 @@ function sendWebAsset(request, response, path) {
     return;
   }
   const type = contentTypes.get(extname(asset.name)) ?? "application/octet-stream";
-  const cacheControl = asset.name.startsWith("assets/")
-    ? "public, max-age=31536000, immutable"
-    : (asset.name === "index.html" || asset.name === "manifest.webmanifest"
-      ? "no-cache"
-      : "public, max-age=3600");
+  const isHtml = asset.name === "index.html" || type.startsWith("text/html");
+  const etag = `"${asset.digest}"`;
   const headers = {
-    "Cache-Control": cacheControl,
-    "Content-Type": type,
-    "Content-Length": asset.size,
+    "Cache-Control": "no-cache",
+    ETag: etag,
+    "X-Content-Type-Options": "nosniff",
   };
+  if (isHtml) {
+    headers["Content-Security-Policy"] = "frame-ancestors 'none'";
+    headers["X-Frame-Options"] = "DENY";
+  }
   if (draining) headers.Connection = "close";
+  if (matchesIfNoneMatch(request.headers["if-none-match"], etag)) {
+    response.writeHead(304, headers);
+    count(304);
+    response.end();
+    return;
+  }
+  headers["Content-Type"] = type;
+  headers["Content-Length"] = asset.size;
   response.writeHead(200, headers);
   count(200);
   if (request.method === "HEAD") {
@@ -315,7 +338,9 @@ if (webPort !== null) {
     sendWebAsset(request, response, path);
   });
   web.maxConnections = 256;
-  web.setTimeout(60_000);
+  web.keepAliveTimeout = 95_000;
+  web.headersTimeout = Math.max(web.keepAliveTimeout + 1_000, 96_000);
+  web.setTimeout(100_000);
 }
 
 const metrics = createServer((request, response) => {

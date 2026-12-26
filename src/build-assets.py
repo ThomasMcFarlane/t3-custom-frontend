@@ -27,8 +27,9 @@ def add_web_app_manifest(dist, src_dir):
     """Copy PWA icons, emit manifest.webmanifest, and link them in index.html."""
     for name in ("icon-192.png", "icon-512.png"):
         source = src_dir / name
-        if source.is_file():
-            shutil.copyfile(source, dist / name)
+        if not source.is_file():
+            raise FileNotFoundError(f"Missing required web app icon: {source}")
+        shutil.copyfile(source, dist / name)
 
     manifest = {
         "name": "T3 Infinity",
@@ -50,10 +51,16 @@ def add_web_app_manifest(dist, src_dir):
     if not index_path.is_file():
         return
     html = index_path.read_text()
+    apple_icon_tag = '<link rel="apple-touch-icon" href="/icon-192.png">'
+    apple_icon_re = re.compile(r'<link\b[^>]*\brel=["\']apple-touch-icon["\'][^>]*>', re.IGNORECASE)
+    updated_html, replaced_apple = apple_icon_re.subn(apple_icon_tag, html)
+    changed = replaced_apple > 0 and updated_html != html
+    html = updated_html
+
     tags = [
         ('rel="manifest"', '<link rel="manifest" href="/manifest.webmanifest">'),
         ('rel="icon" type="image/png" href="/icon-192.png"', '<link rel="icon" type="image/png" href="/icon-192.png">'),
-        ('rel="apple-touch-icon"', '<link rel="apple-touch-icon" href="/icon-192.png">'),
+        ('rel="apple-touch-icon"', apple_icon_tag),
     ]
     missing = [tag for marker, tag in tags if marker not in html]
     if missing:
@@ -61,6 +68,8 @@ def add_web_app_manifest(dist, src_dir):
             raise ValueError("index.html is missing </head> anchor for manifest injection")
         injection = "".join(f"  {tag}\n" for tag in missing)
         html = html.replace("</head>", f"{injection}</head>", 1)
+        changed = True
+    if changed:
         index_path.write_text(html)
 
 

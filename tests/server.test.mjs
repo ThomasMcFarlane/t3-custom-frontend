@@ -489,6 +489,7 @@ async function withWebServer(extraEnv, run) {
       webUrl: `http://127.0.0.1:${webPort}`,
       metricsUrl: `http://127.0.0.1:${metricsPort}`,
       webPort,
+      serverProc,
       stdout: () => stdout,
     });
   } finally {
@@ -520,6 +521,10 @@ test("mo-9j3rm4: browser listener serves SPA, config, manifest, icons, and asset
         assert.equal(res.status, 200);
         assert.equal(res.headers.get("content-type"), "text/html; charset=utf-8");
         assert.equal(res.headers.get("cache-control"), "no-cache");
+        assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+        assert.equal(res.headers.get("content-security-policy"), "frame-ancestors 'none'");
+        assert.equal(res.headers.get("x-frame-options"), "DENY");
+        assert.ok(res.headers.get("etag"), "HTML response should include ETag");
         assert.equal(res.headers.get(proofHeader), null);
         assert.match(await res.text(), /web-ok/);
       }
@@ -529,6 +534,9 @@ test("mo-9j3rm4: browser listener serves SPA, config, manifest, icons, and asset
         headers: { Accept: "text/html" },
       });
       assert.equal(spa.status, 200);
+      assert.equal(spa.headers.get("content-security-policy"), "frame-ancestors 'none'");
+      assert.equal(spa.headers.get("x-frame-options"), "DENY");
+      assert.equal(spa.headers.get("x-content-type-options"), "nosniff");
       assert.match(await spa.text(), /web-ok/);
 
       // Runtime config
@@ -536,6 +544,7 @@ test("mo-9j3rm4: browser listener serves SPA, config, manifest, icons, and asset
       assert.equal(cfg.status, 200);
       assert.equal(cfg.headers.get("content-type"), "application/json; charset=utf-8");
       assert.equal(cfg.headers.get("cache-control"), "no-store");
+      assert.equal(cfg.headers.get("x-content-type-options"), "nosniff");
       assert.deepEqual(await cfg.json(), { defaultWidgets: [], rightPanels: [] });
 
       // Manifest and icons
@@ -543,6 +552,7 @@ test("mo-9j3rm4: browser listener serves SPA, config, manifest, icons, and asset
       assert.equal(manifestRes.status, 200);
       assert.equal(manifestRes.headers.get("content-type"), "application/manifest+json");
       assert.equal(manifestRes.headers.get("cache-control"), "no-cache");
+      assert.equal(manifestRes.headers.get("x-content-type-options"), "nosniff");
       const manifestJson = await manifestRes.json();
       assert.equal(manifestJson.display, "standalone");
 
@@ -550,12 +560,25 @@ test("mo-9j3rm4: browser listener serves SPA, config, manifest, icons, and asset
         const iconRes = await fetch(`${webUrl}${icon}`);
         assert.equal(iconRes.status, 200);
         assert.equal(iconRes.headers.get("content-type"), "image/png");
+        assert.equal(iconRes.headers.get("x-content-type-options"), "nosniff");
       }
 
-      // Hashed asset immutable cache header
+      // Patched /assets/* files use no-cache + ETag/304 rather than immutable caching
       const assetRes = await fetch(`${webUrl}/assets/app-abc123.js`);
       assert.equal(assetRes.status, 200);
-      assert.equal(assetRes.headers.get("cache-control"), "public, max-age=31536000, immutable");
+      assert.equal(assetRes.headers.get("cache-control"), "no-cache");
+      assert.equal(assetRes.headers.get("x-content-type-options"), "nosniff");
+      const assetEtag = assetRes.headers.get("etag");
+      assert.ok(assetEtag, "asset response should include ETag");
+      await assetRes.text();
+
+      const asset304 = await fetch(`${webUrl}/assets/app-abc123.js`, {
+        headers: { "If-None-Match": assetEtag },
+      });
+      assert.equal(asset304.status, 304);
+      assert.equal(asset304.headers.get("etag"), assetEtag);
+      assert.equal(asset304.headers.get("x-content-type-options"), "nosniff");
+      assert.equal((await asset304.text()).length, 0);
 
       // HEAD works
       const headRes = await fetch(`${webUrl}/`, { method: "HEAD" });
@@ -566,8 +589,8 @@ test("mo-9j3rm4: browser listener serves SPA, config, manifest, icons, and asset
       const postRes = await fetch(`${webUrl}/`, { method: "POST" });
       assert.equal(postRes.status, 405);
 
-      // Backend paths return 404
-      for (const blocked of ["/api/foo", "/ws", "/oauth/callback", "/.well-known/openid-configuration", "/mcp"]) {
+      // Backend paths (including percent-encoded) return 404
+      for (const blocked of ["/api/foo", "/%61pi/foo", "/ws", "/oauth/callback", "/.well-known/openid-configuration", "/mcp"]) {
         const res = await fetch(`${webUrl}${blocked}`, { headers: { Accept: "text/html" } });
         assert.equal(res.status, 404, `expected 404 for ${blocked}`);
       }
@@ -588,13 +611,20 @@ test("mo-9j3rm4: browser listener serves SPA, config, manifest, icons, and asset
         assert.match(rawRes, /^HTTP\/1\.1 404 /, `expected 404 for raw target ${rawBlocked}`);
       }
 
-      // Desktop listener still requires x-t3code-desktop-frontend
-      const desktopRes = await fetch(`${baseUrl}/`);
-      assert.equal(desktopRes.status, 404);
+      // Desktop listener still requires x-t3code-desktop-frontend and still serves valid signed requests
+      const desktopBad = await fetch(`${baseUrl}/`);
+      assert.equal(desktopBad.status, 404);
+      const desktopGood = await fetch(`${baseUrl}/`, {
+        headers: { [challengeHeader]: "11223344556677889900aabbccddeeff" },
+      });
+      assert.equal(desktopGood.status, 200);
+      assert.ok(desktopGood.headers.get(proofHeader), "desktop listener must still return ML-DSA-44 proof");
+      await desktopGood.text();
 
       // Metrics counter tracks browser requests
       const metricsText = await (await fetch(`${metricsUrl}/metrics`)).text();
       assert.match(metricsText, /t3_sidebar_requests_total\{status="200"\}/);
+      assert.match(metricsText, /t3_sidebar_requests_total\{status="304"\}/);
     },
   );
 });
@@ -621,6 +651,37 @@ test("mo-9j3rm4: browser listener enforces WEB_HOST when set", async () => {
 
       const badHost = await sendRaw("evil.example.com");
       assert.match(badHost, /^HTTP\/1\.1 404 /);
+
+      for (const tricky of ["t3.dynacom.dev.evil.com", "user@t3.dynacom.dev", "t3.dynacom.dev:abc"]) {
+        const res = await sendRaw(tricky);
+        assert.match(res, /^HTTP\/1\.1 404 /, `expected 404 for Host: ${tricky}`);
+      }
+    },
+  );
+});
+
+test("mo-9j3rm4: invalid WEB_PORT fails fast instead of silently disabling listener", async () => {
+  for (const invalid of ["65536", "0", "1e3", "5174abc"]) {
+    await assert.rejects(
+      withWebServer(() => ({ WEB_PORT: invalid }), async () => {}),
+      /Invalid WEB_PORT value/,
+      `expected startup failure for WEB_PORT=${invalid}`,
+    );
+  }
+});
+
+test("mo-9j3rm4: web listener sets Connection: close during SIGTERM drain and exits 0", async () => {
+  await withWebServer(
+    ({ webPort }) => ({ WEB_PORT: String(webPort), DRAIN_GRACE_MS: "1500", DRAIN_FORCE_CLOSE_MS: "200" }),
+    async ({ webUrl, serverProc }) => {
+      const exitPromise = new Promise((resolveExit) => serverProc.once("exit", resolveExit));
+      serverProc.kill("SIGTERM");
+      const res = await fetch(`${webUrl}/`);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("connection"), "close");
+      await res.text();
+      const exitCode = await exitPromise;
+      assert.equal(exitCode, 0);
     },
   );
 });
