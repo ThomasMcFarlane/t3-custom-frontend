@@ -113,7 +113,7 @@ def patch_routes(code: str) -> str:
             'var E=e(r());function D()',
             'var E=e(r());'
             'const SplitWorkspace=createSplitWorkspace({React:S,jsx:E.jsx,SidebarInset:d,'
-            'ThreadRouteView:g,useNavigate:y,ComposerContext});'
+            'ThreadRouteView:g,useNavigate:v,ComposerContext});'
             'function D()',
         )
         code = replace_once(
@@ -131,7 +131,7 @@ def patch_routes(code: str) -> str:
             'var E=e(r());function D()',
             'var E=e(r());'
             'const SplitWorkspace=createSplitWorkspace({React:S,jsx:E.jsx,SidebarInset:d,'
-            'ThreadRouteView:g,useNavigate:y,ComposerContext});'
+            'ThreadRouteView:g,useNavigate:v,ComposerContext});'
             'function D()',
         )
         code = replace_once(
@@ -754,6 +754,16 @@ def patch_chat(code: str) -> str:
             code,
             't[32]!==n.kind||t[33]!==n.threadRef?',
             't[32]!==n.kind||t[33]!==n.threadRef||t[86]!==!!split?',
+        )
+        code = replace_once(
+            code,
+            're=aO(n,S,G,i,s,a)',
+            're=aO(n,S,G,i,s,a,split)',
+        )
+        code = replace_once(
+            code,
+            'function aO(e,t,n,r,i,a){',
+            'function aO(e,t,n,r,i,a,split){',
         )
         code = replace_once(
             code,

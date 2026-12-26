@@ -1037,14 +1037,14 @@ export function revealTrialTimelineRequest(React, request, threadKey, rows, hasF
   React.useEffect(() => {
     if (!request || request.kind === "widget_attention" || revealed.current === request || (index < 0 && !hasFallback && !group)) return;
     if (group) {
-      toggleGroup(group.groupId, group.id);
+      if (typeof toggleGroup === "function") toggleGroup(group.groupId, group.id);
       return;
     }
     const frame = requestAnimationFrame(async () => {
       const list = listRef.current;
       if (!list) return;
       const root = list.getScrollableNode();
-      viewportRef.current?.navigate({ releasesFollow: true });
+      viewportRef?.current?.navigate?.({ releasesFollow: true });
       if (index >= 0) {
         try {
           await list.scrollToIndex({ index, animated: false, viewPosition: 0.3 });

@@ -107,17 +107,28 @@ def transform_timeline_bundle(code: str) -> str:
     jsx_ns = mm.group(3)
     rail_ref = mm.group(4)
     # In 0.1.19, `pr` is the full row list, `j` is listRef, `W` is routeThreadKey,
-    # `P` is useAtomValue, and `fi` is the scrollNode DOM element (ref object shim).
+    # `Ct` is useAtomValue (RM), `fi` is the scrollNode DOM element (keep a stable ref),
+    # and `Xr` calls `Kr.current?.navigate({releasesFollow:!0})`.
+    scroll_ref_anchor = "let[ui,di]=(0,$.useState)(null),[fi,pi]=(0,$.useState)(null),"
+    if scroll_ref_anchor not in code:
+        raise ValueError("Unable to locate [fi,pi] scrollNode state in ReadOnlyThreadTimeline")
+    code = code.replace(
+        scroll_ref_anchor,
+        f"let[ui,di]=(0,$.useState)(null),[fi,pi]=(0,$.useState)(null);const trialRailContainerRef=(0,$.useRef)(null);trialRailContainerRef.current={scroll_node};let ",
+        1,
+    )
+    minimap_matches_19 = list(MINIMAP_RENDER_RE_0119.finditer(code))
+    mm = minimap_matches_19[0]
     replacement = (
         f"let {var_name}=(0,{jsx_ns}.jsx)(T3TranscriptRail,{{"
         f"React:$,jsx:{jsx_ns}.jsx,"
-        f"railRef:{rail_ref},containerRef:{{current:{scroll_node}}},listRef:j,rows:pr,"
+        f"railRef:{rail_ref},containerRef:trialRailContainerRef,listRef:j,rows:pr,"
         f'threadKey:(typeof e.displayThreadKey==="string"&&e.displayThreadKey)||(typeof e.routeThreadKey==="string"&&e.routeThreadKey)||(typeof W==="string"&&W)||"",'
         f"activeThreadEnvironmentId:e.activeThreadEnvironmentId,"
         f"projectsAtom:trialRailProjects.projectsAtom,threadShellsAtom:trialRailThreads.threadShellsAtom,"
-        f"useAtomValue:P,faviconCache:trialRailFaviconCache,"
+        f"useAtomValue:Ct,faviconCache:trialRailFaviconCache,"
         f"faviconAtomFamily:trialRailFaviconAtom,atomRegistry:trialRailAtomRegistry,"
-        f"onBeforeJump:null,onWheel:null}});"
+        f"onBeforeJump:Xr,onWheel:null}});"
     )
     code = code[: mm.start()] + replacement + code[mm.end() :]
     return code

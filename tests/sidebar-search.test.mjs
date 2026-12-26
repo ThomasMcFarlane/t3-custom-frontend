@@ -424,9 +424,10 @@ test("mo-vjkx3m R1: patched onThreadClick/onThreadActivate use Gi and TJ.getStat
   // receive search ARIA/highlight props, and nested child rows are excluded to
   // prevent duplicate DOM IDs.
   const searchOptionMatches = src.match(/id:e\.trialSearchOptionId,role:e\.trialSearchOptionId\?`option`:void 0/g) ?? [];
-  assert.ok(
-    searchOptionMatches.length === 2 || searchOptionMatches.length === 4,
-    `both slim and card <li> returns must wire trialSearchOptionId (found ${searchOptionMatches.length})`,
+  assert.equal(
+    searchOptionMatches.length,
+    4,
+    `both slim and card <li> returns in 0.1.17 and 0.1.19 must wire trialSearchOptionId (found ${searchOptionMatches.length})`,
   );
   assert.match(src, /!isNestedChildShelf\(inTrialShelf\)&&trialSearchNav\.keyToIndex\.has\(i\)/);
 });

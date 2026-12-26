@@ -54,7 +54,7 @@ def _patch_main(code):
     # 0.1.19
     return _replace_all(code, [
         ("function Ore(e){", "const trialPendingAtom=createTrialPendingAtom("
-         "X,Z,Qm.threadShellsAtom,yl.connectedEnvironmentIdsAtom,Gm.quietThreadAtom,yl.environmentIdsAtom,void 0,lg.projectsAtom);"
+         "Vf,X,Qm.threadShellsAtom,yl.connectedEnvironmentIdsAtom,Gm.quietThreadAtom,yl.environmentIdsAtom,void 0,lg.projectsAtom);"
          "function trialUsePendingRequests(){return oi(trialPendingAtom);}"
          "function trialUseThreadShells(){return oi(Qm.threadShellsAtom);}"
          "function trialUseProjects(){return oi(lg.projectsAtom);}"
@@ -145,8 +145,10 @@ def _patch_chat_view(code):
              "(0,$.jsx)($.Fragment,{children:[trialGlobalEnvBridge,trialChildBridge,trialPillHandlesApprovals?null:o]})}"),
         ], "ChatView")
 
-    # 0.1.19
-    return _replace_all(code, [
+    # 0.1.19: inject unshadowed permission helpers from ownerWindow
+    # (local `G` inside fR shadows imported `Ci as G`, and `Oi` is the reactive hook).
+    code = _replace_all(code, [
+        ("Ci as G,", "Ci as G,Ci as trialHasPermission,Oi as trialUseHasPermission,"),
         ("function fR(e){let t=(0,Q.c)(96),", "function fR(e){let t=(0,Q.c)(98),"),
         ("setThreadError:f}=e,p;t[0]", "setThreadError:f}=e,p;"
          "const trialRequest=useTrialPendingTarget(Z,`${r}:${i}`);"
@@ -164,12 +166,12 @@ def _patch_chat_view(code):
          '"data-pending-user-input-options":re,"data-trial-question":trialQuestionKey(i,n.requestId),onOpenChange:ie'),
         ("let ge=J(he),_e;return t[82]!==V||t[83]!==B||t[84]!==I",
          "let ge=J(he),_e;"
-         "const trialCanOperate=Boolean(r&&G(r,`orchestration:operate`));"
+         "const trialCanOperate=trialUseHasPermission(r,`orchestration:operate`);"
          "useRegisterGlobalApprovalResponders(Z,{respondToApproval:m,respondToUserInput:g,"
-         "canOperateEnv:envId=>Boolean(envId&&G(envId,`orchestration:operate`))});"
+         "canOperateEnv:envId=>Boolean(envId&&trialHasPermission(envId,`orchestration:operate`))});"
          "usePublishThreadApprovals(Z,{chatKey:trialChatKey,environmentId:r,threadId:i,"
          "approvals:P,respondingRequestIds:T,userInputs:R,userInputRespondingRequestIds:O,"
-         "canOperate:trialCanOperate,onRespond:U,onRespondUserInput:ve});"
+         "canOperate:Boolean(r&&trialCanOperate),onRespond:U,onRespondUserInput:ee});"
          "const trialVisibleUserInputs=Z.useMemo(()=>filterVisibleUserInputs(R,trialPillHandlesApprovals),[R,trialPillHandlesApprovals]);"
          "return t[82]!==V||t[83]!==B||t[84]!==I"),
         ("||t[92]!==P||t[93]!==R||t[94]!==T?(_e={pendingApprovals:P,pendingUserInputs:R,activePendingApproval:V,activePendingUserInput:I,activePendingIsResponding:B,",
@@ -178,7 +180,8 @@ def _patch_chat_view(code):
          ",t[92]=P,t[93]=trialVisibleUserInputs,t[94]=T,t[95]=_e)"),
         ("function c9(e){let t=(0,Q.c)(9),{threadRef:n,onOpenThread:r}=e,i;t[0]===n?i=t[1]:(i=s_(n),t[0]=n,t[1]=i);let a=kr(i);if(a.length===0)return null;",
          "const TRIAL_CHILD_APPROVAL_RPC_OPTS={reportFailure:!1};"
-         "const trialUseChildOperate=envId=>Boolean(envId&&G(envId,`orchestration:operate`));"
+         "const trialUseChildOperate=envId=>trialUseHasPermission(envId,`orchestration:operate`);"
+         "const trialFallbackChildOperate=envId=>Boolean(envId&&trialHasPermission(envId,`orchestration:operate`));"
          "function c9(e){let t=(0,Q.c)(9),{threadRef:n,onOpenThread:r}=e,i;t[0]===n?i=t[1]:(i=s_(n),t[0]=n,t[1]=i);let a=kr(i);"
          "const trialParentKey=n?`${n.environmentId}:${n.threadId}`:null;"
          "const trialChildRespond=Vo(v0.respondToApproval,TRIAL_CHILD_APPROVAL_RPC_OPTS);"
@@ -186,11 +189,12 @@ def _patch_chat_view(code):
          "const trialGlobalEnvBridge=(0,$.jsx)(TrialGlobalEnvPermissionBridge,{React:Z,jsx:$.jsx,useCanOperate:trialUseChildOperate});"
          "if(a.length===0)return trialGlobalEnvBridge;"
          "const trialChildBridge=(0,$.jsx)(TrialChildApprovalsBridge,{React:Z,jsx:$.jsx,parentChatKey:trialParentKey,entries:a,"
-         "useCanOperate:trialUseChildOperate,fallbackCanOperateEnv:trialUseChildOperate,respondRpc:trialChildRespond});"),
+         "useCanOperate:trialUseChildOperate,fallbackCanOperateEnv:trialFallbackChildOperate,respondRpc:trialChildRespond});"),
         ("return t[7]===o?s=t[8]:(s=(0,$.jsx)(`div`,{className:`mb-2 flex max-h-80 flex-col gap-2 overflow-auto`,children:o}),t[7]=o,t[8]=s),s}",
          "return t[7]===o?s=t[8]:(s=(0,$.jsx)(`div`,{className:`mb-2 flex max-h-80 flex-col gap-2 overflow-auto`,children:o}),t[7]=o,t[8]=s),"
          "(0,$.jsx)($.Fragment,{children:[trialGlobalEnvBridge,trialChildBridge,trialPillHandlesApprovals?null:s]})}"),
     ], "ChatView (0.1.19)")
+    return code
 
 
 def _patch_read_only_timeline(code):
@@ -220,7 +224,7 @@ def _patch_read_only_timeline(code):
          "const trialTarget=useTrialPendingTarget($,W);"
          "const trialPillHandlesApprovals=useHostApprovalsReady($,W);"
          "revealTrialTimelineRequest($,trialTarget,W,pr,"
-         "kr.some(approval=>approval.requestId===trialTarget?.id),j,null,null);"
+         "kr.some(approval=>approval.requestId===trialTarget?.id),j,Kr,Mn);"
          "let Mo=jo,"),
         ("children:(0,Z.jsx)(wm,{children:kr.map(YS)})",
          "children:trialPillHandlesApprovals?null:(0,Z.jsx)(wm,{children:kr.map(YS)})"),

@@ -42,6 +42,29 @@ try {
   localStorage.setItem('t3code:client-settings:v1', JSON.stringify({
     onboardingCompletedAt: '2026-01-01T00:00:00.000Z'
   }));
+  // Seed a saved draft so trialDraftKeyForRef / useDraftThreadKeys runs on startup.
+  localStorage.setItem('t3code:composer-drafts:v1', JSON.stringify({
+    draftsByThreadKey: {
+      'f3837a5f-1d84-4e86-83e2-67f505c42446:smoke-draft-1': {
+        prompt: 'smoke draft check',
+        images: [],
+        files: [],
+        persistedAttachments: [],
+        terminalContexts: [],
+        previewAnnotations: [],
+        reviewComments: [],
+        threadContexts: [],
+        environmentContexts: [],
+        replyTo: null
+      }
+    },
+    draftThreadsByThreadKey: {
+      'f3837a5f-1d84-4e86-83e2-67f505c42446:smoke-draft-1': {
+        environmentId: 'f3837a5f-1d84-4e86-83e2-67f505c42446',
+        threadId: 'smoke-draft-1'
+      }
+    }
+  }));
 } catch {}
 window.__t3SmokeErrors = [];
 window.__t3SmokeConsoleErrors = [];
@@ -70,6 +93,7 @@ console.error = (...args) => {
 
 class MockT3Handler(http.server.SimpleHTTPRequestHandler):
     client_dir: Path
+    server_version: str = "0.1.17-nightly.20261218.6431"
 
     def send_json(self, obj, code=200):
         body = json.dumps(obj).encode("utf-8")
@@ -111,7 +135,7 @@ class MockT3Handler(http.server.SimpleHTTPRequestHandler):
                 "environmentId": ENV_ID,
                 "label": "smoke-env",
                 "platform": {"os": "linux", "arch": "x64", "machine": "server"},
-                "serverVersion": "0.1.17-nightly.20261218.6431",
+                "serverVersion": self.server_version,
                 "orchestrationProtocolVersion": 1,
                 "alwaysOn": True,
                 "capabilities": {"repositoryIdentity": False},
@@ -225,13 +249,14 @@ def inspect_page(eval_js):
     """)
 
 
-def run_browser_smoke(client_dir: Path, profile_url: str, bind_host: str, bind_port: int, screenshot_dir: Path | None):
+def run_browser_smoke(client_dir: Path, profile_url: str, bind_host: str, bind_port: int, screenshot_dir: Path | None, server_version: str):
     host = detect_bind_host(bind_host)
 
     class BoundHandler(MockT3Handler):
         pass
 
     BoundHandler.client_dir = client_dir
+    BoundHandler.server_version = server_version
     handler = functools.partial(BoundHandler, directory=str(client_dir))
     httpd = ThreadingTCPServer((host, bind_port), handler)
     port = httpd.server_address[1]
@@ -368,6 +393,11 @@ def main():
         help="Optional directory to save desktop/mobile smoke screenshots.",
     )
     parser.add_argument(
+        "--server-version",
+        default=os.environ.get("SMOKE_SERVER_VERSION", ""),
+        help="Optional serverVersion reported by /.well-known/t3/environment (auto-detected from --upstream if omitted).",
+    )
+    parser.add_argument(
         "--build-dir",
         default="",
         help="Optional directory for built assets (removed automatically if omitted).",
@@ -404,8 +434,11 @@ def main():
         checked_count = check_patched_assets_syntax(client_dir)
         print(f"Syntax check passed for {checked_count} patched JS/MJS assets.")
 
+        server_version = args.server_version
+        if not server_version:
+            server_version = "0.1.19-nightly.20261226.6820" if "0.1.19" in str(upstream) else "0.1.17-nightly.20261218.6431"
         shot_dir = Path(args.screenshot_dir) if args.screenshot_dir else None
-        run_browser_smoke(client_dir, args.chelator_url.rstrip("/"), args.bind_host, args.bind_port, shot_dir)
+        run_browser_smoke(client_dir, args.chelator_url.rstrip("/"), args.bind_host, args.bind_port, shot_dir, server_version)
         print("PRE-ROLLOUT REAL-BROWSER SMOKE TEST PASSED.")
     finally:
         if temp_dir and temp_dir.exists():
