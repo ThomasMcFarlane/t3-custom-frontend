@@ -1072,14 +1072,37 @@ function summariseApprovalTarget(target) {
 function extractApprovalDetails(approval, askedBy = null) {
   if (!approval || typeof approval !== "object") return EMPTY_LIST;
   const rows = [];
+  const seenLabels = new Set();
+  const pushUnique = (label, value) => {
+    const cleanLabel = typeof label === "string" ? label.trim() : "";
+    const formatted = formatApprovalFieldValue(value);
+    if (!cleanLabel || !formatted) return;
+    const key = cleanLabel.toLowerCase();
+    if (seenLabels.has(key)) return;
+    seenLabels.add(key);
+    rows.push({ label: cleanLabel, value: formatted });
+  };
   const cleanAskedBy = typeof askedBy === "string" && askedBy.trim() && !isOpaqueThreadId(askedBy)
     ? askedBy.trim()
     : null;
   if (cleanAskedBy) {
-    rows.push({ label: "Asked by", value: cleanAskedBy });
+    pushUnique("Asked by", cleanAskedBy);
   }
-  rows.push(...summariseApprovalSubject(approval.subject));
-  rows.push(...summariseApprovalTarget(approval.target));
+  for (const row of summariseApprovalSubject(approval.subject)) {
+    pushUnique(row.label, row.value);
+  }
+  for (const row of summariseApprovalTarget(approval.target)) {
+    pushUnique(row.label, row.value);
+  }
+  if (Array.isArray(approval.controls)) {
+    for (const control of approval.controls) {
+      if (control?.type === "memory_slider" && typeof control.requested_bytes === "number") {
+        pushUnique("Memory", formatBytes(control.requested_bytes));
+      } else if (control?.type === "cpu_slider" && typeof control.requested_milli === "number") {
+        pushUnique("CPU", `${control.requested_milli}m`);
+      }
+    }
+  }
   return rows;
 }
 
@@ -2513,10 +2536,10 @@ export function NativeBottomPill({
                                     disabled: isSubmitting,
                                     "aria-label": prompt.prompt ? `Reply for ${prompt.prompt}` : "Reply",
                                     placeholder: options.length === 0
-                                      ? "Type a reply... (Shift+Enter for new line)"
+                                      ? "Type a reply... (Ctrl/Cmd+Enter to submit)"
                                       : prompt.multi_select
-                                        ? "Add another... (Shift+Enter for new line)"
-                                        : "Other... (Shift+Enter for new line)",
+                                        ? "Add another... (Ctrl/Cmd+Enter to submit)"
+                                        : "Other... (Ctrl/Cmd+Enter to submit)",
                                     value: promptDraft.freeText,
                                     onChange: (event) => handleFreeTextChange(question, prompt, event?.target?.value ?? ""),
                                     onKeyDown: (event) => {
@@ -2526,40 +2549,6 @@ export function NativeBottomPill({
                                       }
                                     },
                                   }, "ta"),
-                                  jsx("div", {
-                                    className: "mo-composer-toolbar",
-                                    children: [
-                                      jsx("div", {
-                                        className: "mo-composer-tools-left",
-                                        children: jsx("button", {
-                                          type: "button",
-                                          className: "mo-composer-icon-btn mo-composer-attach-btn",
-                                          "data-t3-composer-attach": "true",
-                                          "aria-label": "Attach file",
-                                          title: "Attach file",
-                                          disabled: isSubmitting,
-                                          onClick: (event) => { stopEvent(event); },
-                                          children: renderPaperclipIcon(jsx, "clip"),
-                                        }, "attach"),
-                                      }, "left"),
-                                      jsx("div", {
-                                        className: "mo-composer-tools-right",
-                                        children: context.voiceSupported !== false
-                                          ? jsx("button", {
-                                            type: "button",
-                                            className: "mo-composer-icon-btn mo-composer-voice-btn",
-                                            "data-t3-composer-voice": "true",
-                                            "aria-label": "Voice input",
-                                            title: "Voice input",
-                                            disabled: isSubmitting,
-                                            onMouseDown: (event) => { event?.preventDefault?.(); },
-                                            onClick: (event) => { stopEvent(event); },
-                                            children: renderComposerMicIcon(jsx, "mic"),
-                                          }, "voice")
-                                          : null,
-                                      }, "right"),
-                                    ],
-                                  }, "toolbar"),
                                 ],
                               }, "composer")]
                               : []),
@@ -3015,13 +3004,13 @@ export function NativeBottomPill({
                           ? [jsx("dl", {
                             className: "mo-ap-meta-grid",
                             "data-t3-approval-details": "true",
-                            children: details.map((row) => jsx("div", {
+                            children: details.map((row, idx) => jsx("div", {
                               className: "mo-ap-meta-item",
                               children: [
                                 jsx("dt", { children: row.label }, "dt"),
                                 jsx("dd", { children: row.value }, "dd"),
                               ],
-                            }, row.label)),
+                            }, `${row.label}-${idx}`)),
                           }, "details")]
                           : []),
                         ...(durationSpec

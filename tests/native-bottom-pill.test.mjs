@@ -2808,8 +2808,8 @@ test("mo-h1d9zw R2 fixes (findings 2-8): canonical /p/ URLs, hidden-char scan on
   assert.ok(findOne(optLabel, (n) => n.props?.className?.includes("ast-qopt-desc")), "option description MUST live inside .ast-qopt-label (under label)");
   assert.ok(findOne(optText, (n) => n.props?.className === "ast-qopt-rec"), "Recommended badge MUST be sibling inside .ast-qopt-text");
   assert.equal(findOne(optLabel, (n) => n.props?.className === "ast-qopt-rec"), null, "Recommended badge must not be inside .ast-qopt-label");
-  assert.ok(findOne(qTree, (n) => n.props?.["data-t3-composer-attach"] === "true"), "Question composer must include attach button");
-  assert.ok(findOne(qTree, (n) => n.props?.["data-t3-composer-voice"] === "true"), "Question composer must include mic button");
+  assert.equal(findOne(qTree, (n) => n.props?.["data-t3-composer-attach"] === "true"), null, "Dead attach button must not be rendered");
+  assert.equal(findOne(qTree, (n) => n.props?.["data-t3-composer-voice"] === "true"), null, "Dead voice button must not be rendered");
   assert.ok(findOne(qTree, (n) => n.props?.["data-t3-pill-open-thread"] === "true"), "T3 thread link must render in thread scope");
 
   // B. Approvals tab:
@@ -2879,4 +2879,66 @@ test("mo-h1d9zw R2 fixes (findings 2-8): canonical /p/ URLs, hidden-char scan on
   assert.ok(findOne(waitTree, (n) => n.props?.["data-t3-pill-open-thread"] === "true"), "Waiting row must render T3 thread link in thread scope");
 
   for (const h of hosts) h.cleanup();
+});
+
+test("mo-h1d9zw R2: pod_raise resource approval visibly displays Memory and CPU controls and deduplicates Pod/Namespace rows", () => {
+  const localHost = makeStatefulReact();
+  const podRaiseQuestion = {
+    id: "qa-pod-raise",
+    title: "Raise pod resources",
+    asked_by: "worker-hq0",
+    project: "ThomasMcFarlane/t3-infinity",
+    thread_key: "hq0:t-1",
+    approval: {
+      action: "pod_raise",
+      title: "Raise pod resources",
+      summary: "Raise memory and CPU limits for build pod",
+      subject: { pod: "t3-agent-1", namespace: "agents" },
+      target: { pod: "t3-agent-1", namespace: "agents" },
+      controls: [
+        { type: "memory_slider", requested_bytes: 17179869184 },
+        { type: "cpu_slider", requested_milli: 4000 },
+      ],
+    },
+  };
+  const fakeClient = {
+    async listIssues() { return []; },
+    async listQuestions() { return [podRaiseQuestion]; },
+    async answerQuestion() { return { ok: true }; },
+    async dismissQuestion() { return { ok: true }; },
+  };
+  localHost.reset();
+  const tree = NativeBottomPill({
+    React: localHost.React,
+    jsx,
+    momentoOrigin: "https://momento.dynacom.dev",
+    apiClient: fakeClient,
+    context: {
+      chatKey: "hq0:t-1",
+      threadId: "t-1",
+      environmentId: "hq0",
+      projectKey: "ThomasMcFarlane/t3-infinity",
+      scope: "thread",
+    },
+    initialIssues: [],
+    initialQuestions: [podRaiseQuestion],
+    disableLiveUpdates: true,
+    initialExpanded: true,
+    initialTab: "approval",
+  });
+  localHost.flush();
+
+  const card = findOne(tree, (n) => n.props?.["data-t3-momento-approval-id"] === "qa-pod-raise");
+  assert.ok(card);
+  const dlNode = findOne(card, (n) => n.props?.["data-t3-approval-details"] === "true");
+  assert.ok(dlNode);
+  const pairs = dlNode.props.children.map((row) => [row.props.children[0].props.children, row.props.children[1].props.children]);
+  assert.deepEqual(pairs, [
+    ["Asked by", "worker-hq0"],
+    ["Pod", "t3-agent-1"],
+    ["Namespace", "agents"],
+    ["Memory", "16 GiB"],
+    ["CPU", "4000m"],
+  ]);
+  localHost.cleanup();
 });
