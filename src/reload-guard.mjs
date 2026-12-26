@@ -22,6 +22,8 @@ export const DEFAULT_CHUNK_RELOAD_COOLDOWN_MS = 15_000;
 export const DEFAULT_VERSION_POLL_INTERVAL_MS = 60_000;
 export const DEFAULT_VERSION_FETCH_TIMEOUT_MS = 10_000;
 export const DEFAULT_BYPASS_BEFORE_UNLOAD_MS = 1_500;
+export const DEFAULT_EXECUTE_RELOAD_BYPASS_MS = 5_000;
+export const DEFAULT_DOUBLE_UNLOAD_WINDOW_MS = 3_000;
 export const BUILD_VERSION_META_NAME = "t3-infinity-build-version";
 export const VERSION_PATH = "/t3-infinity-version.json";
 export const RELOAD_BANNER_ID = "t3-reload-guard-banner";
@@ -47,7 +49,6 @@ export function isExplicitReloadOrCloseShortcut(event) {
   if (!hasPrimaryModifier) return false;
   const lower = key.toLowerCase();
   if (lower === "r") return true;
-  if (lower === "w" && !event.shiftKey) return true;
   if (lower === "q" && event.metaKey && !event.shiftKey) return true;
   return false;
 }
@@ -320,6 +321,8 @@ export function createReloadGuard({
   initialVersion = undefined,
   isDesktop = undefined,
   bypassBeforeUnloadWindowMs = DEFAULT_BYPASS_BEFORE_UNLOAD_MS,
+  executeReloadBypassMs = DEFAULT_EXECUTE_RELOAD_BYPASS_MS,
+  doubleUnloadWindowMs = DEFAULT_DOUBLE_UNLOAD_WINDOW_MS,
 } = {}) {
   const hasCustomSetTimeout = typeof setTimeoutImpl === "function";
   const resolvedSetTimeout = hasCustomSetTimeout
@@ -341,15 +344,16 @@ export function createReloadGuard({
         ? initialVersion.trim()
         : null;
   let dismissedVersion = null;
+  let dismissedPendingDesktopVersion = false;
   let dismissedReasons = new Set();
   let versionCheckInFlight = false;
   let lastVersionCheckAt = -Infinity;
+  let lastDesktopBlockedUnloadAt = -Infinity;
   let idleTimer = null;
   let pollTimer = null;
   let versionTimer = null;
   let bypassTimer = null;
   let bannerEl = null;
-  let bypassBeforeUnload = false;
   let bypassBeforeUnloadUntil = -Infinity;
   let cleanups = [];
 
@@ -410,6 +414,7 @@ export function createReloadGuard({
   }
 
   function grantBeforeUnloadBypass(durationMs = bypassBeforeUnloadWindowMs) {
+    lastDesktopBlockedUnloadAt = -Infinity;
     bypassBeforeUnloadUntil = now() + durationMs;
     clearBypassTimer();
     if (typeof resolvedSetTimeout === "function") {
@@ -423,8 +428,13 @@ export function createReloadGuard({
     }
   }
 
+  function revokeBeforeUnloadBypass() {
+    clearBypassTimer();
+    bypassBeforeUnloadUntil = -Infinity;
+  }
+
   function isBeforeUnloadBypassed() {
-    return bypassBeforeUnload || now() < bypassBeforeUnloadUntil;
+    return now() < bypassBeforeUnloadUntil;
   }
 
   function removeBanner() {
@@ -520,7 +530,7 @@ export function createReloadGuard({
     stopPolling();
     pendingReload = null;
     removeBanner();
-    bypassBeforeUnload = true;
+    grantBeforeUnloadBypass(executeReloadBypassMs);
     try {
       const result = run();
       if (result === false) {
@@ -528,7 +538,7 @@ export function createReloadGuard({
           windowImpl.location.reload();
           return true;
         }
-        bypassBeforeUnload = false;
+        revokeBeforeUnloadBypass();
       }
       return result;
     } catch {
@@ -540,7 +550,7 @@ export function createReloadGuard({
           // Fall through and restore guard.
         }
       }
-      bypassBeforeUnload = false;
+      revokeBeforeUnloadBypass();
       return false;
     }
   }
@@ -556,6 +566,9 @@ export function createReloadGuard({
     pendingReload.dismissed = true;
     if (pendingReload.version) {
       dismissedVersion = pendingReload.version;
+      dismissedPendingDesktopVersion = false;
+    } else if (pendingReload.reason === "desktop-reload-blocked") {
+      dismissedPendingDesktopVersion = true;
     }
     if (pendingReload.reason) {
       dismissedReasons.add(pendingReload.reason);
@@ -684,11 +697,13 @@ export function createReloadGuard({
       if (!version) return { changed: false };
       if (baselineVersion === null) {
         baselineVersion = version;
+        dismissedPendingDesktopVersion = false;
         return { changed: false, version };
       }
       if (version === baselineVersion) {
+        dismissedPendingDesktopVersion = false;
         let cleared = false;
-        if (pendingReload && pendingReload.version !== null) {
+        if (pendingReload && (pendingReload.version !== null || pendingReload.reason === "desktop-reload-blocked")) {
           clearIdleTimer();
           stopPolling();
           pendingReload = null;
@@ -696,6 +711,11 @@ export function createReloadGuard({
           cleared = true;
         }
         return { changed: false, version, ...(cleared ? { cleared: true } : {}) };
+      }
+      if (dismissedPendingDesktopVersion) {
+        dismissedVersion = version;
+        dismissedPendingDesktopVersion = false;
+        return { changed: false, version, dismissed: true };
       }
       if (version === dismissedVersion) {
         return { changed: false, version, dismissed: true };
@@ -753,8 +773,21 @@ export function createReloadGuard({
     // or the composer has unsent text/recent typing. On T3 Desktop (Electron),
     // always guard unload unless explicitly bypassed so pod-roll
     // reloadIgnoringCache() calls surface the manual "New version available"
-    // popup instead of silently wiping the renderer.
+    // popup instead of silently wiping the renderer. A second idle unload
+    // within doubleUnloadWindowMs is allowed through so clicking Close /
+    // menu Reload / Restore Default Frontend twice is never trapped.
     if (!blockReason && !desktop) return;
+    if (desktop && !blockReason) {
+      const currentNow = now();
+      if (
+        currentNow >= lastDesktopBlockedUnloadAt &&
+        currentNow - lastDesktopBlockedUnloadAt <= doubleUnloadWindowMs
+      ) {
+        lastDesktopBlockedUnloadAt = -Infinity;
+        return;
+      }
+      lastDesktopBlockedUnloadAt = currentNow;
+    }
     event?.preventDefault?.();
     if (event && typeof event === "object") {
       event.returnValue = "";
@@ -768,6 +801,7 @@ export function createReloadGuard({
           autoReload: false,
         });
       }
+      void checkForNewVersion();
     }
     return "";
   }
@@ -776,14 +810,14 @@ export function createReloadGuard({
     if (installed) return;
     installed = true;
     const onBypassShortcutKeyDown = (event) => {
-      if (isExplicitReloadOrCloseShortcut(event)) {
+      if (isRunningInDesktop() && isExplicitReloadOrCloseShortcut(event)) {
         grantBeforeUnloadBypass();
       }
     };
     if (documentImpl?.addEventListener) {
       const onInput = (event) => noteUserActivity(event);
       const onKeyDown = (event) => {
-        if (!windowImpl?.addEventListener && isExplicitReloadOrCloseShortcut(event)) {
+        if (!windowImpl?.addEventListener && isRunningInDesktop() && isExplicitReloadOrCloseShortcut(event)) {
           grantBeforeUnloadBypass();
         }
         if (event?.metaKey || event?.ctrlKey || event?.altKey) return;
@@ -821,9 +855,9 @@ export function createReloadGuard({
     clearIdleTimer();
     stopPolling();
     stopVersionPolling();
-    clearBypassTimer();
-    bypassBeforeUnload = false;
-    bypassBeforeUnloadUntil = -Infinity;
+    revokeBeforeUnloadBypass();
+    lastDesktopBlockedUnloadAt = -Infinity;
+    dismissedPendingDesktopVersion = false;
     pendingReload = null;
     removeBanner();
     for (const cleanup of cleanups) {
