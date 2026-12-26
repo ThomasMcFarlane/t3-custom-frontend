@@ -782,7 +782,7 @@ def patch_chat(code: str) -> str:
             '''if(split)return (0,$.jsx)(B4,{className:"h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh",
         children:(0,$.jsx)(Y8,{value:i||split.inactive,
         children:(0,$.jsx)(J8,{value:i||split.hidden,
-        children:(0,$.jsxs)($.Fragment,{children:[handleSplitNavigate(Z,$.jsx,oe,split.key??(n.kind==="draft"?"draft:"+n.draftId:n.kind==="server"?n.threadRef.environmentId+":"+n.threadRef.threadId:null),i||split.inactive),ae??(n.kind!=="draft"&&(G==="missing"||te!==null)?(0,$.jsx)(u$,{}):null)]})})})});
+        children:(0,$.jsxs)($.Fragment,{children:[handleSplitNavigate(Z,$.jsx,oe,split.key??(n.kind==="draft"?"draft:"+n.draftId:n.kind==="server"?n.threadRef.environmentId+":"+n.threadRef.threadId:null),i||split.inactive),ae??(n.kind!=="draft"&&(G==="missing"||oe!==null)?(0,$.jsx)(u$,{}):null)]})})})});
         let se;t[76]!==i||t[77]!==ae?''',
         )
         # $$ is ChatView.
