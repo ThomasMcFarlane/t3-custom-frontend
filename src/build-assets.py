@@ -760,7 +760,7 @@ def main(argv=None):
                      'trialRowIcon:inTrialShelf==="inbox"?inboxTrayIcon(Q.jsx):isNestedChildShelf(inTrialShelf)?null:void 0,trialHideOrchestratorSuffix:trialHideSuffix,'
                      'trialSuppressSubagentPending:Boolean(trialSuppressSubagentPending),'
                      'trialNeedsInput:shouldShowNeedsInputIndicator(i,trialAllPendingKeys,{inTrialShelf}),'
-                     'trialSearchOptionId:trialSearchActive&&!isNestedChildShelf(inTrialShelf)&&trialSearchNav.keyToIndex.has(i)?GX(trialSearchNav.keyToIndex.get(i)):void 0,'
+                     'trialSearchOptionId:trialSearchActive&&!isNestedChildShelf(inTrialShelf)&&trialSearchNav.keyToIndex.has(i)?nZ(trialSearchNav.keyToIndex.get(i)):void 0,'
                      'trialSearchHighlighted:trialSearchActive&&!isNestedChildShelf(inTrialShelf)&&trialSearchNav.keyToIndex.get(i)===Ni(),')
         replace_once('onThreadClick:ya,onThreadActivate:ta,onStartRename:pa,',
                      'onThreadClick:(...x)=>{if(inTrialShelf!=="inbox"&&isMultiSelectMode()){x[0]?.preventDefault?.();toggleThreadSelected(i);return;}if(inTrialShelf==="pending"||inTrialShelf==="inbox"||trialAllPendingKeys.has(i))selectPendingThread(t);if($t){const ev=x[0];if(!ev||(!ev.metaKey&&!ev.ctrlKey&&!ev.shiftKey&&!ev.altKey)){ua(t);return;}FU.getState().remember(Ze);}return ya(...x);},'

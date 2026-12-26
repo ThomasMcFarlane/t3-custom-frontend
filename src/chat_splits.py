@@ -113,7 +113,7 @@ def patch_routes(code: str) -> str:
             'var E=e(r());function D()',
             'var E=e(r());'
             'const SplitWorkspace=createSplitWorkspace({React:S,jsx:E.jsx,SidebarInset:d,'
-            'ThreadRouteView:g,useNavigate:v,ComposerContext});'
+            'ThreadRouteView:g,useNavigate:y,ComposerContext});'
             'function D()',
         )
         code = replace_once(
