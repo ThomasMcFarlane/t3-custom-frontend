@@ -48,6 +48,16 @@ const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 // All pods serving the same bytes share an instance. A rollout to different bytes fails
 // the desktop's instance check if kube-proxy sends an old session to a new pod.
 const instance = sha256(manifest);
+function readEmbeddedBuildVersion(dir) {
+  try {
+    const html = readFileSync(join(dir, "client", "index.html"), "utf8");
+    const match = html.match(/<meta\s+name=["']t3-infinity-build-version["']\s+content=["']([A-Za-z0-9._-]+)["']/i);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+const buildVersion = readEmbeddedBuildVersion(assetDir) ?? instance;
 const assets = new Map(JSON.parse(manifest).map(([name, size, digest]) => ["/" + name, { name, size, digest }]));
 const key = createPrivateKey({
   key: Buffer.from(readFileSync(SIGNING_KEY_FILE, "utf8"), "base64"),
@@ -172,7 +182,7 @@ function sendRuntimeConfig(response, challenge, target) {
 
 function sendVersion(response, challenge, target) {
   const type = "application/json; charset=utf-8";
-  const body = Buffer.from(JSON.stringify({ version: instance }), "utf8");
+  const body = Buffer.from(JSON.stringify({ version: buildVersion }), "utf8");
   const digest = sha256(body);
   const headers = {
     [challengeHeader]: instance,
@@ -281,7 +291,7 @@ function sendWebRuntimeConfig(request, response) {
 
 function sendWebVersion(request, response) {
   const type = "application/json; charset=utf-8";
-  const body = Buffer.from(JSON.stringify({ version: instance }), "utf8");
+  const body = Buffer.from(JSON.stringify({ version: buildVersion }), "utf8");
   const headers = {
     "Cache-Control": "no-store",
     "Content-Type": type,

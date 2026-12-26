@@ -1,6 +1,6 @@
 .t3-reload-guard-banner {
   position: fixed;
-  top: 48px;
+  top: 56px;
   right: 16px;
   z-index: 9999;
   display: flex;
@@ -100,7 +100,7 @@
 
 @media (max-width: 480px) {
   .t3-reload-guard-banner {
-    top: 48px;
+    top: 56px;
     left: 12px;
     right: 12px;
     width: auto;

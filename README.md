@@ -142,12 +142,14 @@ asset manifest (`assets.json`). A missing anchor stops the build.
   server reconnects transiently. Audio capture continues locally and
   transcribes once the connection returns; stopping while offline preserves the
   buffered audio for **Retry**.
-- **Auto-reload guard**: when a frontend update arrives while voice dictation
-  is active or the composer contains unsent draft text, automatic reload pauses
-  and displays a non-disruptive floating **Frontend update ready** banner with
-  **Reload now** and **Dismiss** controls so work is never lost.
+- **Manual update popup (reload guard)**: when a new frontend version or chunk
+  mismatch is detected, the client does not reload automatically (even when
+  idle). It displays a non-disruptive floating **New version available** popup
+  with **Reload** and dismiss (**×**) controls so typing, voice input, and
+  reading are never interrupted. Dismissing keeps that version hidden until a
+  newer build is deployed.
 
-![Floating Frontend update ready banner with Reload now and Dismiss buttons deferring reload while voice input and composer draft text are active](docs/images/reload-guard.png)
+![Floating New version available popup with Reload and dismiss buttons deferring reload until the user confirms](docs/images/reload-guard.png)
 
 ### Provider ordering
 

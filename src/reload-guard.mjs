@@ -20,9 +20,29 @@ export const DEFAULT_IDLE_RELOAD_DELAY_MS = 2_000;
 export const DEFAULT_POLL_INTERVAL_MS = 1_000;
 export const DEFAULT_CHUNK_RELOAD_COOLDOWN_MS = 15_000;
 export const DEFAULT_VERSION_POLL_INTERVAL_MS = 60_000;
+export const DEFAULT_VERSION_FETCH_TIMEOUT_MS = 10_000;
+export const BUILD_VERSION_META_NAME = "t3-infinity-build-version";
 export const VERSION_PATH = "/t3-infinity-version.json";
 export const RELOAD_BANNER_ID = "t3-reload-guard-banner";
+const CHUNK_ERROR_REASONS = new Set(["vite:preloadError", "tanstack-router-reload"]);
 const MAX_FAILED_CHUNK_KEYS = 20;
+
+export function readEmbeddedBuildVersion(documentImpl = globalThis.document ?? null) {
+  try {
+    const meta = documentImpl?.querySelector?.(`meta[name="${BUILD_VERSION_META_NAME}"]`);
+    const content = typeof meta?.getAttribute === "function" ? meta.getAttribute("content") : meta?.content;
+    if (typeof content === "string" && content.trim()) {
+      return content.trim();
+    }
+  } catch {
+    // Ignore DOM query errors.
+  }
+  const globalVersion = globalThis.T3_INFINITY_BUILD_VERSION;
+  if (typeof globalVersion === "string" && globalVersion.trim()) {
+    return globalVersion.trim();
+  }
+  return null;
+}
 
 function normaliseChunkKey(chunkKey) {
   if (typeof chunkKey === "string") return chunkKey.trim().slice(0, 512);
@@ -260,7 +280,7 @@ export function createReloadGuard({
   documentImpl = globalThis.document ?? null,
   isVoiceActive = defaultIsVoiceActive,
   now = () => Date.now(),
-  setTimeoutImpl = globalThis.setTimeout?.bind(globalThis),
+  setTimeoutImpl,
   clearTimeoutImpl = globalThis.clearTimeout?.bind(globalThis),
   setIntervalImpl = globalThis.setInterval?.bind(globalThis),
   clearIntervalImpl = globalThis.clearInterval?.bind(globalThis),
@@ -269,14 +289,26 @@ export function createReloadGuard({
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
   versionUrl = VERSION_PATH,
   versionPollIntervalMs = DEFAULT_VERSION_POLL_INTERVAL_MS,
+  versionFetchTimeoutMs = DEFAULT_VERSION_FETCH_TIMEOUT_MS,
   fetchImpl = globalThis.fetch?.bind(globalThis),
   enableVersionCheck = false,
+  initialVersion = undefined,
 } = {}) {
+  const hasCustomSetTimeout = typeof setTimeoutImpl === "function";
+  const resolvedSetTimeout = hasCustomSetTimeout
+    ? setTimeoutImpl
+    : globalThis.setTimeout?.bind(globalThis);
   let installed = false;
   let lastTypingAt = -Infinity;
   let pendingReload = null; // { run, reason, autoReload, version, dismissed }
-  let baselineVersion = null;
+  let baselineVersion =
+    initialVersion === undefined
+      ? readEmbeddedBuildVersion(documentImpl)
+      : typeof initialVersion === "string" && initialVersion.trim()
+        ? initialVersion.trim()
+        : null;
   let dismissedVersion = null;
+  let dismissedReasons = new Set();
   let versionCheckInFlight = false;
   let lastVersionCheckAt = -Infinity;
   let idleTimer = null;
@@ -346,14 +378,17 @@ export function createReloadGuard({
     }
   }
 
-  function formatBannerMessage(reason) {
-    if (reason === "voice") {
+  function formatBannerMessage(blockReason, reloadReason = pendingReload?.reason) {
+    if (blockReason === "voice") {
       return "Voice input is active. Reload when ready.";
     }
-    if (reason === "draft" || reason === "typing") {
+    if (blockReason === "draft" || blockReason === "typing") {
       return "Draft saved in composer. Reload when ready.";
     }
-    return "Refresh when ready to load the latest version.";
+    if (reloadReason === "new-version") {
+      return "A newer version is ready. Reload when convenient.";
+    }
+    return "Reload to load the latest version.";
   }
 
   function renderBanner() {
@@ -415,7 +450,7 @@ export function createReloadGuard({
       bannerEl = container;
       bannerEl._titleEl = titleEl;
       bannerEl._messageEl = textEl;
-    } else if (bannerEl._messageEl) {
+    } else if (bannerEl._messageEl && bannerEl._messageEl.textContent !== message) {
       bannerEl._messageEl.textContent = message;
     }
   }
@@ -462,6 +497,9 @@ export function createReloadGuard({
     if (pendingReload.version) {
       dismissedVersion = pendingReload.version;
     }
+    if (pendingReload.reason) {
+      dismissedReasons.add(pendingReload.reason);
+    }
     clearIdleTimer();
     stopPolling();
     removeBanner();
@@ -479,8 +517,8 @@ export function createReloadGuard({
       return;
     }
     if (idleTimer !== null) return;
-    if (typeof setTimeoutImpl !== "function") return;
-    idleTimer = setTimeoutImpl(() => {
+    if (typeof resolvedSetTimeout !== "function") return;
+    idleTimer = resolvedSetTimeout(() => {
       idleTimer = null;
       if (!pendingReload || pendingReload.dismissed) return;
       if (shouldBlockReload()) {
@@ -512,6 +550,21 @@ export function createReloadGuard({
   ) {
     const blockReason = getBlockReason();
     const shouldAutoReload = Boolean(autoReload);
+    const normalizedVersion = typeof version === "string" && version.trim() ? version.trim() : null;
+    const effectiveVersion = normalizedVersion ?? pendingReload?.version ?? null;
+    if (
+      !shouldAutoReload &&
+      CHUNK_ERROR_REASONS.has(reason) &&
+      (dismissedReasons.has(reason) || (effectiveVersion !== null && effectiveVersion === dismissedVersion))
+    ) {
+      return {
+        reloaded: false,
+        deferred: true,
+        blockReason,
+        result: false,
+        dismissed: true,
+      };
+    }
     if (shouldAutoReload && !blockReason) {
       return {
         reloaded: true,
@@ -520,11 +573,14 @@ export function createReloadGuard({
         result: executeReload(run),
       };
     }
+    if (normalizedVersion !== null && normalizedVersion !== dismissedVersion) {
+      dismissedReasons.clear();
+    }
     pendingReload = {
       run,
       reason,
       autoReload: shouldAutoReload,
-      version: typeof version === "string" && version.trim() ? version.trim() : null,
+      version: effectiveVersion,
       dismissed: false,
     };
     clearIdleTimer();
@@ -545,8 +601,23 @@ export function createReloadGuard({
     if (!force && currentNow - lastVersionCheckAt < 5_000) return { changed: false };
     versionCheckInFlight = true;
     lastVersionCheckAt = currentNow;
+    let timeoutId = null;
+    let signal;
+    if (
+      !hasCustomSetTimeout &&
+      typeof AbortSignal !== "undefined" &&
+      typeof AbortSignal.timeout === "function"
+    ) {
+      signal = AbortSignal.timeout(versionFetchTimeoutMs);
+    } else if (typeof AbortController !== "undefined" && typeof resolvedSetTimeout === "function") {
+      const controller = new AbortController();
+      signal = controller.signal;
+      timeoutId = resolvedSetTimeout(() => {
+        controller.abort();
+      }, versionFetchTimeoutMs);
+    }
     try {
-      const response = await fetchImpl(versionUrl, { cache: "no-store" });
+      const response = await fetchImpl(versionUrl, signal ? { cache: "no-store", signal } : { cache: "no-store" });
       if (!response?.ok) return { changed: false };
       const payload = await response.json();
       const version = typeof payload?.version === "string" ? payload.version.trim() : "";
@@ -556,7 +627,15 @@ export function createReloadGuard({
         return { changed: false, version };
       }
       if (version === baselineVersion) {
-        return { changed: false, version };
+        let cleared = false;
+        if (pendingReload && pendingReload.version !== null) {
+          clearIdleTimer();
+          stopPolling();
+          pendingReload = null;
+          removeBanner();
+          cleared = true;
+        }
+        return { changed: false, version, ...(cleared ? { cleared: true } : {}) };
       }
       if (version === dismissedVersion) {
         return { changed: false, version, dismissed: true };
@@ -573,6 +652,9 @@ export function createReloadGuard({
     } catch {
       return { changed: false };
     } finally {
+      if (timeoutId !== null && typeof clearTimeoutImpl === "function") {
+        clearTimeoutImpl(timeoutId);
+      }
       versionCheckInFlight = false;
     }
   }

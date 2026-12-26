@@ -3,12 +3,14 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import {
   DEFAULT_CHUNK_RELOAD_COOLDOWN_MS,
+  DEFAULT_VERSION_FETCH_TIMEOUT_MS,
   RELOAD_BANNER_ID,
   allowChunkReload,
   createReloadGuard,
   hasActiveVoiceDomIndicator,
   hasUnsentComposerText,
   readEditorText,
+  readEmbeddedBuildVersion,
 } from "../src/reload-guard.mjs";
 import {
   acquireVoiceSession,
@@ -717,6 +719,249 @@ test("mo-nfr1m4: version check shows popup once per new deploy, respects dismiss
   const reloadBtn = body.children[0].children[1].children[0];
   reloadBtn.click();
   assert.equal(windowImpl.reloadCount, 1);
+  assert.equal(body.children.length, 0);
+  guard.uninstall();
+});
+
+test("mo-nfr1m4 F2: getSharedReloadGuard enables version polling", () => {
+  const src = readFileSync(new URL("../src/reload-guard.mjs", import.meta.url), "utf8");
+  assert.match(
+    src,
+    /export function getSharedReloadGuard\(\)\s*\{\s*if \(!sharedGuard\)\s*\{\s*sharedGuard = createReloadGuard\(\{ enableVersionCheck: true \}\);/,
+  );
+});
+
+test("mo-nfr1m4 F2: visibilitychange triggers version check when visible and uninstall stops polling", async () => {
+  const { documentImpl, windowImpl } = makeFakeDom();
+  documentImpl.visibilityState = "hidden";
+  const clock = makeFakeClock(10_000);
+  let fetchCalls = 0;
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+    enableVersionCheck: true,
+    versionPollIntervalMs: 60_000,
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      return {
+        ok: true,
+        async json() {
+          return { version: "v1" };
+        },
+      };
+    },
+    ...clock,
+  });
+  guard.install();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(fetchCalls, 1);
+
+  // Hidden visibilitychange must NOT trigger a fetch.
+  clock.advance(10_000);
+  documentImpl.dispatch("visibilitychange", {});
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(fetchCalls, 1);
+
+  // Becoming visible triggers a version check.
+  documentImpl.visibilityState = "visible";
+  documentImpl.dispatch("visibilitychange", {});
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(fetchCalls, 2);
+
+  // uninstall() stops the version polling interval.
+  guard.uninstall();
+  clock.advance(180_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(fetchCalls, 2);
+});
+
+test("mo-nfr1m4 F3: embedded build version detects mismatch on the very first poll", async () => {
+  const metaEl = makeFakeElement({
+    tagName: "META",
+    attrs: { name: "t3-infinity-build-version", content: "build-v1" },
+  });
+  const { documentImpl, windowImpl, body } = makeFakeDom();
+  const baseQuerySelector = documentImpl.querySelector.bind(documentImpl);
+  documentImpl.querySelector = (selector) => {
+    if (selector.includes("t3-infinity-build-version")) return metaEl;
+    return baseQuerySelector(selector);
+  };
+  assert.equal(readEmbeddedBuildVersion(documentImpl), "build-v1");
+
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+    fetchImpl: async () => ({
+      ok: true,
+      async json() {
+        return { version: "build-v2" };
+      },
+    }),
+  });
+  guard.install();
+
+  const first = await guard.checkForNewVersion({ force: true });
+  assert.equal(first.changed, true);
+  assert.equal(first.version, "build-v2");
+  assert.equal(body.children.length, 1);
+  assert.equal(body.children[0].children[0].children[1].textContent, "A newer version is ready. Reload when convenient.");
+  guard.uninstall();
+});
+
+test("mo-nfr1m4 F4: hung version fetch times out and allows subsequent polls", async () => {
+  const { documentImpl, windowImpl, body } = makeFakeDom();
+  const clock = makeFakeClock(10_000);
+  let call = 0;
+  let sawAbort = false;
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+    versionFetchTimeoutMs: DEFAULT_VERSION_FETCH_TIMEOUT_MS,
+    fetchImpl: (_url, options) => {
+      call += 1;
+      if (call === 1) {
+        return new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener?.("abort", () => {
+            sawAbort = true;
+            reject(new Error("aborted"));
+          });
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        async json() {
+          return { version: call === 2 ? "v1" : "v2" };
+        },
+      });
+    },
+    ...clock,
+  });
+  guard.install();
+
+  const firstPromise = guard.checkForNewVersion({ force: true });
+  clock.advance(DEFAULT_VERSION_FETCH_TIMEOUT_MS);
+  const first = await firstPromise;
+  assert.equal(first.changed, false);
+  assert.equal(sawAbort, true);
+
+  // Subsequent poll succeeds and is not blocked by versionCheckInFlight.
+  clock.advance(60_000);
+  const second = await guard.checkForNewVersion();
+  assert.equal(second.changed, false);
+  assert.equal(second.version, "v1");
+
+  clock.advance(60_000);
+  const third = await guard.checkForNewVersion();
+  assert.equal(third.changed, true);
+  assert.equal(third.version, "v2");
+  assert.equal(body.children.length, 1);
+  guard.uninstall();
+});
+
+test("mo-nfr1m4 F5: chunk error preserves pendingReload.version and dismissal holds across re-renders", async () => {
+  const { documentImpl, windowImpl, body } = makeFakeDom();
+  const clock = makeFakeClock(10_000);
+  let remoteVersion = "v1";
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+    fetchImpl: async () => ({
+      ok: true,
+      async json() {
+        return { version: remoteVersion };
+      },
+    }),
+    ...clock,
+  });
+  guard.install();
+
+  await guard.checkForNewVersion({ force: true });
+  remoteVersion = "v2";
+  clock.advance(60_000);
+  await guard.checkForNewVersion();
+  assert.equal(body.children.length, 1);
+
+  // Chunk error arrives while v2 popup is pending — must not clobber pendingReload.version.
+  guard.requestReload(() => true, { reason: "vite:preloadError", autoReload: false });
+  assert.equal(body.children.length, 1);
+  assert.equal(body.children[0].children[0].children[1].textContent, "Reload to load the latest version.");
+
+  // User dismisses popup -> v2 stays dismissed on next poll AND chunk error does not re-show on re-render.
+  body.children[0].children[1].children[1].click();
+  assert.equal(body.children.length, 0);
+
+  const pollV2 = await guard.checkForNewVersion({ force: true });
+  assert.equal(pollV2.dismissed, true);
+  assert.equal(body.children.length, 0);
+
+  const chunkAgain = guard.requestReload(() => true, { reason: "vite:preloadError", autoReload: false });
+  assert.equal(chunkAgain.dismissed, true);
+  assert.equal(body.children.length, 0);
+  guard.uninstall();
+});
+
+test("mo-nfr1m4 F5: tanstack-router-reload dismissal holds across React re-renders", () => {
+  const { documentImpl, windowImpl, body } = makeFakeDom();
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+  });
+  guard.install();
+
+  const firstRouter = guard.requestReload(() => true, { reason: "tanstack-router-reload", autoReload: false });
+  assert.equal(firstRouter.dismissed, undefined);
+  assert.equal(body.children.length, 1);
+
+  body.children[0].children[1].children[1].click();
+  assert.equal(body.children.length, 0);
+
+  const secondRouter = guard.requestReload(() => true, { reason: "tanstack-router-reload", autoReload: false });
+  assert.equal(secondRouter.dismissed, true);
+  assert.equal(body.children.length, 0);
+  guard.uninstall();
+});
+
+test("mo-nfr1m4 F6: rollback to baseline version clears pending version popup", async () => {
+  const { documentImpl, windowImpl, body } = makeFakeDom();
+  const clock = makeFakeClock(10_000);
+  let remoteVersion = "v1";
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+    fetchImpl: async () => ({
+      ok: true,
+      async json() {
+        return { version: remoteVersion };
+      },
+    }),
+    ...clock,
+  });
+  guard.install();
+
+  await guard.checkForNewVersion({ force: true });
+  remoteVersion = "v2";
+  clock.advance(60_000);
+  await guard.checkForNewVersion();
+  assert.equal(body.children.length, 1);
+  assert.equal(guard.hasPendingReload(), true);
+
+  // Server rolls back to v1 -> popup clears automatically.
+  remoteVersion = "v1";
+  clock.advance(60_000);
+  const rolledBack = await guard.checkForNewVersion();
+  assert.equal(rolledBack.changed, false);
+  assert.equal(rolledBack.cleared, true);
+  assert.equal(guard.hasPendingReload(), false);
   assert.equal(body.children.length, 0);
   guard.uninstall();
 });
