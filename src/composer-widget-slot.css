@@ -365,6 +365,8 @@
 }
 
 .t3-composer-embed-placeholder[data-visible="false"] {
+  position: absolute;
+  inset-inline: 0;
   height: 0;
   overflow: hidden;
 }

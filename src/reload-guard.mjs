@@ -49,6 +49,7 @@ const FLOATING_OBSTACLE_SELECTORS = Object.freeze([
   "[data-chat-composer-main-surface]",
   ".t3-native-bottom-pill",
   ".t3-composer-widget-slot",
+  '.t3-warm-embed-item[data-visible="true"]',
 ]);
 const STICKY_DISMISS_REASONS = new Set([
   "vite:preloadError",

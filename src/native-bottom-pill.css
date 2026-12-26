@@ -5,6 +5,21 @@
  * Momento iframe pill (`data-pill-kind="native"`).
  */
 
+.t3-composer-widget-slot[data-voice-join-mode="inline"],
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-join-mode="inline"][data-has-expanded],
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-join-mode="inline"][data-has-pinned] {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.t3-composer-widget-slot[data-voice-join-mode="inline"] .t3-composer-pill-widgets {
+  flex: 1 1 auto;
+  width: 100%;
+}
+
 .t3-native-bottom-pill {
   color-scheme: light;
   /* T3 light colour system fallbacks; honours T3/shadcn and host CSS variables. */

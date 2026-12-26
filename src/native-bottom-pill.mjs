@@ -2915,6 +2915,7 @@ export function NativeBottomPill({
     className: `t3-native-bottom-pill${effectiveExpanded ? " is-expanded" : " is-collapsed"}`,
     "data-t3-native-bottom-pill": "true",
     "data-pill-kind": "native",
+    "data-t3-pill-container": `native:${widgetId}`,
     "data-t3-pill-widget-id": widgetId,
     "data-t3-pill-scope": scope,
     "data-expanded": effectiveExpanded ? "true" : "false",

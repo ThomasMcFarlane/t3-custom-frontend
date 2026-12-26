@@ -221,12 +221,37 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
 .t3-section-drag:has(:focus-visible) .t3-section-actions,
 .t3-section-drag[data-menu-open="true"] .t3-section-actions,
 .t3-section-actions[data-menu-open="true"] {
-  width: 46px;
+  width: 70px;
   opacity: 1;
   pointer-events: auto;
 }
+.t3-section-drag[data-t3-section-input-level="top-level"] .t3-section-actions {
+  width: 22px;
+  opacity: 1;
+  pointer-events: auto;
+}
+.t3-section-drag[data-t3-section-input-level="top-level"]:hover .t3-section-actions,
+.t3-section-drag[data-t3-section-input-level="top-level"]:has(:focus-visible) .t3-section-actions,
+.t3-section-drag[data-t3-section-input-level="top-level"][data-menu-open="true"] .t3-section-actions {
+  width: 70px;
+}
+.t3-section-input-level-icon {
+  display: block;
+  width: 13px;
+  height: 13px;
+}
+.t3-section-input-level-top {
+  color: var(--primary, var(--foreground));
+  background: color-mix(in srgb, var(--accent) 65%, transparent);
+}
+.t3-section-drag,
+.t3-section-label {
+  min-width: 0;
+  overflow-x: clip;
+}
 .t3-section-action-btn {
   display: grid;
+  flex: none;
   place-items: center;
   width: 22px;
   height: 22px;
@@ -918,9 +943,10 @@ html[data-theme-id] .t3-split-workspace.t3-split-workspace { background-color: v
     opacity: 1;
     pointer-events: auto;
   }
-  .t3-section-actions {
-    width: 46px;
-    opacity: 0.7;
+  .t3-section-actions,
+  .t3-section-drag[data-t3-section-input-level="top-level"] .t3-section-actions {
+    width: 70px;
+    opacity: 0.85;
     pointer-events: auto;
   }
 }
