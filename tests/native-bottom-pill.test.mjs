@@ -2942,3 +2942,68 @@ test("mo-h1d9zw R2: pod_raise resource approval visibly displays Memory and CPU 
   ]);
   localHost.cleanup();
 });
+
+test("mo-h1d9zw R3: pod_exec preserves differing target.pod as Target pod and always shows granted controls Memory/CPU", () => {
+  const localHost = makeStatefulReact();
+  const podExecQuestion = {
+    id: "qa-pod-exec",
+    title: "Exec into postgres-primary-0",
+    asked_by: "worker-hq0",
+    project: "ThomasMcFarlane/t3-infinity",
+    thread_key: "hq0:t-1",
+    approval: {
+      action: "pod_exec",
+      title: "Exec into postgres-primary-0",
+      summary: "Run pg_isready on postgres-primary-0",
+      subject: { pod: "agent-run-caller", namespace: "agents" },
+      target: { pod: "postgres-primary-0", namespace: "databases", memory: "8 GiB" },
+      controls: [
+        { type: "memory_slider", requested_bytes: 68719476736 },
+        { type: "cpu_slider", requested_milli: 8000 },
+      ],
+    },
+  };
+  const fakeClient = {
+    async listIssues() { return []; },
+    async listQuestions() { return [podExecQuestion]; },
+    async answerQuestion() { return { ok: true }; },
+    async dismissQuestion() { return { ok: true }; },
+  };
+  localHost.reset();
+  const tree = NativeBottomPill({
+    React: localHost.React,
+    jsx,
+    momentoOrigin: "https://momento.dynacom.dev",
+    apiClient: fakeClient,
+    context: {
+      chatKey: "hq0:t-1",
+      threadId: "t-1",
+      environmentId: "hq0",
+      projectKey: "ThomasMcFarlane/t3-infinity",
+      scope: "thread",
+    },
+    initialIssues: [],
+    initialQuestions: [podExecQuestion],
+    disableLiveUpdates: true,
+    initialExpanded: true,
+    initialTab: "approval",
+  });
+  localHost.flush();
+
+  const card = findOne(tree, (n) => n.props?.["data-t3-momento-approval-id"] === "qa-pod-exec");
+  assert.ok(card);
+  const dlNode = findOne(card, (n) => n.props?.["data-t3-approval-details"] === "true");
+  assert.ok(dlNode);
+  const pairs = dlNode.props.children.map((row) => [row.props.children[0].props.children, row.props.children[1].props.children]);
+  assert.deepEqual(pairs, [
+    ["Asked by", "worker-hq0"],
+    ["Pod", "agent-run-caller"],
+    ["Namespace", "agents"],
+    ["Target pod", "postgres-primary-0"],
+    ["Target namespace", "databases"],
+    ["Memory", "8 GiB"],
+    ["Memory", "64 GiB"],
+    ["CPU", "8000m"],
+  ]);
+  localHost.cleanup();
+});

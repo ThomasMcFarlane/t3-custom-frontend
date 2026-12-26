@@ -571,44 +571,6 @@ function renderDownChevIcon(jsx, key = "chev-ico") {
   }, key);
 }
 
-function renderPaperclipIcon(jsx, key = "clip-ico") {
-  return jsx("svg", {
-    width: "13",
-    height: "13",
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: "2",
-    strokeLinecap: "round",
-    strokeLinejoin: "round",
-    "aria-hidden": "true",
-    focusable: "false",
-    children: jsx("path", {
-      d: "M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48",
-    }, "p"),
-  }, key);
-}
-
-function renderComposerMicIcon(jsx, key = "mic-ico") {
-  return jsx("svg", {
-    width: "18",
-    height: "18",
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: "2",
-    strokeLinecap: "round",
-    strokeLinejoin: "round",
-    "aria-hidden": "true",
-    focusable: "false",
-    children: [
-      jsx("path", { d: "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z" }, "p1"),
-      jsx("path", { d: "M19 10v2a7 7 0 0 1-14 0v-2" }, "p2"),
-      jsx("path", { d: "M12 19v3" }, "p3"),
-    ],
-  }, key);
-}
-
 function renderMomentoIcon(jsx, key = "mo-ico") {
   return jsx("svg", {
     className: "mo-link-svg",
@@ -1072,34 +1034,48 @@ function summariseApprovalTarget(target) {
 function extractApprovalDetails(approval, askedBy = null) {
   if (!approval || typeof approval !== "object") return EMPTY_LIST;
   const rows = [];
+  const seenPairs = new Set();
   const seenLabels = new Set();
-  const pushUnique = (label, value) => {
+  const pushRow = (label, value, { disambiguatePrefix = null } = {}) => {
     const cleanLabel = typeof label === "string" ? label.trim() : "";
     const formatted = formatApprovalFieldValue(value);
     if (!cleanLabel || !formatted) return;
-    const key = cleanLabel.toLowerCase();
-    if (seenLabels.has(key)) return;
-    seenLabels.add(key);
-    rows.push({ label: cleanLabel, value: formatted });
+    const baseLabelKey = cleanLabel.toLowerCase();
+    const basePairKey = `${baseLabelKey}\0${formatted}`;
+    if (seenPairs.has(basePairKey)) return;
+    let finalLabel = cleanLabel;
+    if (
+      disambiguatePrefix &&
+      seenLabels.has(baseLabelKey) &&
+      !baseLabelKey.startsWith(`${disambiguatePrefix.toLowerCase()} `)
+    ) {
+      finalLabel = `${disambiguatePrefix} ${baseLabelKey}`;
+    }
+    const finalLabelKey = finalLabel.toLowerCase();
+    const finalPairKey = `${finalLabelKey}\0${formatted}`;
+    if (seenPairs.has(finalPairKey)) return;
+    seenPairs.add(finalPairKey);
+    seenLabels.add(finalLabelKey);
+    rows.push({ label: finalLabel, value: formatted });
   };
   const cleanAskedBy = typeof askedBy === "string" && askedBy.trim() && !isOpaqueThreadId(askedBy)
     ? askedBy.trim()
     : null;
   if (cleanAskedBy) {
-    pushUnique("Asked by", cleanAskedBy);
+    pushRow("Asked by", cleanAskedBy);
   }
   for (const row of summariseApprovalSubject(approval.subject)) {
-    pushUnique(row.label, row.value);
+    pushRow(row.label, row.value);
   }
   for (const row of summariseApprovalTarget(approval.target)) {
-    pushUnique(row.label, row.value);
+    pushRow(row.label, row.value, { disambiguatePrefix: "Target" });
   }
   if (Array.isArray(approval.controls)) {
     for (const control of approval.controls) {
       if (control?.type === "memory_slider" && typeof control.requested_bytes === "number") {
-        pushUnique("Memory", formatBytes(control.requested_bytes));
+        pushRow("Memory", formatBytes(control.requested_bytes));
       } else if (control?.type === "cpu_slider" && typeof control.requested_milli === "number") {
-        pushUnique("CPU", `${control.requested_milli}m`);
+        pushRow("CPU", `${control.requested_milli}m`);
       }
     }
   }
