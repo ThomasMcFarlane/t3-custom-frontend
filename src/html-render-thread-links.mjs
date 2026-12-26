@@ -50,7 +50,9 @@ export const HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT = buildBridgeScript("t3:open_
  */
 export const HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT = buildBridgeScript("ui/open-link");
 
-const RAW_TEXT_TAGS = new Set(["script", "style", "textarea", "title"]);
+// Raw-text elements in HTML are never self-closing (e.g. `<script/>` still opens a script block).
+const RAW_TEXT_TAGS = new Set(["script", "style", "textarea", "title", "iframe", "noscript"]);
+const INERT_NESTABLE_TAGS = new Set(["template"]);
 const COLOR_SCHEME_META_RE = /^\s*<meta\b[^>]*\bname\s*=\s*(?:"color-scheme"|'color-scheme'|color-scheme)(?=[\s/>])[^>]*>/i;
 
 /**
@@ -73,12 +75,14 @@ function findTagEnd(html, start) {
 }
 
 /**
- * Scan real HTML markup tokens while skipping HTML comments (`<!-- ... -->`) and
- * raw-text elements (`<script>`, `<style>`, `<textarea>`, `<title>`).
+ * Scan real HTML markup tokens while skipping HTML comments (`<!-- ... -->`),
+ * raw-text / inert elements (`<script>`, `<style>`, `<textarea>`, `<title>`,
+ * `<iframe>`, `<noscript>`), and nestable `<template>` subtrees.
  */
 function scanMarkupTags(html) {
   const tags = [];
   let i = 0;
+  let templateDepth = 0;
   const len = html.length;
   while (i < len) {
     const lt = html.indexOf("<", i);
@@ -96,8 +100,22 @@ function scanMarkupTags(html) {
     if (nameMatch) {
       const isClose = nameMatch[1] === "/";
       const name = nameMatch[2].toLowerCase();
+      if (INERT_NESTABLE_TAGS.has(name)) {
+        if (isClose) {
+          if (templateDepth > 0) templateDepth -= 1;
+        } else {
+          templateDepth += 1;
+        }
+        i = gtEnd;
+        continue;
+      }
+      if (templateDepth > 0) {
+        i = gtEnd;
+        continue;
+      }
       tags.push({ name, isClose, start: lt, end: gtEnd });
-      if (!isClose && RAW_TEXT_TAGS.has(name) && !raw.endsWith("/>")) {
+      // HTML raw-text elements are never self-closing; always skip to the matching end tag.
+      if (!isClose && RAW_TEXT_TAGS.has(name)) {
         const closeRe = new RegExp(`<\\/\\s*${name}\\s*>`, "ig");
         closeRe.lastIndex = gtEnd;
         const closeMatch = closeRe.exec(html);
@@ -134,26 +152,16 @@ function findSafeBridgeInsertionIndex(html, tags = scanMarkupTags(html)) {
   return 0;
 }
 
-function escapeHtmlAttr(value) {
-  return String(value)
-    .replaceAll("&", "&amp;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
-}
-
-function hasRealBaseTag(tags) {
-  return tags.some((t) => !t.isClose && t.name === "base");
-}
-
 /**
- * Inject the `t3-thread://` click interceptor script into an HTML `srcDoc` string.
- * Inserts near the document start in real markup (never inside HTML comments or
- * `<script>`/`<style>` blocks). Idempotent if already present.
+ * Inject the `t3-thread://` click interceptor script into an HTML string.
+ * Inserts near the document start in real markup (never inside HTML comments,
+ * `<script>`/`<style>`/`<iframe>`/`<noscript>`/`<textarea>`/`<title>` raw-text
+ * blocks, or `<template>` subtrees). Does NOT inject `<base>`.
+ * Idempotent if already present.
  */
 export function injectHtmlRenderThreadLinkBridge(
   html,
-  { mode = "t3:open_thread", baseHref = null } = {},
+  { mode = "t3:open_thread" } = {},
 ) {
   if (typeof html !== "string" || !html) return html;
   if (html.includes(BRIDGE_MARKER)) return html;
@@ -163,11 +171,7 @@ export function injectHtmlRenderThreadLinkBridge(
   const script = mode === "ui/open-link"
     ? HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT
     : HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT;
-  let prefix = "";
-  if (typeof baseHref === "string" && baseHref.trim() && !hasRealBaseTag(tags)) {
-    prefix = `<base href="${escapeHtmlAttr(baseHref.trim())}">`;
-  }
-  return `${html.slice(0, insertAt)}${prefix}${script}${html.slice(insertAt)}`;
+  return `${html.slice(0, insertAt)}${script}${html.slice(insertAt)}`;
 }
 
 /**
@@ -195,23 +199,44 @@ export function isSameOriginHtmlRenderSrc(src, baseHref = globalThis.window?.loc
 }
 
 /**
- * Fetch a same-origin `html_render` document and inject the `ui/open-link`
- * `t3-thread://` click interceptor. Returns `null` on cross-origin, non-HTML,
- * non-2xx, or network errors so the caller falls back cleanly to `src`.
+ * Extract the fragment (including leading `#`) from a URL string, or `""` if absent.
  */
-export async function fetchHtmlRenderSrcDoc(
+function extractUrlHash(src) {
+  if (typeof src !== "string") return "";
+  const idx = src.indexOf("#");
+  return idx === -1 ? "" : src.slice(idx);
+}
+
+/**
+ * Fetch a same-origin `html_render` document, inject the `ui/open-link`
+ * `t3-thread://` click interceptor (without adding `<base>`), and return a
+ * `{ blobUrl, url }` where `url = blobUrl + originalHash`.
+ *
+ * Returns `null` if `URL.createObjectURL`/`Blob` is unavailable, `src` is
+ * cross-origin, response is non-2xx/non-HTML, or fetch fails so the caller
+ * falls back cleanly to the original `src`.
+ */
+export async function fetchHtmlRenderBlobUrl(
   src,
   {
     fetchImpl = globalThis.fetch,
     baseHref = globalThis.window?.location?.href,
     signal = undefined,
+    urlImpl = globalThis.URL,
+    BlobImpl = globalThis.Blob,
   } = {},
 ) {
   if (typeof fetchImpl !== "function") return null;
+  if (typeof urlImpl?.createObjectURL !== "function") return null;
+  if (typeof BlobImpl !== "function") return null;
   if (!isSameOriginHtmlRenderSrc(src, baseHref)) return null;
-  const resolvedUrl = new URL(src, baseHref).href;
+
+  const parsed = new URL(src, baseHref);
+  const hash = extractUrlHash(src);
+  const fetchUrl = parsed.href.split("#", 1)[0];
+
   try {
-    const response = await fetchImpl(resolvedUrl, {
+    const response = await fetchImpl(fetchUrl, {
       credentials: "same-origin",
       signal,
     });
@@ -222,20 +247,42 @@ export async function fetchHtmlRenderSrcDoc(
     }
     const html = await response.text();
     if (typeof html !== "string" || !html) return null;
-    return injectHtmlRenderThreadLinkBridge(html, {
-      mode: "ui/open-link",
-      baseHref: resolvedUrl,
-    });
+    const injected = injectHtmlRenderThreadLinkBridge(html, { mode: "ui/open-link" });
+    const blob = new BlobImpl([injected], { type: "text/html;charset=utf-8" });
+    const blobUrl = urlImpl.createObjectURL(blob);
+    if (typeof blobUrl !== "string" || !blobUrl) return null;
+    return { blobUrl, url: `${blobUrl}${hash}` };
   } catch {
     return null;
   }
 }
 
+function safeRevokeObjectURL(blobUrl, urlImpl = globalThis.URL) {
+  if (typeof blobUrl !== "string" || !blobUrl) return;
+  if (typeof urlImpl?.revokeObjectURL !== "function") return;
+  try {
+    urlImpl.revokeObjectURL(blobUrl);
+  } catch {
+    // Ignore revoke failures during teardown.
+  }
+}
+
+function canUseBlobUpgrade(src, baseHref = globalThis.window?.location?.href) {
+  return (
+    typeof globalThis.URL?.createObjectURL === "function"
+    && typeof globalThis.Blob === "function"
+    && isSameOriginHtmlRenderSrc(src, baseHref)
+  );
+}
+
 /**
  * React wrapper for upstream `html_render` iframes (`pageScrollController-*.js`).
- * Upgrades same-origin `src` URLs to `srcDoc` with the injected `t3-thread://`
- * click interceptor while keeping the exact same `sandbox` attribute.
- * Falls back cleanly to `src` unchanged if fetching fails or is cross-origin.
+ * Upgrades same-origin `src` URLs to a `blob:` URL with the original `#hash`
+ * fragment preserved and the `t3-thread://` click interceptor injected, keeping
+ * the exact same `sandbox` attribute. Revokes `blob:` URLs cleanly on `src`
+ * change, unmount, or late resolution after cancellation.
+ * Falls back cleanly to `src` unchanged if fetching fails, is cross-origin, or
+ * `URL.createObjectURL` is unavailable.
  */
 export function HtmlRenderThreadLinkIframe({
   React,
@@ -251,37 +298,48 @@ export function HtmlRenderThreadLinkIframe({
   style,
 }) {
   const [resolved, setResolved] = React.useState(() => {
-    const canUpgrade = isSameOriginHtmlRenderSrc(src);
-    return { src, srcDoc: null, fallback: !canUpgrade };
+    const canUpgrade = canUseBlobUpgrade(src);
+    return { src, url: canUpgrade ? null : src, fallback: !canUpgrade };
   });
 
   React.useEffect(() => {
-    if (!isSameOriginHtmlRenderSrc(src)) {
-      setResolved({ src, srcDoc: null, fallback: true });
+    if (!canUseBlobUpgrade(src)) {
+      setResolved({ src, url: src, fallback: true });
       return undefined;
     }
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     let active = true;
-    setResolved({ src, srcDoc: null, fallback: false });
-    void fetchHtmlRenderSrcDoc(src, {
+    let ownedBlobUrl = null;
+    setResolved({ src, url: null, fallback: false });
+
+    void fetchHtmlRenderBlobUrl(src, {
       signal: controller ? controller.signal : undefined,
-    }).then((srcDoc) => {
-      if (!active) return;
-      if (srcDoc) {
-        setResolved({ src, srcDoc, fallback: false });
+    }).then((result) => {
+      if (!active) {
+        if (result?.blobUrl) safeRevokeObjectURL(result.blobUrl);
+        return;
+      }
+      if (result?.url) {
+        ownedBlobUrl = result.blobUrl;
+        setResolved({ src, url: result.url, fallback: false });
       } else {
-        setResolved({ src, srcDoc: null, fallback: true });
+        setResolved({ src, url: src, fallback: true });
       }
     });
+
     return () => {
       active = false;
       controller?.abort();
+      if (ownedBlobUrl) {
+        safeRevokeObjectURL(ownedBlobUrl);
+        ownedBlobUrl = null;
+      }
     };
   }, [src]);
 
   const current = resolved.src === src
     ? resolved
-    : { src, srcDoc: null, fallback: !isSameOriginHtmlRenderSrc(src) };
+    : { src, url: canUseBlobUpgrade(src) ? null : src, fallback: !canUseBlobUpgrade(src) };
 
   const iframeProps = {
     ref: iframeRef,
@@ -293,10 +351,8 @@ export function HtmlRenderThreadLinkIframe({
     className,
     style,
   };
-  if (current.srcDoc !== null) {
-    iframeProps.srcDoc = current.srcDoc;
-  } else if (current.fallback) {
-    iframeProps.src = src;
+  if (current.url !== null) {
+    iframeProps.src = current.url;
   }
 
   return jsx("iframe", iframeProps);
