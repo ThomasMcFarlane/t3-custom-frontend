@@ -120,7 +120,7 @@ def patch_routes(code: str) -> str:
             code,
             'i=t?(0,E.jsx)(g,{target:t,background:n}):n?(0,E.jsx)(d,{className:`h-dvh`}):(0,E.jsx)(u,{})',
             'i=(0,E.jsx)(SplitWorkspace,{target:t,modalOpen:n,'
-            'fallback:t?.kind===`server`?null:t?(0,E.jsx)(g,{target:t,background:n}):'
+            'fallback:t?.kind===`server`||t?.kind===`draft`?null:t?(0,E.jsx)(g,{target:t,background:n}):'
             'n?(0,E.jsx)(d,{className:`h-dvh`}):(0,E.jsx)(u,{})})',
         )
     else:
@@ -138,7 +138,7 @@ def patch_routes(code: str) -> str:
             code,
             'i=t?(0,E.jsx)(g,{target:t,background:n}):n?(0,E.jsx)(d,{className:`h-dvh`}):(0,E.jsx)(m,{})',
             'i=(0,E.jsx)(SplitWorkspace,{target:t,modalOpen:n,'
-            'fallback:t?.kind===`server`?null:t?(0,E.jsx)(g,{target:t,background:n}):'
+            'fallback:t?.kind===`server`||t?.kind===`draft`?null:t?(0,E.jsx)(g,{target:t,background:n}):'
             'n?(0,E.jsx)(d,{className:`h-dvh`}):(0,E.jsx)(m,{})})',
         )
     return 'import {createSplitWorkspace} from "./chat-splits.mjs";\n' + code
@@ -565,7 +565,7 @@ def patch_chat(code: str) -> str:
             '''if(split)return (0,$.jsx)(fd,{className:"min-h-0 overflow-hidden overscroll-y-none",
         children:(0,$.jsx)(Kb,{value:i||split.inactive,
         children:(0,$.jsx)(qb,{value:i||split.hidden,
-        children:ne??(W==="missing"||re!==null?(0,$.jsx)(gC,{}):null)})})});
+        children:ne??(n.kind!=="draft"&&(W==="missing"||re!==null)?(0,$.jsx)(gC,{}):null)})})});
         let q;t[72]!==i||t[73]!==ne?''',
         )
         # HR is ChatView. Distinguish its nearest workspace view from an upstream
@@ -782,7 +782,7 @@ def patch_chat(code: str) -> str:
             '''if(split)return (0,$.jsx)(B4,{className:"h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh",
         children:(0,$.jsx)(Y8,{value:i||split.inactive,
         children:(0,$.jsx)(J8,{value:i||split.hidden,
-        children:ae??(G==="missing"||te!==null?(0,$.jsx)(u$,{}):null)})})});
+        children:ae??(n.kind!=="draft"&&(G==="missing"||te!==null)?(0,$.jsx)(u$,{}):null)})})});
         let se;t[76]!==i||t[77]!==ae?''',
         )
         # $$ is ChatView.

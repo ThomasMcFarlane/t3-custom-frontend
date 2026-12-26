@@ -19,12 +19,44 @@ const edges = ["left", "right", "top", "bottom"];
 const full = { x: 0, y: 0, width: 100, height: 100 };
 
 const threadKey = ({ environmentId, threadId }) => environmentId + ":" + threadId;
+const draftKeyPrefix = "draft:";
+const draftKey = (draftId) => draftKeyPrefix + draftId;
+
+export function isDraftKey(key) {
+  return typeof key === "string"
+    && key.startsWith(draftKeyPrefix)
+    && key.length > draftKeyPrefix.length
+    && key.length <= 1024;
+}
+
+export function parseDraftKey(key) {
+  if (!isDraftKey(key)) return null;
+  return { draftId: key.slice(draftKeyPrefix.length) };
+}
 
 export function parseThreadKey(key) {
-  if (typeof key !== "string" || key.length > 1024) return null;
+  if (typeof key !== "string" || key.length > 1024 || isDraftKey(key)) return null;
   const separator = key.indexOf(":");
   if (separator <= 0 || separator === key.length - 1) return null;
   return { environmentId: key.slice(0, separator), threadId: key.slice(separator + 1) };
+}
+
+export function parsePaneKey(key) {
+  const draft = parseDraftKey(key);
+  if (draft) return { kind: "draft", draftId: draft.draftId };
+  const threadRef = parseThreadKey(key);
+  if (threadRef) return { kind: "server", threadRef };
+  return null;
+}
+
+export function routeKeyForTarget(target) {
+  if (target?.kind === "server" && target.threadRef?.environmentId && target.threadRef?.threadId) {
+    return threadKey(target.threadRef);
+  }
+  if (target?.kind === "draft" && typeof target.draftId === "string" && target.draftId) {
+    return draftKey(target.draftId);
+  }
+  return null;
 }
 
 const leaf = (key) => ({ tabs: [key], selected: key });
@@ -80,7 +112,7 @@ export function selectChat(tree, key) {
 // Each pane shows one chat. A centre drop replaces the chat of the target pane.
 export function placeChat(tree, source, target, zone) {
   const destination = findLeaf(tree, target);
-  if (!destination || !parseThreadKey(source) || source === target) return tree;
+  if (!destination || !parsePaneKey(source) || source === target) return tree;
   return updateLeaf(removeChat(tree, source), target, (node) => {
     if (!edges.includes(zone)) return leaf(source);
     const before = zone === "left" || zone === "top";
@@ -140,6 +172,29 @@ function readLayout() {
     // Invalid saved state and unavailable storage both start a fresh workspace.
   }
   return { tree: null, active: null, maximised: false };
+}
+
+function stripDrafts(node) {
+  if (!node) return null;
+  if (isLeaf(node)) {
+    return isDraftKey(node.selected) ? null : node;
+  }
+  const first = stripDrafts(node.first);
+  const second = stripDrafts(node.second);
+  if (!first || !second) return first ?? second;
+  if (first === node.first && second === node.second) return node;
+  return { ...node, first, second };
+}
+
+export function sanitizeLayoutForStorage(layout) {
+  const tree = stripDrafts(layout?.tree);
+  if (!tree) return { tree: null, active: null, maximised: false };
+  const active = findLeaf(tree, layout.active) ? layout.active : firstLeaf(tree).selected;
+  return {
+    tree: selectChat(tree, active),
+    active,
+    maximised: layout.maximised === true && chatCount(tree) > 1,
+  };
 }
 
 function applyRoute(layout, routeKey) {
@@ -481,7 +536,7 @@ export function createSplitWorkspace({
         },
       };
     });
-    const [target] = useState(() => ({ kind: "server", threadRef: parseThreadKey(chatKey) }));
+    const [target] = useState(() => parsePaneKey(chatKey));
     useLayoutEffect(() => {
       if (!active || !sharedHandle) return;
       // The command palette follows the active pane. Each chat keeps its own ref.
@@ -548,7 +603,7 @@ export function createSplitWorkspace({
 
   return function SplitWorkspace({ target, modalOpen, fallback }) {
     const navigate = useNavigate();
-    const routeKey = target?.kind === "server" ? threadKey(target.threadRef) : null;
+    const routeKey = routeKeyForTarget(target);
     const root = useRef(null);
     const [layout, setLayout] = useState(() => {
       const saved = readLayout();
@@ -626,6 +681,11 @@ export function createSplitWorkspace({
     }
 
     function go(key, replace = false) {
+      const draft = parseDraftKey(key);
+      if (draft) {
+        void navigate({ to: "/draft/$draftId", params: { draftId: draft.draftId }, replace });
+        return;
+      }
       const params = parseThreadKey(key);
       void navigate(params
         ? { to: "/$environmentId/$threadId", params, replace }
@@ -658,7 +718,9 @@ export function createSplitWorkspace({
 
     useEffect(() => {
       try {
-        localStorage.setItem(storageKey, JSON.stringify(layout));
+        const persisted = sanitizeLayoutForStorage(layout);
+        if (!persisted.tree && layout.tree) return;
+        localStorage.setItem(storageKey, JSON.stringify(persisted));
       } catch {
         // A storage restriction affects persistence only.
       }
@@ -676,7 +738,7 @@ export function createSplitWorkspace({
       const add = ({ detail }) => {
         const key = typeof detail === "string" ? detail : detail?.key;
         const zone = edges.includes(detail?.zone) ? detail.zone : "centre";
-        if (!parseThreadKey(key)) return;
+        if (!parsePaneKey(key)) return;
         if (!routeKey || !layout.tree) go(key);
         else if (findLeaf(layout.tree, key)) activate(key);
         else place(key, layout.active, zone);

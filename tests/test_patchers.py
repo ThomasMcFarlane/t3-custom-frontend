@@ -1682,6 +1682,38 @@ store.reset();
         self.assertIn("min-width: 0", css)
         self.assertIn("overflow-wrap: anywhere", css)
 
+    def test_mo_en2spx_patch_routes_and_chat_draft_split_both_versions(self):
+        chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_draft_panes")
+
+        # 0.1.17 patch_routes keeps draft targets inside SplitWorkspace
+        routes_0117 = (
+            'import{dw as v,hw as y}from"./PierreEntryIcon-D4B9lXOK.js";'
+            'var E=e(r());function D(){'
+            'i=t?(0,E.jsx)(g,{target:t,background:n}):n?(0,E.jsx)(d,{className:`h-dvh`}):(0,E.jsx)(u,{})}'
+        )
+        patched_0117 = chat_splits.patch_routes(routes_0117)
+        self.assertIn(
+            'fallback:t?.kind===`server`||t?.kind===`draft`?null:t?(0,E.jsx)(g,{target:t,background:n}):',
+            patched_0117,
+        )
+
+        # 0.1.19 patch_routes keeps draft targets inside SplitWorkspace
+        routes_0119 = (
+            'import{dw as x}from"./editorLabels-abc123.js";'
+            'var E=e(r());function D(){'
+            'i=t?(0,E.jsx)(g,{target:t,background:n}):n?(0,E.jsx)(d,{className:`h-dvh`}):(0,E.jsx)(m,{})}'
+        )
+        patched_0119 = chat_splits.patch_routes(routes_0119)
+        self.assertIn(
+            'fallback:t?.kind===`server`||t?.kind===`draft`?null:t?(0,E.jsx)(g,{target:t,background:n}):',
+            patched_0119,
+        )
+
+        # Verify patch_chat suppresses server-thread missing/load-error empty states for draft panes (both versions)
+        chat_splits_src = (SRC / "chat_splits.py").read_text()
+        self.assertIn('n.kind!=="draft"&&(W==="missing"||re!==null)', chat_splits_src)
+        self.assertIn('n.kind!=="draft"&&(G==="missing"||te!==null)', chat_splits_src)
+
 
 if __name__ == "__main__":
     unittest.main()
