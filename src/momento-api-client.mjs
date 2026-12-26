@@ -546,6 +546,106 @@ export function validateQuestionDrafts(question, drafts = {}) {
   return { valid: true };
 }
 
+export const DEFAULT_DURATION_STOPS_SECS = Object.freeze([
+  300, 600, 900, 1200, 1800, 2700, 3600,
+  5400, 7200, 10800, 14400, 21600, 28800, 43200, 86400,
+]);
+
+function toPositiveSafeInt(value) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
+  const rounded = Math.round(value);
+  return Number.isSafeInteger(rounded) && rounded > 0 ? rounded : null;
+}
+
+/**
+ * Resolve a Momento `duration_select` approval control against the real contract:
+ * `{ id, type: "duration_select", label, options_secs[], requested_secs, min_secs, max_secs, allow_custom = false }`.
+ *
+ * When `allow_custom !== true`, slider stops are strictly `options_secs` (filtered to bounds).
+ * When `allow_custom === true`, `options_secs` are merged with `DEFAULT_DURATION_STOPS_SECS` and `requested_secs`.
+ */
+export function resolveDurationControlSpec(control) {
+  if (!control || typeof control !== "object" || control.type !== "duration_select") return null;
+
+  const allowCustom = control.allow_custom === true;
+  const label = typeof control.label === "string" && control.label.trim()
+    ? control.label.trim()
+    : "Grant duration";
+
+  const requestedSecs = toPositiveSafeInt(control.requested_secs)
+    ?? toPositiveSafeInt(control.default_secs)
+    ?? (toPositiveSafeInt(control.requested_minutes) ? toPositiveSafeInt(control.requested_minutes * 60) : null)
+    ?? (toPositiveSafeInt(control.default_minutes) ? toPositiveSafeInt(control.default_minutes * 60) : null)
+    ?? (toPositiveSafeInt(control.duration_minutes) ? toPositiveSafeInt(control.duration_minutes * 60) : null)
+    ?? 900;
+
+  const explicitMinSecs = toPositiveSafeInt(control.min_secs)
+    ?? (typeof control.min_minutes === "number" && Number.isFinite(control.min_minutes) && control.min_minutes > 0
+      ? toPositiveSafeInt(control.min_minutes * 60) : null);
+
+  const explicitMaxSecs = toPositiveSafeInt(control.max_secs)
+    ?? (typeof control.max_minutes === "number" && Number.isFinite(control.max_minutes) && control.max_minutes > 0
+      ? toPositiveSafeInt(control.max_minutes * 60) : null);
+
+  const optionStops = [];
+  if (Array.isArray(control.options_secs)) {
+    for (const item of control.options_secs) {
+      const s = toPositiveSafeInt(item);
+      if (s !== null) optionStops.push(s);
+    }
+  } else {
+    const legacyLists = [control.options, control.presets];
+    for (const list of legacyLists) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (typeof item === "number") {
+          const s = toPositiveSafeInt(item);
+          if (s !== null) optionStops.push(s);
+        } else if (item && typeof item === "object") {
+          const s = toPositiveSafeInt(item.secs)
+            ?? toPositiveSafeInt(item.seconds)
+            ?? toPositiveSafeInt(item.value)
+            ?? (typeof item.minutes === "number" && Number.isFinite(item.minutes) && item.minutes > 0
+              ? toPositiveSafeInt(item.minutes * 60) : null);
+          if (s !== null) optionStops.push(s);
+        }
+      }
+    }
+  }
+
+  let rawStops;
+  if (allowCustom) {
+    rawStops = [...DEFAULT_DURATION_STOPS_SECS, requestedSecs, ...optionStops];
+    if (explicitMinSecs != null) rawStops.push(explicitMinSecs);
+    if (explicitMaxSecs != null) rawStops.push(explicitMaxSecs);
+  } else {
+    rawStops = optionStops.length > 0 ? [...optionStops] : [requestedSecs];
+  }
+
+  const filtered = rawStops.filter((s) => {
+    if (explicitMinSecs != null && s < explicitMinSecs) return false;
+    if (explicitMaxSecs != null && s > explicitMaxSecs) return false;
+    return true;
+  });
+
+  const uniqueSorted = [...new Set(filtered.length > 0 ? filtered : (allowCustom ? [requestedSecs] : optionStops.length > 0 ? optionStops : [requestedSecs]))].sort((a, b) => a - b);
+  const sliderMinSecs = uniqueSorted[0];
+  const sliderMaxSecs = uniqueSorted[uniqueSorted.length - 1];
+  const minSecs = explicitMinSecs ?? (allowCustom ? Math.min(60, sliderMinSecs) : sliderMinSecs);
+  const maxSecs = explicitMaxSecs ?? (allowCustom ? null : sliderMaxSecs);
+
+  return {
+    label,
+    allowCustom,
+    requestedSecs,
+    stops: uniqueSorted,
+    sliderMinSecs,
+    sliderMaxSecs,
+    minSecs,
+    maxSecs,
+  };
+}
+
 /**
  * Build the `POST /api/v1/questions/{id}/answer` body for a Momento approval question.
  * Supports structured `question.approval` requests (`approval_decision`, never `decision`)
@@ -553,7 +653,7 @@ export function validateQuestionDrafts(question, drafts = {}) {
  * Throws if an option-based question has ambiguous or unmatched options so we never
  * silently grant a broader scope or submit an empty answer.
  */
-export function buildApprovalAnswerBody(question, { decision = "approved", reason = "" } = {}) {
+export function buildApprovalAnswerBody(question, { decision = "approved", reason = "", grantedOverrides = null } = {}) {
   const normDecision = decision === "approved" || decision === "accept" ? "approved" : "declined";
   const trimmedReason = typeof reason === "string" ? reason.trim() : "";
 
@@ -561,8 +661,18 @@ export function buildApprovalAnswerBody(question, { decision = "approved", reaso
     const granted = {};
     if (normDecision === "approved" && Array.isArray(question.approval.controls)) {
       for (const control of question.approval.controls) {
-        if (control?.type === "duration_select" && typeof control.requested_secs === "number") {
-          granted.duration_seconds = control.requested_secs;
+        if (control?.type === "duration_select") {
+          const spec = resolveDurationControlSpec(control);
+          if (spec) {
+            const overrideSecs = grantedOverrides
+              && typeof grantedOverrides.duration_seconds === "number"
+              && Number.isFinite(grantedOverrides.duration_seconds)
+              && grantedOverrides.duration_seconds > 0
+              && Number.isSafeInteger(Math.round(grantedOverrides.duration_seconds))
+              ? Math.round(grantedOverrides.duration_seconds)
+              : null;
+            granted.duration_seconds = overrideSecs ?? spec.requestedSecs;
+          }
         } else if (control?.type === "memory_slider" && typeof control.requested_bytes === "number") {
           granted.memory_bytes = control.requested_bytes;
         } else if (control?.type === "cpu_slider" && typeof control.requested_milli === "number") {
