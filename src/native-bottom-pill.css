@@ -4,7 +4,9 @@
  * for zero horizontal overflow at 360px mobile and desktop viewports.
  */
 
-.t3-composer-widget-slot[data-voice-join-mode="inline"] {
+.t3-composer-widget-slot[data-voice-join-mode="inline"],
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-join-mode="inline"][data-has-expanded],
+.t3-composer-widget-slot[data-voice-dock-active="true"][data-voice-join-mode="inline"][data-has-pinned] {
   flex-direction: column;
   flex-wrap: nowrap;
   align-items: center;
