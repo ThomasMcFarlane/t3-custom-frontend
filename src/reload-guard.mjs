@@ -32,15 +32,24 @@ export const SIDEBAR_MIN_WIDTH_PX = 140;
 export const SIDEBAR_MIN_HEIGHT_PX = 120;
 export const SIDEBAR_ANCHOR_INSET_PX = 8;
 export const FLOATING_EDGE_INSET_PX = 12;
+export const FLOATING_TOP_OFFSET_PX = 56;
+export const FLOATING_BANNER_EST_WIDTH_PX = 300;
+export const FLOATING_BANNER_EST_HEIGHT_PX = 104;
 const SVG_NS = "http://www.w3.org/2000/svg";
+const MOBILE_SIDEBAR_SHEET_SELECTOR = '[data-slot="sidebar"][data-mobile="true"]';
 const SIDEBAR_SELECTOR_CANDIDATES = Object.freeze([
   '[data-slot="sidebar"][data-side="left"]',
   '[data-slot="sidebar"]',
   "[data-app-sidebar]",
-  "aside",
 ]);
 const SIDEBAR_CONTAINER_SELECTOR = '[data-slot="sidebar-container"]';
 const SIDEBAR_FOOTER_SELECTOR = '[data-slot="sidebar-footer"], [data-sidebar="footer"]';
+const FLOATING_OBSTACLE_SELECTORS = Object.freeze([
+  "[data-chat-composer-main-surface]",
+  "[data-chat-composer]",
+  ".t3-np-host",
+  ".t3-np-pill",
+]);
 const STICKY_DISMISS_REASONS = new Set([
   "vite:preloadError",
   "tanstack-router-reload",
@@ -362,6 +371,105 @@ function isSidebarCollapsed(sidebarEl) {
   return false;
 }
 
+function querySelectorAllSafe(documentImpl, selector) {
+  if (!documentImpl) return [];
+  try {
+    if (typeof documentImpl.querySelectorAll === "function") {
+      const matches = documentImpl.querySelectorAll(selector);
+      return matches ? Array.from(matches) : [];
+    }
+    if (typeof documentImpl.querySelector === "function") {
+      const single = documentImpl.querySelector(selector);
+      return single ? [single] : [];
+    }
+  } catch {
+    return [];
+  }
+  return [];
+}
+
+function rectsIntersect(a, b) {
+  if (!a || !b) return false;
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
+function collectFloatingObstacles(documentImpl = globalThis.document ?? null, windowImpl = globalThis.window ?? null) {
+  const seen = new Set();
+  const obstacles = [];
+  for (const selector of FLOATING_OBSTACLE_SELECTORS) {
+    for (const el of querySelectorAllSafe(documentImpl, selector)) {
+      if (!el || seen.has(el)) continue;
+      if (isElementVisuallyHidden(el, windowImpl)) continue;
+      const rect = getElementRect(el);
+      if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+      seen.add(el);
+      obstacles.push({ el, rect });
+    }
+  }
+  return obstacles;
+}
+
+function resolveSidebarAnchor(candidate, viewportWidth, viewportHeight, windowImpl, { mobile = false } = {}) {
+  if (!candidate) return null;
+  if (isSidebarCollapsed(candidate) || isElementVisuallyHidden(candidate, windowImpl)) return null;
+  const containerEl =
+    typeof candidate.querySelector === "function"
+      ? candidate.querySelector(SIDEBAR_CONTAINER_SELECTOR) ?? candidate
+      : candidate;
+  if (containerEl !== candidate && isElementVisuallyHidden(containerEl, windowImpl)) return null;
+  const rect = getElementRect(containerEl) ?? getElementRect(candidate);
+  if (!rect) return null;
+  if (rect.width < SIDEBAR_MIN_WIDTH_PX || rect.height < SIDEBAR_MIN_HEIGHT_PX) return null;
+  if (rect.right <= 0) return null;
+  if (viewportWidth > 0) {
+    if (rect.left >= viewportWidth) return null;
+    if (rect.left > Math.max(80, viewportWidth * 0.25)) return null;
+  }
+  if (viewportHeight > 0 && rect.bottom <= 0) return null;
+
+  const footerEl =
+    typeof candidate.querySelector === "function"
+      ? candidate.querySelector(SIDEBAR_FOOTER_SELECTOR)
+      : null;
+  const footerVisible = footerEl && !isElementVisuallyHidden(footerEl, windowImpl);
+  const footerRect = footerVisible ? getElementRect(footerEl) : null;
+  const hasUsableFooter = Boolean(
+    footerRect &&
+      footerRect.height > 0 &&
+      (viewportHeight === 0 || (footerRect.top < viewportHeight && footerRect.bottom > 0)),
+  );
+
+  const left = Math.max(SIDEBAR_ANCHOR_INSET_PX, Math.round(rect.left + SIDEBAR_ANCHOR_INSET_PX));
+  const availableWidth =
+    viewportWidth > 0
+      ? Math.max(120, viewportWidth - left - FLOATING_EDGE_INSET_PX)
+      : Math.round(rect.width - SIDEBAR_ANCHOR_INSET_PX * 2);
+  const width = Math.max(
+    120,
+    Math.min(Math.round(rect.width - SIDEBAR_ANCHOR_INSET_PX * 2), availableWidth),
+  );
+  const anchorEdgeY = hasUsableFooter ? footerRect.top : rect.bottom;
+  const rawBottom =
+    viewportHeight > 0
+      ? Math.round(viewportHeight - anchorEdgeY + SIDEBAR_ANCHOR_INSET_PX)
+      : SIDEBAR_ANCHOR_INSET_PX;
+  const bottom =
+    viewportHeight > 0
+      ? Math.min(Math.max(FLOATING_EDGE_INSET_PX, rawBottom), Math.max(FLOATING_EDGE_INSET_PX, viewportHeight - 100))
+      : Math.max(FLOATING_EDGE_INSET_PX, rawBottom);
+
+  return {
+    docked: true,
+    mobile,
+    left,
+    bottom,
+    width,
+    sidebarEl: candidate,
+    containerEl,
+    footerEl: hasUsableFooter ? footerEl : null,
+  };
+}
+
 export function findLeftSidebarAnchor(
   documentImpl = globalThis.document ?? null,
   windowImpl = globalThis.window ?? null,
@@ -371,84 +479,69 @@ export function findLeftSidebarAnchor(
   const rawHeight = Number(windowImpl?.innerHeight ?? documentImpl?.documentElement?.clientHeight ?? 0);
   const viewportWidth = Number.isFinite(rawWidth) && rawWidth > 0 ? rawWidth : 0;
   const viewportHeight = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : 0;
+
+  // Check for an open mobile sidebar sheet first (even at <= 768px) so the popup
+  // docks cleanly above the sheet footer instead of covering its buttons.
+  for (const candidate of querySelectorAllSafe(documentImpl, MOBILE_SIDEBAR_SHEET_SELECTOR)) {
+    const anchor = resolveSidebarAnchor(candidate, viewportWidth, viewportHeight, windowImpl, { mobile: true });
+    if (anchor) return anchor;
+  }
+
   if (viewportWidth > 0 && viewportWidth <= MOBILE_FALLBACK_BREAKPOINT_PX) {
     return null;
   }
 
   for (const selector of SIDEBAR_SELECTOR_CANDIDATES) {
-    let matches = null;
-    try {
-      if (typeof documentImpl.querySelectorAll === "function") {
-        matches = documentImpl.querySelectorAll(selector);
-      } else if (typeof documentImpl.querySelector === "function") {
-        const single = documentImpl.querySelector(selector);
-        matches = single ? [single] : [];
-      }
-    } catch {
-      continue;
-    }
-    if (!matches) continue;
-    for (const candidate of matches) {
-      if (!candidate) continue;
-      if (isSidebarCollapsed(candidate) || isElementVisuallyHidden(candidate, windowImpl)) continue;
-      const containerEl =
-        typeof candidate.querySelector === "function"
-          ? candidate.querySelector(SIDEBAR_CONTAINER_SELECTOR) ?? candidate
-          : candidate;
-      if (containerEl !== candidate && isElementVisuallyHidden(containerEl, windowImpl)) continue;
-      const rect = getElementRect(containerEl) ?? getElementRect(candidate);
-      if (!rect) continue;
-      if (rect.width < SIDEBAR_MIN_WIDTH_PX || rect.height < SIDEBAR_MIN_HEIGHT_PX) continue;
-      if (rect.right <= 0) continue;
-      if (viewportWidth > 0) {
-        if (rect.left >= viewportWidth) continue;
-        if (rect.left > Math.max(80, viewportWidth * 0.25)) continue;
-      }
-      if (viewportHeight > 0 && rect.bottom <= 0) continue;
-
-      const footerEl =
-        typeof candidate.querySelector === "function"
-          ? candidate.querySelector(SIDEBAR_FOOTER_SELECTOR)
-          : null;
-      const footerVisible = footerEl && !isElementVisuallyHidden(footerEl, windowImpl);
-      const footerRect = footerVisible ? getElementRect(footerEl) : null;
-      const hasUsableFooter = Boolean(
-        footerRect &&
-          footerRect.height > 0 &&
-          (viewportHeight === 0 || (footerRect.top < viewportHeight && footerRect.bottom > 0)),
-      );
-
-      const left = Math.max(SIDEBAR_ANCHOR_INSET_PX, Math.round(rect.left + SIDEBAR_ANCHOR_INSET_PX));
-      const availableWidth =
-        viewportWidth > 0
-          ? Math.max(120, viewportWidth - left - FLOATING_EDGE_INSET_PX)
-          : Math.round(rect.width - SIDEBAR_ANCHOR_INSET_PX * 2);
-      const width = Math.max(
-        120,
-        Math.min(Math.round(rect.width - SIDEBAR_ANCHOR_INSET_PX * 2), availableWidth),
-      );
-      const anchorEdgeY = hasUsableFooter ? footerRect.top : rect.bottom;
-      const rawBottom =
-        viewportHeight > 0
-          ? Math.round(viewportHeight - anchorEdgeY + SIDEBAR_ANCHOR_INSET_PX)
-          : SIDEBAR_ANCHOR_INSET_PX;
-      const bottom =
-        viewportHeight > 0
-          ? Math.min(Math.max(FLOATING_EDGE_INSET_PX, rawBottom), Math.max(FLOATING_EDGE_INSET_PX, viewportHeight - 100))
-          : Math.max(FLOATING_EDGE_INSET_PX, rawBottom);
-
-      return {
-        docked: true,
-        left,
-        bottom,
-        width,
-        sidebarEl: candidate,
-        containerEl,
-        footerEl: hasUsableFooter ? footerEl : null,
-      };
+    for (const candidate of querySelectorAllSafe(documentImpl, selector)) {
+      const anchor = resolveSidebarAnchor(candidate, viewportWidth, viewportHeight, windowImpl, { mobile: false });
+      if (anchor) return anchor;
     }
   }
   return null;
+}
+
+export function computeFloatingPlacement(
+  documentImpl = globalThis.document ?? null,
+  windowImpl = globalThis.window ?? null,
+  bannerEl = null,
+) {
+  const rawWidth = Number(windowImpl?.innerWidth ?? documentImpl?.documentElement?.clientWidth ?? 0);
+  const rawHeight = Number(windowImpl?.innerHeight ?? documentImpl?.documentElement?.clientHeight ?? 0);
+  const viewportWidth = Number.isFinite(rawWidth) && rawWidth > 0 ? rawWidth : 0;
+  const viewportHeight = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : 0;
+  const obstacles = collectFloatingObstacles(documentImpl, windowImpl);
+
+  if (obstacles.length === 0 || viewportHeight <= 0) {
+    return { placement: "floating", obstacles };
+  }
+
+  const currentRect = getElementRect(bannerEl);
+  const fallbackWidth =
+    viewportWidth > 0
+      ? Math.max(
+          0,
+          viewportWidth <= 480
+            ? viewportWidth - FLOATING_EDGE_INSET_PX * 2
+            : Math.min(viewportWidth <= MOBILE_FALLBACK_BREAKPOINT_PX ? 320 : FLOATING_BANNER_EST_WIDTH_PX, viewportWidth - FLOATING_EDGE_INSET_PX * 2),
+        )
+      : FLOATING_BANNER_EST_WIDTH_PX;
+  const width = currentRect && currentRect.width > 0 ? currentRect.width : fallbackWidth;
+  const height = currentRect && currentRect.height > 0 ? currentRect.height : FLOATING_BANNER_EST_HEIGHT_PX;
+  const bottom = viewportHeight - FLOATING_EDGE_INSET_PX;
+  const hypotheticalRect = {
+    left: FLOATING_EDGE_INSET_PX,
+    right: FLOATING_EDGE_INSET_PX + width,
+    top: bottom - height,
+    bottom,
+    width,
+    height,
+  };
+
+  const intersects = obstacles.some(({ rect }) => rectsIntersect(hypotheticalRect, rect));
+  return {
+    placement: intersects ? "floating-top" : "floating",
+    obstacles,
+  };
 }
 
 function createSvgElement(documentImpl, tag, attrs = {}) {
@@ -497,20 +590,40 @@ export function createInfinityLogoElement(documentImpl = globalThis.document ?? 
 
   const infGrad = createSvgElement(documentImpl, "linearGradient", {
     id: "t3-rg-inf-grad",
-    x1: "5",
-    y1: "16",
-    x2: "27",
-    y2: "16",
+    x1: "4.5",
+    y1: "12",
+    x2: "27.5",
+    y2: "22",
     gradientUnits: "userSpaceOnUse",
   });
   if (infGrad) {
-    const i1 = createSvgElement(documentImpl, "stop", { offset: "0%", "stop-color": "#38bdf8" });
-    const i2 = createSvgElement(documentImpl, "stop", { offset: "50%", "stop-color": "#a78bfa" });
-    const i3 = createSvgElement(documentImpl, "stop", { offset: "100%", "stop-color": "#f59e0b" });
+    const i1 = createSvgElement(documentImpl, "stop", { offset: "0%", "stop-color": "#fde68a" });
+    const i2 = createSvgElement(documentImpl, "stop", { offset: "38%", "stop-color": "#f59e0b" });
+    const i3 = createSvgElement(documentImpl, "stop", { offset: "72%", "stop-color": "#d97706" });
+    const i4 = createSvgElement(documentImpl, "stop", { offset: "100%", "stop-color": "#fef08a" });
     if (i1) infGrad.appendChild(i1);
     if (i2) infGrad.appendChild(i2);
     if (i3) infGrad.appendChild(i3);
+    if (i4) infGrad.appendChild(i4);
     defs?.appendChild(infGrad);
+  }
+
+  const metalGrad = createSvgElement(documentImpl, "linearGradient", {
+    id: "t3-rg-metal-grad",
+    x1: "8",
+    y1: "7",
+    x2: "24",
+    y2: "22",
+    gradientUnits: "userSpaceOnUse",
+  });
+  if (metalGrad) {
+    const m1 = createSvgElement(documentImpl, "stop", { offset: "0%", "stop-color": "#e2e8f0", "stop-opacity": "0.52" });
+    const m2 = createSvgElement(documentImpl, "stop", { offset: "55%", "stop-color": "#c4b5fd", "stop-opacity": "0.34" });
+    const m3 = createSvgElement(documentImpl, "stop", { offset: "100%", "stop-color": "#94a3b8", "stop-opacity": "0.28" });
+    if (m1) metalGrad.appendChild(m1);
+    if (m2) metalGrad.appendChild(m2);
+    if (m3) metalGrad.appendChild(m3);
+    defs?.appendChild(metalGrad);
   }
 
   if (defs) svg.appendChild(defs);
@@ -522,36 +635,45 @@ export function createInfinityLogoElement(documentImpl = globalThis.document ?? 
     height: "30",
     rx: "8",
     fill: "url(#t3-rg-bg-grad)",
-    stroke: "rgba(167, 139, 250, 0.45)",
+    stroke: "rgba(245, 158, 11, 0.42)",
     "stroke-width": "1",
   });
   if (badge) svg.appendChild(badge);
 
-  // Subtle T3 glyph backdrop bar evoking the T3 Infinity emblem.
+  // Subtle brushed-silver T3 emblem backdrop matching favicon.png.
   const tBar = createSvgElement(documentImpl, "path", {
-    d: "M8 9.2h7.2M11.6 9.2v12.8",
-    stroke: "rgba(226, 232, 240, 0.35)",
-    "stroke-width": "2.1",
+    d: "M7.6 8.4h7.8M11.5 8.4v14.4",
+    stroke: "url(#t3-rg-metal-grad)",
+    "stroke-width": "2.2",
     "stroke-linecap": "round",
   });
   if (tBar) svg.appendChild(tBar);
 
   const threeArc = createSvgElement(documentImpl, "path", {
-    d: "M18.4 9.5h4.2c1.2 0 1.9.8 1.9 1.8 0 .9-.7 1.6-1.7 1.8 1.1.2 1.9 1 1.9 2.1 0 1.3-1 2.2-2.4 2.2h-2.5",
-    stroke: "rgba(226, 232, 240, 0.3)",
-    "stroke-width": "1.9",
+    d: "M18.2 8.6h4.6c1.3 0 2.1.85 2.1 1.95 0 .95-.75 1.7-1.85 1.95 1.2.2 2.05 1.05 2.05 2.25 0 1.4-1.05 2.4-2.55 2.4h-2.8",
+    stroke: "url(#t3-rg-metal-grad)",
+    "stroke-width": "2",
     "stroke-linecap": "round",
     "stroke-linejoin": "round",
   });
   if (threeArc) svg.appendChild(threeArc);
 
   const infinityPathD =
-    "M9.4 20.6c-2 0-3.4-1.5-3.4-3.3s1.4-3.3 3.4-3.3c2.4 0 4 2 6.6 3.3 2.6 1.3 4.2 3.3 6.6 3.3 2 0 3.4-1.5 3.4-3.3s-1.4-3.3-3.4-3.3c-2.4 0-4 2-6.6 3.3-2.6 1.3-4.2 3.3-6.6 3.3Z";
+    "M9.2 21.1c-2.25 0-3.7-1.6-3.7-3.6s1.45-3.6 3.7-3.6c2.65 0 4.45 2.2 6.8 3.6 2.35 1.4 4.15 3.6 6.8 3.6 2.25 0 3.7-1.6 3.7-3.6s-1.45-3.6-3.7-3.6c-2.65 0-4.45 2.2-6.8 3.6-2.35 1.4-4.15 3.6-6.8 3.6Z";
+
+  const infShadow = createSvgElement(documentImpl, "path", {
+    d: infinityPathD,
+    stroke: "rgba(15, 23, 42, 0.72)",
+    "stroke-width": "4.2",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+  });
+  if (infShadow) svg.appendChild(infShadow);
 
   const infBase = createSvgElement(documentImpl, "path", {
     d: infinityPathD,
     stroke: "url(#t3-rg-inf-grad)",
-    "stroke-width": "2.4",
+    "stroke-width": "2.6",
     "stroke-linecap": "round",
     "stroke-linejoin": "round",
   });
@@ -559,8 +681,8 @@ export function createInfinityLogoElement(documentImpl = globalThis.document ?? 
 
   const infShimmer = createSvgElement(documentImpl, "path", {
     d: infinityPathD,
-    stroke: "#f8fafc",
-    "stroke-width": "1.4",
+    stroke: "#fffbeb",
+    "stroke-width": "1.2",
     "stroke-linecap": "round",
     "stroke-linejoin": "round",
     class: "t3-reload-guard-infinity-shimmer",
@@ -735,12 +857,16 @@ export function createReloadGuard({
     }
   }
 
-  function syncObservedSidebarTargets(anchor) {
+  function syncObservedSidebarTargets(anchor, obstacles = []) {
     if (!resizeObserver) return;
     const nextTargets = new Set();
     if (anchor?.sidebarEl) nextTargets.add(anchor.sidebarEl);
     if (anchor?.containerEl) nextTargets.add(anchor.containerEl);
     if (anchor?.footerEl) nextTargets.add(anchor.footerEl);
+    if (documentImpl?.body) nextTargets.add(documentImpl.body);
+    for (const item of obstacles) {
+      if (item?.el) nextTargets.add(item.el);
+    }
     for (const prev of observedTargets) {
       if (!nextTargets.has(prev)) {
         try {
@@ -765,8 +891,8 @@ export function createReloadGuard({
   function updateBannerPosition() {
     if (!bannerEl) return null;
     const anchor = findLeftSidebarAnchor(documentImpl, windowImpl);
-    syncObservedSidebarTargets(anchor);
     if (anchor?.docked) {
+      syncObservedSidebarTargets(anchor, []);
       bannerEl.setAttribute?.("data-placement", "sidebar");
       setBannerStyleProp(bannerEl, "left", `${anchor.left}px`);
       setBannerStyleProp(bannerEl, "bottom", `${anchor.bottom}px`);
@@ -774,8 +900,20 @@ export function createReloadGuard({
       setBannerStyleProp(bannerEl, "right", "auto");
       setBannerStyleProp(bannerEl, "top", "auto");
       setBannerStyleProp(bannerEl, "max-width", `calc(100vw - ${FLOATING_EDGE_INSET_PX * 2}px)`);
+      return anchor;
+    }
+
+    const { placement, obstacles } = computeFloatingPlacement(documentImpl, windowImpl, bannerEl);
+    syncObservedSidebarTargets(null, obstacles);
+    bannerEl.setAttribute?.("data-placement", placement);
+    if (placement === "floating-top") {
+      setBannerStyleProp(bannerEl, "top", `${FLOATING_TOP_OFFSET_PX}px`);
+      setBannerStyleProp(bannerEl, "bottom", "auto");
+      setBannerStyleProp(bannerEl, "left", `${FLOATING_EDGE_INSET_PX}px`);
+      setBannerStyleProp(bannerEl, "right", "auto");
+      setBannerStyleProp(bannerEl, "width", "");
+      setBannerStyleProp(bannerEl, "max-width", `calc(100vw - ${FLOATING_EDGE_INSET_PX * 2}px)`);
     } else {
-      bannerEl.setAttribute?.("data-placement", "floating");
       setBannerStyleProp(bannerEl, "left", "");
       setBannerStyleProp(bannerEl, "bottom", "");
       setBannerStyleProp(bannerEl, "width", "");
@@ -901,6 +1039,15 @@ export function createReloadGuard({
     }
   }
 
+  function hideBanner() {
+    clearIdleTimer();
+    stopPolling();
+    if (pendingReload) {
+      pendingReload.dismissed = true;
+    }
+    removeBanner();
+  }
+
   function formatBannerMessage(blockReason, reloadReason = pendingReload?.reason) {
     if (blockReason === "voice") {
       return "Voice input is active. Reload when ready.";
@@ -982,7 +1129,7 @@ export function createReloadGuard({
       if (bannerEl._messageEl && bannerEl._messageEl.textContent !== message) {
         bannerEl._messageEl.textContent = message;
       }
-      updateBannerPosition();
+      schedulePositionUpdate();
     }
   }
 
@@ -1345,7 +1492,7 @@ export function createReloadGuard({
     startVersionPolling,
     stopVersionPolling,
     updateBannerPosition,
-    hideBanner: removeBanner,
+    hideBanner,
     handleBeforeUnload,
   };
 }
