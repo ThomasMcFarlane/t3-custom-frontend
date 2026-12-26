@@ -1182,3 +1182,223 @@ test("mo-lsmwj9 R2 fixes: two-option approval card shows prompt & option descrip
   );
   hostLive.cleanup();
 });
+
+test("mo-1qcpsl: degraded-only mode hides 0-count tabs/chevron/popover, keeps inline voice dock, and Retry resets backoff and recovers", async () => {
+  const host = makeStatefulReact();
+  let shouldFail = true;
+  let resetBackoffCalls = 0;
+  const fakeClient = {
+    resetAuthBackoff() {
+      resetBackoffCalls += 1;
+    },
+    async listQuestions() {
+      if (shouldFail) throw new Error("Failed to fetch");
+      return [{
+        id: "q-rec",
+        title: "Recovered question",
+        status: "open",
+        thread_key: "hq0:t-1",
+        prompts: [{ id: "p-1", prompt: "Ready?", options: [{ id: "yes", label: "Yes" }] }],
+      }];
+    },
+    async listIssues() {
+      if (shouldFail) throw new Error("Failed to fetch");
+      return [];
+    },
+    startLiveUpdates() {
+      return () => {};
+    },
+  };
+
+  const renderPill = (extra = {}) => {
+    host.reset();
+    const t = NativeBottomPill({
+      React: host.React,
+      jsx,
+      momentoOrigin: "https://momento.dynacom.dev",
+      apiClient: fakeClient,
+      context: { chatKey: "hq0:t-1", threadId: "t-1", environmentId: "hq0", scope: "thread" },
+      hostApprovalsStore: null,
+      voiceDockActive: true,
+      initialExpanded: true,
+      ...extra,
+    });
+    host.flush();
+    return t;
+  };
+
+  renderPill();
+  await new Promise((r) => setTimeout(r, 10));
+  const degradedTree = renderPill();
+
+  assert.equal(degradedTree.props["data-expanded"], "false", "degraded-only pill must never expand");
+  assert.match(degradedTree.props.className, /\bis-collapsed\b/);
+  assert.doesNotMatch(degradedTree.props.className, /\bis-expanded\b/);
+  assert.equal(findOne(degradedTree, (n) => n.props?.["data-t3-pill-popover"] === "true"), null);
+  assert.equal(findOne(degradedTree, (n) => n.props?.["data-t3-pill-toggle"] === "true"), null);
+  assert.equal(findNodes(degradedTree, (n) => Boolean(n.props?.["data-t3-pill-tab"])).length, 0);
+  assert.equal(findOne(degradedTree, (n) => n.props?.className === "t3-np-load-error"), null, "no separate stacked error box");
+
+  const bar = findOne(degradedTree, (n) => n.props?.["data-t3-pill-bar"] === "true");
+  assert.ok(bar);
+  assert.match(bar.props.className, /\bis-degraded\b/);
+  assert.equal(bar.props["data-t3-pill-degraded"], "true");
+
+  const statusNode = findOne(bar, (n) => n.props?.["data-t3-pill-load-error"] === "true");
+  assert.ok(statusNode);
+  assert.equal(statusNode.props.role, "status");
+  assert.ok(findOne(statusNode, (n) => n.props?.className === "t3-np-degraded-dot"));
+  const labelNode = findOne(statusNode, (n) => n.props?.className === "t3-np-degraded-label");
+  assert.equal(labelNode?.props?.children, "Momento unavailable");
+  assert.equal(labelNode?.props?.title, "Failed to fetch");
+
+  const voiceDock = findOne(bar, (n) => n.props?.["data-t3-native-voice-dock"] === "true");
+  assert.ok(voiceDock, "inline voice dock must remain mounted in degraded-only mode");
+  assert.equal(voiceDock.props["data-voice-dock-active"], "true");
+
+  const retryBtn = findOne(statusNode, (n) => n.props?.["data-t3-pill-retry"] === "true");
+  assert.ok(retryBtn);
+  assert.equal(retryBtn.props.children, "Retry");
+
+  // Retry resets auth backoff and recovers to full 4-tab bar.
+  shouldFail = false;
+  retryBtn.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(resetBackoffCalls, 1, "Retry must call resetAuthBackoff()");
+  await new Promise((r) => setTimeout(r, 10));
+  const recoveredTree = renderPill();
+  const recoveredTabs = findNodes(recoveredTree, (n) => Boolean(n.props?.["data-t3-pill-tab"]));
+  assert.deepEqual(
+    recoveredTabs.map((n) => n.props["data-t3-pill-tab"]),
+    ["own", "waiting", "input", "approval"],
+  );
+  assert.equal(findOne(recoveredTree, (n) => n.props?.["data-t3-pill-degraded"] === "true"), null);
+  assert.ok(findOne(recoveredTree, (n) => n.props?.["data-t3-pill-toggle"] === "true"));
+
+  host.cleanup();
+});
+
+test("mo-1qcpsl: mixed degraded + local T3 host approvals renders only Approvals tab, inline Retry Momento, voice dock, and chevron", async () => {
+  const host = makeStatefulReact();
+  const hostApprovalsStore = createHostApprovalsStore();
+  hostApprovalsStore.publishThreadApprovals(
+    "hq0:t-1",
+    [
+      serialiseHostApproval(
+        { requestId: "req-local-1", requestKind: "command", detail: "git status", responseCapability: "live" },
+        { chatKey: "hq0:t-1", environmentId: "hq0", threadId: "t-1", canOperate: true },
+      ),
+    ],
+    async () => ({ _tag: "Success" }),
+  );
+  const failingClient = {
+    resetAuthBackoff() {},
+    async listQuestions() { throw new Error("Failed to fetch"); },
+    async listIssues() { throw new Error("Failed to fetch"); },
+    startLiveUpdates() { return () => {}; },
+  };
+
+  const renderPill = () => {
+    host.reset();
+    const t = NativeBottomPill({
+      React: host.React,
+      jsx,
+      momentoOrigin: "https://momento.dynacom.dev",
+      apiClient: failingClient,
+      hostApprovalsStore,
+      context: { chatKey: "hq0:t-1", threadId: "t-1", environmentId: "hq0", scope: "thread" },
+      voiceDockActive: true,
+    });
+    host.flush();
+    return t;
+  };
+
+  renderPill();
+  await new Promise((r) => setTimeout(r, 10));
+  const mixedTree = renderPill();
+
+  assert.equal(findOne(mixedTree, (n) => n.props?.className === "t3-np-load-error"), null, "no separate stacked error box");
+  const bar = findOne(mixedTree, (n) => n.props?.["data-t3-pill-bar"] === "true");
+  assert.ok(bar);
+  assert.equal(bar.props["data-t3-pill-degraded"], undefined);
+
+  const tabs = findNodes(bar, (n) => Boolean(n.props?.["data-t3-pill-tab"]));
+  assert.deepEqual(tabs.map((n) => n.props["data-t3-pill-tab"]), ["approval"], "0-count Momento tabs must be hidden");
+  assert.equal(tabs[0].props["data-t3-pill-approval-amber"], "true");
+
+  const retryBtn = findOne(bar, (n) => n.props?.["data-t3-pill-retry"] === "true");
+  assert.ok(retryBtn);
+  assert.equal(retryBtn.props["data-t3-pill-load-error"], "true");
+  assert.equal(retryBtn.props.children, "Retry Momento");
+  assert.equal(retryBtn.props.title, "Momento unavailable: Failed to fetch");
+
+  assert.ok(findOne(bar, (n) => n.props?.["data-t3-native-voice-dock"] === "true"));
+  const chevron = findOne(bar, (n) => n.props?.["data-t3-pill-toggle"] === "true");
+  assert.ok(chevron);
+
+  // Expanding opens the Approvals popover showing the local host approval.
+  chevron.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  const expandedTree = renderPill();
+  assert.equal(expandedTree.props["data-expanded"], "true");
+  assert.ok(findOne(expandedTree, (n) => n.props?.["data-t3-host-approval-id"] === "req-local-1"));
+
+  host.cleanup();
+});
+
+test("mo-1qcpsl: refresh failure with cached Momento items keeps items visible and shows Momento sync paused bar", async () => {
+  const host = makeStatefulReact();
+  let onRefresh;
+  let shouldFail = false;
+  const cachedClient = {
+    resetAuthBackoff() {},
+    async listQuestions() {
+      if (shouldFail) throw new Error("Network lost");
+      return [{
+        id: "q-cached",
+        title: "Cached question",
+        status: "open",
+        thread_key: "hq0:t-1",
+        prompts: [{ id: "p-1", prompt: "Keep?", options: [{ id: "yes", label: "Yes" }] }],
+      }];
+    },
+    async listIssues() {
+      if (shouldFail) throw new Error("Network lost");
+      return [];
+    },
+    startLiveUpdates(opts) {
+      onRefresh = opts.onRefresh;
+      return () => {};
+    },
+  };
+
+  const renderPill = () => {
+    host.reset();
+    const t = NativeBottomPill({
+      React: host.React,
+      jsx,
+      momentoOrigin: "https://momento.dynacom.dev",
+      apiClient: cachedClient,
+      hostApprovalsStore: null,
+      context: { chatKey: "hq0:t-1", threadId: "t-1", environmentId: "hq0", scope: "thread" },
+    });
+    host.flush();
+    return t;
+  };
+
+  renderPill();
+  await new Promise((r) => setTimeout(r, 10));
+  shouldFail = true;
+  onRefresh();
+  await new Promise((r) => setTimeout(r, 10));
+  const pausedTree = renderPill();
+
+  const errBar = findOne(pausedTree, (n) => n.props?.className === "t3-np-load-error");
+  assert.ok(errBar, "compact sync paused banner must appear when cached items exist");
+  const errTxt = findOne(errBar, (n) => n.props?.className === "t3-np-load-error-text");
+  assert.equal(errTxt?.props?.children, "Momento sync paused");
+  assert.equal(errTxt?.props?.title, "Network lost");
+  assert.ok(findOne(errBar, (n) => n.props?.["data-t3-pill-retry"] === "true"));
+
+  const tabs = findNodes(pausedTree, (n) => Boolean(n.props?.["data-t3-pill-tab"]));
+  assert.deepEqual(tabs.map((n) => n.props["data-t3-pill-tab"]), ["own", "waiting", "input", "approval"]);
+  host.cleanup();
+});

@@ -477,12 +477,17 @@ export function NativeBottomPill({
     [scopedIssues],
   );
 
+  const hostApprovalCount = Array.isArray(hostApprovals) ? hostApprovals.length : 0;
   const questionCount = regularQuestions.length;
-  const approvalCount = (Array.isArray(hostApprovals) ? hostApprovals.length : 0) + momentoApprovals.length;
+  const approvalCount = hostApprovalCount + momentoApprovals.length;
   const activeCount = activeTasks.length;
   const waitingCount = waitingTasks.length;
   const totalCount = questionCount + approvalCount + activeCount + waitingCount;
+  const hasMomentoItems = questionCount > 0 || momentoApprovals.length > 0 || activeCount > 0 || waitingCount > 0;
+  const isMomentoUnavailable = Boolean(loadError) && !hasMomentoItems;
+  const isDegradedOnly = isMomentoUnavailable && hostApprovalCount === 0;
   const isVisible = totalCount > 0 || Boolean(voiceDockActive) || Boolean(loadError);
+  const effectiveExpanded = isDegradedOnly ? false : expanded;
 
   useEffect(() => {
     onVisibilityChange?.(widgetId, isVisible, chatKey);
@@ -531,13 +536,13 @@ export function NativeBottomPill({
   const handleSelectTab = useCallback((tab, event) => {
     stopEvent(event);
     setErrorMessage(null);
-    if (expanded && effectiveTab === tab) {
+    if (effectiveExpanded && effectiveTab === tab) {
       setExpanded(false);
     } else {
       setActiveTab(tab);
       setExpanded(true);
     }
-  }, [expanded, effectiveTab]);
+  }, [effectiveExpanded, effectiveTab]);
 
   const handleToggleExpanded = useCallback((event) => {
     stopEvent(event);
@@ -790,11 +795,11 @@ export function NativeBottomPill({
   const handleContainerKeyDown = useCallback((event) => {
     // Stop keyboard events inside the pill from bubbling to the T3 composer underneath.
     event?.stopPropagation?.();
-    if (event?.key === "Escape" && expanded) {
+    if (event?.key === "Escape" && effectiveExpanded) {
       event?.preventDefault?.();
       setExpanded(false);
     }
-  }, [expanded]);
+  }, [effectiveExpanded]);
 
   const handleContainerStopPropagation = useCallback((event) => {
     event?.stopPropagation?.();
@@ -808,7 +813,7 @@ export function NativeBottomPill({
 
   // --- Render Popover Content ---
   let popoverBody = null;
-  if (expanded) {
+  if (effectiveExpanded) {
     if (effectiveTab === "input") {
       if (!currentQuestion) {
         popoverBody = jsx("div", {
@@ -1244,107 +1249,146 @@ export function NativeBottomPill({
   // Tab order: Active (`own`), Waiting (`waiting`), Questions (`input`), Approvals (`approval`, yellow),
   // followed immediately by the inline native voice dock (right of Approvals, left of chevron),
   // followed by the collapse/expand chevron.
-  const barChildren = [
-    jsx("div", {
-      className: "t3-np-tabs",
-      role: "tablist",
-      children: [
-        jsx("button", {
+  // In degraded-only mode (Momento down, no cached items, no host approvals), render a single
+  // compact rounded pill bar with status dot, muted label, inline Retry, and inline voice dock.
+  const voiceDockNode = jsx("div", {
+    ref: voiceDockRef,
+    className: "t3-composer-voice-dock t3-np-voice-dock",
+    "data-t3-voice-dock-slot": chatKey ?? "",
+    "data-t3-native-voice-dock": "true",
+    "data-voice-dock-active": voiceDockActive ? "true" : "false",
+    "data-transcript-open": voiceDockActive && transcriptOpen ? "true" : "false",
+    tabIndex: voiceDockActive ? 0 : undefined,
+    "aria-expanded": voiceDockActive ? transcriptOpen : undefined,
+    "aria-label": voiceDockActive ? "Toggle live voice transcript" : undefined,
+    title: voiceDockActive ? (transcriptOpen ? "Hide live transcript" : "Click to show live transcript") : undefined,
+    onKeyDown: onVoiceDockKeyDown,
+  }, "inline-voice-dock");
+
+  const barChildren = isDegradedOnly
+    ? [
+      jsx("div", {
+        className: "t3-np-degraded-status",
+        role: "status",
+        "data-t3-pill-load-error": "true",
+        children: [
+          jsx("span", { className: "t3-np-degraded-dot", "aria-hidden": "true" }, "dot"),
+          jsx("span", { className: "t3-np-degraded-label", title: loadError, children: "Momento unavailable" }, "lbl"),
+          jsx("button", {
+            type: "button",
+            className: "t3-np-link-btn t3-np-retry-btn t3-np-inline-retry",
+            "data-t3-pill-retry": "true",
+            onClick: handleRetryLoad,
+            children: "Retry",
+          }, "retry"),
+        ],
+      }, "degraded-status"),
+      voiceDockNode,
+    ]
+    : [
+      jsx("div", {
+        className: "t3-np-tabs",
+        role: "tablist",
+        children: [
+          ...(!isMomentoUnavailable
+            ? [
+              jsx("button", {
+                type: "button",
+                role: "tab",
+                className: `t3-np-chip${effectiveExpanded && effectiveTab === "own" ? " is-active" : ""}`,
+                "data-t3-pill-tab": "own",
+                "aria-selected": effectiveExpanded && effectiveTab === "own" ? "true" : "false",
+                onClick: (event) => handleSelectTab("own", event),
+                children: [
+                  jsx("span", { className: "t3-np-chip-label", children: "Active" }, "lbl"),
+                  jsx("span", { className: "t3-np-chip-count", children: String(activeCount) }, "cnt"),
+                ],
+              }, "tab-own"),
+              jsx("button", {
+                type: "button",
+                role: "tab",
+                className: `t3-np-chip${effectiveExpanded && effectiveTab === "waiting" ? " is-active" : ""}`,
+                "data-t3-pill-tab": "waiting",
+                "aria-selected": effectiveExpanded && effectiveTab === "waiting" ? "true" : "false",
+                onClick: (event) => handleSelectTab("waiting", event),
+                children: [
+                  jsx("span", { className: "t3-np-chip-label", children: "Waiting" }, "lbl"),
+                  jsx("span", { className: "t3-np-chip-count", children: String(waitingCount) }, "cnt"),
+                ],
+              }, "tab-waiting"),
+              jsx("button", {
+                type: "button",
+                role: "tab",
+                className: `t3-np-chip${questionCount > 0 ? " has-items" : ""}${effectiveExpanded && effectiveTab === "input" ? " is-active" : ""}`,
+                "data-t3-pill-tab": "input",
+                "aria-selected": effectiveExpanded && effectiveTab === "input" ? "true" : "false",
+                onClick: (event) => handleSelectTab("input", event),
+                children: [
+                  jsx("span", { className: "t3-np-chip-label", children: "Questions" }, "lbl"),
+                  jsx("span", { className: "t3-np-chip-count", children: String(questionCount) }, "cnt"),
+                ],
+              }, "tab-input"),
+            ]
+            : []),
+          jsx("button", {
+            type: "button",
+            role: "tab",
+            className: `t3-np-chip t3-np-chip-approval${approvalCount > 0 ? " is-amber" : ""}${effectiveExpanded && effectiveTab === "approval" ? " is-active" : ""}`,
+            "data-t3-pill-tab": "approval",
+            "data-t3-pill-approval-amber": approvalCount > 0 ? "true" : "false",
+            "aria-selected": effectiveExpanded && effectiveTab === "approval" ? "true" : "false",
+            onClick: (event) => handleSelectTab("approval", event),
+            children: [
+              jsx("span", { className: "t3-np-chip-label", children: "Approvals" }, "lbl"),
+              jsx("span", { className: "t3-np-chip-count", children: String(approvalCount) }, "cnt"),
+            ],
+          }, "tab-approval"),
+        ],
+      }, "pill-tabs"),
+      ...(isMomentoUnavailable
+        ? [jsx("button", {
           type: "button",
-          role: "tab",
-          className: `t3-np-chip${expanded && effectiveTab === "own" ? " is-active" : ""}`,
-          "data-t3-pill-tab": "own",
-          "aria-selected": expanded && effectiveTab === "own" ? "true" : "false",
-          onClick: (event) => handleSelectTab("own", event),
-          children: [
-            jsx("span", { className: "t3-np-chip-label", children: "Active" }, "lbl"),
-            jsx("span", { className: "t3-np-chip-count", children: String(activeCount) }, "cnt"),
-          ],
-        }, "tab-own"),
-        jsx("button", {
-          type: "button",
-          role: "tab",
-          className: `t3-np-chip${expanded && effectiveTab === "waiting" ? " is-active" : ""}`,
-          "data-t3-pill-tab": "waiting",
-          "aria-selected": expanded && effectiveTab === "waiting" ? "true" : "false",
-          onClick: (event) => handleSelectTab("waiting", event),
-          children: [
-            jsx("span", { className: "t3-np-chip-label", children: "Waiting" }, "lbl"),
-            jsx("span", { className: "t3-np-chip-count", children: String(waitingCount) }, "cnt"),
-          ],
-        }, "tab-waiting"),
-        jsx("button", {
-          type: "button",
-          role: "tab",
-          className: `t3-np-chip${questionCount > 0 ? " has-items" : ""}${expanded && effectiveTab === "input" ? " is-active" : ""}`,
-          "data-t3-pill-tab": "input",
-          "aria-selected": expanded && effectiveTab === "input" ? "true" : "false",
-          onClick: (event) => handleSelectTab("input", event),
-          children: [
-            jsx("span", { className: "t3-np-chip-label", children: "Questions" }, "lbl"),
-            jsx("span", { className: "t3-np-chip-count", children: String(questionCount) }, "cnt"),
-          ],
-        }, "tab-input"),
-        jsx("button", {
-          type: "button",
-          role: "tab",
-          className: `t3-np-chip t3-np-chip-approval${approvalCount > 0 ? " is-amber" : ""}${expanded && effectiveTab === "approval" ? " is-active" : ""}`,
-          "data-t3-pill-tab": "approval",
-          "data-t3-pill-approval-amber": approvalCount > 0 ? "true" : "false",
-          "aria-selected": expanded && effectiveTab === "approval" ? "true" : "false",
-          onClick: (event) => handleSelectTab("approval", event),
-          children: [
-            jsx("span", { className: "t3-np-chip-label", children: "Approvals" }, "lbl"),
-            jsx("span", { className: "t3-np-chip-count", children: String(approvalCount) }, "cnt"),
-          ],
-        }, "tab-approval"),
-      ],
-    }, "pill-tabs"),
-    // Inline compact native voice dock: ALWAYS directly right of the yellow Approvals button
-    // and directly left of the collapse/expand chevron, in BOTH collapsed and expanded states.
-    jsx("div", {
-      ref: voiceDockRef,
-      className: "t3-composer-voice-dock t3-np-voice-dock",
-      "data-t3-voice-dock-slot": chatKey ?? "",
-      "data-t3-native-voice-dock": "true",
-      "data-voice-dock-active": voiceDockActive ? "true" : "false",
-      "data-transcript-open": voiceDockActive && transcriptOpen ? "true" : "false",
-      tabIndex: voiceDockActive ? 0 : undefined,
-      "aria-expanded": voiceDockActive ? transcriptOpen : undefined,
-      "aria-label": voiceDockActive ? "Toggle live voice transcript" : undefined,
-      title: voiceDockActive ? (transcriptOpen ? "Hide live transcript" : "Click to show live transcript") : undefined,
-      onKeyDown: onVoiceDockKeyDown,
-    }, "inline-voice-dock"),
-    jsx("button", {
-      type: "button",
-      className: "t3-np-chevron",
-      "data-t3-pill-toggle": "true",
-      "aria-expanded": expanded ? "true" : "false",
-      "aria-label": expanded ? "Collapse pill" : "Expand pill",
-      title: expanded ? "Collapse" : "Expand",
-      onClick: handleToggleExpanded,
-      children: expanded ? "▾" : "▴",
-    }, "pill-chevron"),
-  ];
+          className: "t3-np-link-btn t3-np-retry-btn t3-np-inline-retry",
+          "data-t3-pill-load-error": "true",
+          "data-t3-pill-retry": "true",
+          title: `Momento unavailable: ${loadError}`,
+          onClick: handleRetryLoad,
+          children: "Retry Momento",
+        }, "inline-retry-momento")]
+        : []),
+      // Inline compact native voice dock: ALWAYS directly right of the yellow Approvals button
+      // and directly left of the collapse/expand chevron, in BOTH collapsed and expanded states.
+      voiceDockNode,
+      jsx("button", {
+        type: "button",
+        className: "t3-np-chevron",
+        "data-t3-pill-toggle": "true",
+        "aria-expanded": effectiveExpanded ? "true" : "false",
+        "aria-label": effectiveExpanded ? "Collapse pill" : "Expand pill",
+        title: effectiveExpanded ? "Collapse" : "Expand",
+        onClick: handleToggleExpanded,
+        children: effectiveExpanded ? "▾" : "▴",
+      }, "pill-chevron"),
+    ];
 
   return jsx("div", {
-    className: `t3-native-bottom-pill${expanded ? " is-expanded" : " is-collapsed"}`,
+    className: `t3-native-bottom-pill${effectiveExpanded ? " is-expanded" : " is-collapsed"}`,
     "data-t3-native-bottom-pill": "true",
     "data-t3-pill-widget-id": widgetId,
     "data-t3-pill-scope": scope,
-    "data-expanded": expanded ? "true" : "false",
+    "data-expanded": effectiveExpanded ? "true" : "false",
     "data-voice-dock-active": voiceDockActive ? "true" : "false",
     onClick: handleContainerStopPropagation,
     onKeyDown: handleContainerKeyDown,
     onKeyUp: handleContainerStopPropagation,
     children: [
-      ...(loadError
+      ...(loadError && hasMomentoItems
         ? [jsx("div", {
           className: "t3-np-load-error",
           role: "status",
           "data-t3-pill-load-error": "true",
           children: [
-            jsx("span", { className: "t3-np-load-error-text", title: loadError, children: `Momento unavailable: ${loadError}` }, "err-txt"),
+            jsx("span", { className: "t3-np-load-error-text", title: loadError, children: "Momento sync paused" }, "err-txt"),
             jsx("button", {
               type: "button",
               className: "t3-np-link-btn t3-np-retry-btn",
@@ -1355,7 +1399,7 @@ export function NativeBottomPill({
           ],
         }, "pill-load-error")]
         : []),
-      ...(expanded
+      ...(effectiveExpanded
         ? [jsx("div", {
           className: "t3-np-popover",
           "data-t3-pill-popover": "true",
@@ -1364,8 +1408,9 @@ export function NativeBottomPill({
         }, "pill-popover")]
         : []),
       jsx("div", {
-        className: "t3-np-bar",
+        className: `t3-np-bar${isDegradedOnly ? " is-degraded" : ""}`,
         "data-t3-pill-bar": "true",
+        "data-t3-pill-degraded": isDegradedOnly ? "true" : undefined,
         children: barChildren,
       }, "pill-bar"),
     ],
