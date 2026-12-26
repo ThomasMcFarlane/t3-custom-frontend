@@ -160,23 +160,37 @@
   background: var(--tl-blue);
 }
 
-.tl-marks:is(:hover, :focus-within) .tl-src[data-state="new"],
+.tl-marks:focus-within .tl-src[data-state="new"],
 .tl-rail.is-hovered .tl-src[data-state="new"] {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
 }
 
-.tl-marks:is(:hover, :focus-within) .tl-src[data-state="seen"],
+.tl-marks:focus-within .tl-src[data-state="seen"],
 .tl-rail.is-hovered .tl-src[data-state="seen"] {
   opacity: 0.92;
   visibility: visible;
   pointer-events: auto;
 }
 
-.tl-marks .tl-src:hover {
-  opacity: 1;
-  transform: scale(1.12);
+@media (hover: hover) {
+  .tl-marks:hover .tl-src[data-state="new"] {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  .tl-marks:hover .tl-src[data-state="seen"] {
+    opacity: 0.92;
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  .tl-marks .tl-src:hover {
+    opacity: 1;
+    transform: scale(1.12);
+  }
 }
 
 /* Frosted hover popover, clamped vertically inside the rail. */

@@ -735,18 +735,21 @@ export function mapT3RowsToRailEntries({
   }
 
   // Priority 4: Widget-attention sync upgrades only the latest matching entry per
-  // sourceId to `needs`, so project-level needs_input never turns every historical
-  // mention of a project into a duplicate unhovered icon. Explicit per-item `needs`
-  // markers from Priority 1 are always preserved verbatim.
+  // sourceId to `needs`, and only when that sourceId has no explicit `needs` turn.
+  // Explicit per-item `needs` markers from Priority 1 are always preserved verbatim.
   if (includeIcons && needsIds && needsIds.size > 0) {
+    const sourcesWithExplicitNeeds = new Set();
     const latestEntryBySource = new Map();
     for (let i = 0; i < entries.length; i++) {
       const src = entries[i].source;
-      if (src?.sourceId) {
-        latestEntryBySource.set(src.sourceId, i);
+      if (!src?.sourceId) continue;
+      if (src.state === "needs") {
+        sourcesWithExplicitNeeds.add(src.sourceId);
       }
+      latestEntryBySource.set(src.sourceId, i);
     }
-    for (const entryIndex of latestEntryBySource.values()) {
+    for (const [sourceId, entryIndex] of latestEntryBySource.entries()) {
+      if (sourcesWithExplicitNeeds.has(sourceId)) continue;
       const entry = entries[entryIndex];
       if (!entry.source || entry.source.state === "needs") continue;
       entry.source = applyNeedsAttentionOverride(entry.source, needsIds);
@@ -1195,7 +1198,7 @@ export function T3TranscriptRail({
           const seenSet = getSeenSet(threadKey);
           for (const sourceId of newlySeen) {
             seenSet.add(sourceId);
-            view.updateSourceState(sourceId, "seen");
+            view.updateSourceState(sourceId, "seen", { fromState: "new" });
           }
         }
       }

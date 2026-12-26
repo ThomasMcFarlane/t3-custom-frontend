@@ -321,11 +321,23 @@ export function createTranscriptRailView({
     if (!drag?.moved) showPreview(-1);
   }
 
+  function clearDrag() {
+    if (!drag) return;
+    drag = null;
+    container.classList.remove("is-timeline-scrubbing");
+  }
+
   function handlePointerDown(event) {
     if (event.pointerType !== "touch" || !event.isPrimary) return;
     const targetTick = event.target?.closest?.(".tl-tick");
     if (!targetTick) return;
-    drag = { id: event.pointerId, y: event.clientY, moved: false, lastIndex: -1 };
+    drag = {
+      id: event.pointerId,
+      y: event.clientY,
+      moved: false,
+      lastIndex: -1,
+      target: targetTick,
+    };
     targetTick.setPointerCapture?.(event.pointerId);
     container.classList.add("is-timeline-scrubbing");
   }
@@ -362,10 +374,9 @@ export function createTranscriptRailView({
       marks.addEventListener("click", suppress, { capture: true, once: true });
       windowImpl?.setTimeout?.(() => marks.removeEventListener("click", suppress, true), 350);
     }
-    drag = null;
+    clearDrag();
     syncHoverState();
     showPreview(-1);
-    container.classList.remove("is-timeline-scrubbing");
   }
 
   function handleWheel(event) {
@@ -420,6 +431,8 @@ export function createTranscriptRailView({
     marks.style.setProperty("--tl-intervals", String(Math.max(1, intervals)));
 
     if (turns.length < 2) {
+      clearDrag();
+      isFocusWithin = false;
       showPreview(-1);
       for (const tick of ticks) tick.remove();
       for (const entry of srcIconEntries.values()) entry.el.remove();
@@ -455,6 +468,7 @@ export function createTranscriptRailView({
         showPreview(previewIndex, { force: true });
       }
     } else {
+      clearDrag();
       showPreview(-1);
       for (const tick of ticks) tick.remove();
       ticks = [];
@@ -620,6 +634,13 @@ export function createTranscriptRailView({
     if (!sameTickStructure && restoreFocusIndex >= 0 && ticks[restoreFocusIndex]) {
       ticks[restoreFocusIndex].focus?.({ preventScroll: true });
     }
+    const hasFocus = Boolean(
+      documentImpl.activeElement && rail.contains(documentImpl.activeElement),
+    );
+    if (isFocusWithin !== hasFocus) {
+      isFocusWithin = hasFocus;
+      syncHoverState();
+    }
   }
 
   function updateBand({ bandStart: nextStart, bandEnd: nextEnd, activeIndex: nextActive }) {
@@ -653,11 +674,12 @@ export function createTranscriptRailView({
     activeIndex = nextActive;
   }
 
-  function updateSourceState(sourceId, nextState) {
+  function updateSourceState(sourceId, nextState, { fromState = null } = {}) {
     if (destroyed) return;
     for (let i = 0; i < model.srcTurns.length; i++) {
       const turn = model.srcTurns[i];
       if (turn.source?.sourceId !== sourceId) continue;
+      if (fromState != null && turn.source.state !== fromState) continue;
       turn.source.state = nextState;
       if (srcIcons[i]) {
         srcIcons[i].dataset.state = nextState;
