@@ -192,7 +192,9 @@ export function buildRailModel(rawEntries, seenIds = new Set()) {
     }
   }
 
-  // Deduplicate source markers: only the latest turn per sourceId keeps a project badge.
+  // Deduplicate non-action source markers: keep every `needs` marker (allowing multiple
+  // per project) plus the single latest turn per sourceId (without duplicating when the
+  // latest turn is already `needs`).
   const latestBySource = new Map();
   for (let i = 0; i < rawTurns.length; i++) {
     const src = rawTurns[i].source;
@@ -202,7 +204,12 @@ export function buildRailModel(rawEntries, seenIds = new Set()) {
   const turns = rawTurns.map((turn, index) => {
     if (turn.source) {
       const isLatest = latestBySource.get(turn.source.sourceId) === index;
-      if (!isLatest) {
+      const effectiveState =
+        turn.source.state === "new" && seenSet.has(turn.source.sourceId)
+          ? "seen"
+          : turn.source.state;
+      const isNeeds = effectiveState === "needs";
+      if (!isLatest && !isNeeds) {
         return {
           index,
           id: turn.id,
@@ -214,10 +221,6 @@ export function buildRailModel(rawEntries, seenIds = new Set()) {
           source: null,
         };
       }
-      const effectiveState =
-        turn.source.state === "new" && seenSet.has(turn.source.sourceId)
-          ? "seen"
-          : turn.source.state;
       return {
         index,
         id: turn.id,
@@ -229,6 +232,7 @@ export function buildRailModel(rawEntries, seenIds = new Set()) {
         source: {
           ...turn.source,
           state: effectiveState,
+          isLatest,
         },
       };
     }
