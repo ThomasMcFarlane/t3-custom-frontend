@@ -89,7 +89,7 @@ def patch_preload_helper_reload(code: str) -> str:
     )
     replacement = (
         f"function {trigger_fn}(trialPayload){{"
-        f"const trialRes=trialGuardedReload(()=>({reload_once_fn}(void 0,void 0,trialPayload)?({state_var}.reloadScheduled=!0,!0):!1),{{reason:`vite:preloadError`}});"
+        f"const trialRes=trialGuardedReload(()=>({reload_once_fn}(void 0,void 0,trialPayload)?({state_var}.reloadScheduled=!0,!0):!1),{{reason:`vite:preloadError`,autoReload:!1}});"
         f"return Boolean(trialRes.reloaded&&trialRes.result)}}"
         f"function {install_fn}(){{"
         f"trialGetSharedReloadGuard();"
@@ -121,7 +121,7 @@ def patch_router_lazy_reload(code: str) -> str:
         f"sessionStorage.getItem({key_var})||(sessionStorage.setItem({key_var},`1`),{should_reload_var}=!0)}}}}),{promise_var}),"
         f"{comp_var}=function({props_var}){{"
         f"if({should_reload_var}){{"
-        f"const trialRes=trialGuardedReload(()=>{{window.location.reload();return!0}},{{reason:`tanstack-router-reload`}});"
+        f"const trialRes=trialGuardedReload(()=>{{window.location.reload();return!0}},{{reason:`tanstack-router-reload`,autoReload:!1}});"
         f"if(trialRes.reloaded||trialRes.deferred)throw new Promise(()=>{{}});}}"
     )
     return code[: match.start()] + replacement + code[match.end() :]

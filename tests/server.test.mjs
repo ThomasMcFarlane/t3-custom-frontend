@@ -117,6 +117,36 @@ async function withServer(extraEnv, run) {
   }
 }
 
+test("GET /t3-infinity-version.json returns signed 200 with instance hash", async () => {
+  await withServer(() => ({}), async ({ baseUrl, publicKey }) => {
+    const challenge = "aabbccddeeff00112233445566778899";
+    const res = await fetch(`${baseUrl}/t3-infinity-version.json`, {
+      headers: { [challengeHeader]: challenge },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "application/json; charset=utf-8");
+    assert.equal(res.headers.get("cache-control"), "no-store");
+
+    const bodyText = await res.text();
+    const parsed = JSON.parse(bodyText);
+    const instance = res.headers.get(challengeHeader);
+    assert.equal(parsed.version, instance);
+    assert.match(parsed.version, /^[a-f0-9]{64}$/);
+
+    const sig = Buffer.from(res.headers.get(proofHeader), "base64url");
+    const bodyDigest = createHash("sha256").update(bodyText, "utf8").digest("hex");
+    assert.equal(
+      verify(
+        null,
+        proof(challenge, instance, "/t3-infinity-version.json", 200, "application/json; charset=utf-8", bodyDigest),
+        publicKey,
+        sig,
+      ),
+      true,
+    );
+  });
+});
+
 test("GET /t3-infinity-config.json returns signed 200 empty defaultWidgets when unconfigured", async () => {
   await withServer(() => ({}), async ({ baseUrl, publicKey }) => {
     const challenge = "11223344556677889900aabbccddeeff";

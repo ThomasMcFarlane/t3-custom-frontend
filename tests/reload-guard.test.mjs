@@ -237,7 +237,41 @@ test("voice-reconnect tracks active and retryable voice sessions globally", () =
   resetTrackedVoiceSessionsForTests();
 });
 
-test("reload guard allows immediate reload when idle", () => {
+test("reload guard never auto-reloads by default even when idle and shows popup", () => {
+  const { documentImpl, windowImpl, body } = makeFakeDom();
+  const clock = makeFakeClock();
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+    idleReloadDelayMs: 2000,
+    pollIntervalMs: 500,
+    ...clock,
+  });
+  guard.install();
+
+  let ran = 0;
+  const res = guard.requestReload(() => {
+    ran += 1;
+    return true;
+  });
+  assert.equal(res.reloaded, false);
+  assert.equal(res.deferred, true);
+  assert.equal(res.blockReason, null);
+  assert.equal(ran, 0);
+  assert.equal(body.children.length, 1);
+  assert.equal(body.children[0].id, RELOAD_BANNER_ID);
+  assert.equal(body.children[0].children[0].children[0].textContent, "New version available");
+  assert.equal(body.children[0].children[1].children[0].textContent, "Reload");
+
+  // Even after a long idle period, no automatic reload occurs.
+  clock.advance(60_000);
+  assert.equal(ran, 0);
+  assert.equal(body.children.length, 1);
+  guard.uninstall();
+});
+
+test("reload guard still supports explicit autoReload opt-in", () => {
   const { documentImpl, windowImpl, body } = makeFakeDom();
   const clock = makeFakeClock();
   const guard = createReloadGuard({
@@ -252,7 +286,7 @@ test("reload guard allows immediate reload when idle", () => {
   const res = guard.requestReload(() => {
     ran += 1;
     return true;
-  });
+  }, { autoReload: true });
   assert.equal(res.reloaded, true);
   assert.equal(res.deferred, false);
   assert.equal(ran, 1);
@@ -260,7 +294,7 @@ test("reload guard allows immediate reload when idle", () => {
   guard.uninstall();
 });
 
-test("reload guard defers reload while voice input is active and reloads after quiet grace period", () => {
+test("reload guard defers reload while voice input is active and reloads after quiet grace period when autoReload is enabled", () => {
   const { documentImpl, windowImpl, body } = makeFakeDom();
   const clock = makeFakeClock();
   let voiceActive = true;
@@ -278,7 +312,7 @@ test("reload guard defers reload while voice input is active and reloads after q
   const res = guard.requestReload(() => {
     ran += 1;
     return true;
-  });
+  }, { autoReload: true });
   assert.equal(res.reloaded, false);
   assert.equal(res.deferred, true);
   assert.equal(res.blockReason, "voice");
@@ -300,7 +334,7 @@ test("reload guard defers reload while voice input is active and reloads after q
   guard.uninstall();
 });
 
-test("reload guard defers reload when composer has unsent text and cancels grace timer if typing resumes", () => {
+test("reload guard defers reload when composer has unsent text and cancels grace timer if typing resumes when autoReload is enabled", () => {
   const composer = makeFakeElement({
     tagName: "DIV",
     isContentEditable: true,
@@ -328,7 +362,7 @@ test("reload guard defers reload when composer has unsent text and cancels grace
   const res = guard.requestReload(() => {
     ran += 1;
     return true;
-  });
+  }, { autoReload: true });
   assert.equal(res.deferred, true);
   assert.equal(res.blockReason, "draft");
   assert.equal(ran, 0);
@@ -466,8 +500,9 @@ test("editor and voice DOM helpers ignore zero-width spaces, hidden editors, and
 
 test("reload-guard.css constrains banner width and wrapping for desktop and 360px mobile", () => {
   const css = readFileSync(new URL("../src/reload-guard.css", import.meta.url), "utf8");
-  assert.match(css, /max-width:\s*min\(420px,\s*calc\(100vw - 32px\)\)/);
+  assert.match(css, /max-width:\s*min\(380px,\s*calc\(100vw - 32px\)\)/);
   assert.match(css, /min-width:\s*0/);
+  assert.match(css, /overflow-x:\s*clip/);
   assert.match(css, /overflow-wrap:\s*anywhere/);
   assert.match(css, /@media\s*\(max-width:\s*480px\)/);
 });
@@ -508,7 +543,7 @@ test("xterm helper textarea and non-composer controls inside split panes never t
   const res = guard.requestReload(() => {
     ran += 1;
     return true;
-  });
+  }, { autoReload: true });
   assert.equal(res.reloaded, true);
   assert.equal(ran, 1);
   guard.uninstall();
@@ -622,4 +657,66 @@ test("mo-9lgv8c: allowChunkReload enforces cooldown, deduplicates same failing c
     false,
   );
   assert.equal(reloads, 2);
+});
+
+test("mo-nfr1m4: version check shows popup once per new deploy, respects dismiss until newer version, and never auto-reloads", async () => {
+  const { documentImpl, windowImpl, body } = makeFakeDom();
+  const clock = makeFakeClock(10_000);
+  let remoteVersion = "v1";
+  const guard = createReloadGuard({
+    windowImpl,
+    documentImpl,
+    isVoiceActive: () => false,
+    fetchImpl: async () => ({
+      ok: true,
+      async json() {
+        return { version: remoteVersion };
+      },
+    }),
+    ...clock,
+  });
+  guard.install();
+
+  // First check records baseline without showing popup.
+  const first = await guard.checkForNewVersion({ force: true });
+  assert.equal(first.changed, false);
+  assert.equal(body.children.length, 0);
+
+  // Same version does not show popup.
+  clock.advance(60_000);
+  const same = await guard.checkForNewVersion();
+  assert.equal(same.changed, false);
+  assert.equal(body.children.length, 0);
+
+  // New deploy v2 shows popup without reloading.
+  remoteVersion = "v2";
+  clock.advance(60_000);
+  const v2 = await guard.checkForNewVersion();
+  assert.equal(v2.changed, true);
+  assert.equal(body.children.length, 1);
+  assert.equal(windowImpl.reloadCount, 0);
+
+  // Advance clock -> still no auto-reload.
+  clock.advance(120_000);
+  assert.equal(windowImpl.reloadCount, 0);
+
+  // Dismiss v2 -> popup hides and stays hidden while v2 is active.
+  const dismissBtn = body.children[0].children[1].children[1];
+  dismissBtn.click();
+  assert.equal(body.children.length, 0);
+  const v2Again = await guard.checkForNewVersion({ force: true });
+  assert.equal(v2Again.dismissed, true);
+  assert.equal(body.children.length, 0);
+
+  // Newer deploy v3 shows popup again; clicking Reload triggers location.reload.
+  remoteVersion = "v3";
+  clock.advance(60_000);
+  const v3 = await guard.checkForNewVersion();
+  assert.equal(v3.changed, true);
+  assert.equal(body.children.length, 1);
+  const reloadBtn = body.children[0].children[1].children[0];
+  reloadBtn.click();
+  assert.equal(windowImpl.reloadCount, 1);
+  assert.equal(body.children.length, 0);
+  guard.uninstall();
 });

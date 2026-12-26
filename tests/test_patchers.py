@@ -718,14 +718,14 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("trialAllowChunkReload(", patched_preload)
         self.assertIn("trialGetSharedReloadGuard();", patched_preload)
         self.assertIn("trialGuardedReload(", patched_preload)
-        self.assertIn("reason:`vite:preloadError`", patched_preload)
+        self.assertIn("reason:`vite:preloadError`,autoReload:!1", patched_preload)
         self.assertIn("return Boolean(trialRes.reloaded&&trialRes.result)", patched_preload)
         self.assertIn("return new Promise(()=>{})", patched_preload)
         self.assertNotIn("trialRes.deferred", patched_preload)
 
         patched_router = ns["ROUTER_IMPORTS"] + ns["patch_router_lazy_reload"](router_sample)
         self.assertIn("trialGuardedReload(", patched_router)
-        self.assertIn("reason:`tanstack-router-reload`", patched_router)
+        self.assertIn("reason:`tanstack-router-reload`,autoReload:!1", patched_router)
 
         # Duplicate anchor must fail fast
         with self.assertRaises(ValueError):
