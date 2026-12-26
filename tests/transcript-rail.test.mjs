@@ -1343,3 +1343,340 @@ test("mo-asfpqn: setModel reconciles .tl-src DOM nodes in place, skips identical
   view2.destroy();
   view.destroy();
 });
+
+test("mo-ihpa18: buildRailModel preserves duplicate needs markers and deduplicates non-action last mentions without overlapping latest needs", () => {
+  const entries = [
+    {
+      id: "ergon-old-seen",
+      rowIndex: 0,
+      role: "anchor",
+      source: { sourceId: "ergon", label: "Ergon", state: "seen", summary: "Old info" },
+    },
+    {
+      id: "ergon-needs-1",
+      rowIndex: 1,
+      role: "anchor",
+      source: { sourceId: "ergon", label: "Ergon", state: "needs", summary: "Approve step 1" },
+    },
+    {
+      id: "ergon-needs-2",
+      rowIndex: 2,
+      role: "anchor",
+      source: { sourceId: "ergon", label: "Ergon", state: "needs", summary: "Approve step 2" },
+    },
+    {
+      id: "ergon-latest-seen",
+      rowIndex: 3,
+      role: "anchor",
+      source: { sourceId: "ergon", label: "Ergon", state: "new", summary: "Latest status" },
+    },
+    {
+      id: "cluster-old-seen",
+      rowIndex: 4,
+      role: "anchor",
+      source: { sourceId: "cluster", label: "Cluster", state: "seen", summary: "Old cluster" },
+    },
+    {
+      id: "cluster-latest-needs",
+      rowIndex: 5,
+      role: "anchor",
+      source: { sourceId: "cluster", label: "Cluster", state: "needs", summary: "Latest needs action" },
+    },
+    {
+      id: "momento-old-seen",
+      rowIndex: 6,
+      role: "anchor",
+      source: { sourceId: "momento", label: "Momento", state: "seen", summary: "Earlier update" },
+    },
+    {
+      id: "momento-latest-seen",
+      rowIndex: 7,
+      role: "anchor",
+      source: { sourceId: "momento", label: "Momento", state: "seen", summary: "Latest update" },
+    },
+  ];
+
+  // Mark ergon as seen so ergon-latest-seen transitions new -> seen (needs must never downgrade).
+  const model = buildRailModel(entries, new Set(["ergon"]));
+  const ids = model.srcTurns.map((t) => `${t.id}:${t.source.sourceId}:${t.source.state}:latest=${t.source.isLatest}`);
+
+  assert.deepEqual(ids, [
+    "ergon-needs-1:ergon:needs:latest=false",
+    "ergon-needs-2:ergon:needs:latest=false",
+    "ergon-latest-seen:ergon:seen:latest=true",
+    "cluster-latest-needs:cluster:needs:latest=true",
+    "momento-latest-seen:momento:seen:latest=true",
+  ]);
+  // Verify cluster-latest-needs appears exactly once (no duplicate last-mention marker).
+  assert.equal(
+    model.srcTurns.filter((t) => t.source.sourceId === "cluster").length,
+    1,
+  );
+  // Verify ergon keeps both needs items + its separate latest mention.
+  assert.equal(
+    model.srcTurns.filter((t) => t.source.sourceId === "ergon" && t.source.state === "needs").length,
+    2,
+  );
+  assert.equal(
+    model.srcTurns.filter((t) => t.source.sourceId === "ergon" && t.source.isLatest).length,
+    1,
+  );
+});
+
+test("mo-ihpa18: mapT3RowsToRailEntries preserves multiple explicit needs markers and applies attention override only to latest row per source", () => {
+  const storage = createMemoryStorage();
+  const cache = createMarkerCache({ storage, storageKey: "test:mo-ihpa18" });
+  cache.set("hq0:inbox-1:r1", {
+    sourceId: "ergondev/ergon",
+    label: "Ergon",
+    state: "needs",
+    summary: "Explicit needs 1",
+    projectKey: "ergondev/ergon",
+  });
+  cache.set("hq0:inbox-1:r2", {
+    sourceId: "ergondev/ergon",
+    label: "Ergon",
+    state: "needs",
+    summary: "Explicit needs 2",
+    projectKey: "ergondev/ergon",
+  });
+
+  const projects = [
+    {
+      id: "proj-ergon",
+      environmentId: "hq0",
+      title: "Ergon",
+      workspaceRoot: "/repo/ergon",
+      repositoryIdentity: { nameWithOwner: "ergondev/ergon", slug: "ergon" },
+    },
+    {
+      id: "proj-fe",
+      environmentId: "hq0",
+      title: "t3-infinity",
+      workspaceRoot: "/repo/fe",
+      repositoryIdentity: { nameWithOwner: "ThomasMcFarlane/t3-infinity", slug: "t3-infinity" },
+    },
+  ];
+  const threadShells = [
+    { id: "inbox-1", environmentId: "hq0", title: "Inbox", projectId: "proj-ergon" },
+    { id: "t-fe", environmentId: "hq0", title: "FE task", projectId: "proj-fe" },
+  ];
+  const attentionEntries = [
+    { sourceId: "feed-fe", chatKey: "hq0:t-fe", threadId: "t-fe", state: "needs_input", count: 1 },
+  ];
+  const rows = [
+    { id: "r1", kind: "html-render", htmlRender: { attachmentId: "a1", title: "Ergon" } },
+    { id: "r2", kind: "html-render", htmlRender: { attachmentId: "a2", title: "Ergon" } },
+    { id: "r3", kind: "sent-message", text: "Earlier update on ThomasMcFarlane/t3-infinity" },
+    { id: "r4", kind: "sent-message", text: "Latest update on ThomasMcFarlane/t3-infinity" },
+  ];
+
+  const entries = mapT3RowsToRailEntries({
+    rows,
+    threadKey: "hq0:inbox-1",
+    includeIcons: true,
+    markerCache: cache,
+    projects,
+    threadShells,
+    attentionEntries,
+  });
+  const model = buildRailModel(entries);
+
+  // Both explicit needs markers for ergon survive.
+  const ergonNeeds = model.srcTurns.filter((t) => t.source.sourceId === "ergondev/ergon");
+  assert.equal(ergonNeeds.length, 2);
+  assert.equal(ergonNeeds[0].id, "r1");
+  assert.equal(ergonNeeds[1].id, "r2");
+
+  // Project-level attention override applies only to the latest row (r4) of t3-infinity, not r3.
+  const feTurns = model.srcTurns.filter((t) => t.source.sourceId === "ThomasMcFarlane/t3-infinity");
+  assert.equal(feTurns.length, 1);
+  assert.equal(feTurns[0].id, "r4");
+  assert.equal(feTurns[0].source.state, "needs");
+});
+
+test("mo-ihpa18: createTranscriptRailView toggles icon visibility across hover/focus/drag transitions and preserves duplicate icon nodes and clicks", () => {
+  function createFakeElement(tag) {
+    const attrs = new Map();
+    const classes = new Set();
+    const props = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: "",
+      hidden: false,
+      tabIndex: 0,
+      textContent: "",
+      innerHTML: "",
+      dataset: {},
+      children: [],
+      parentElement: null,
+      _listeners: new Map(),
+      style: {
+        top: "",
+        setProperty(k, v) { props.set(k, v); },
+        getPropertyValue(k) { return props.get(k) ?? ""; },
+      },
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (force) {
+            classes.add(c);
+          } else {
+            classes.delete(c);
+          }
+        },
+        contains(c) { return classes.has(c); },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      removeAttribute(k) { attrs.delete(k); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      append(...nodes) {
+        for (const node of nodes) {
+          if (!node) continue;
+          node.parentElement = el;
+          el.children.push(node);
+        }
+      },
+      contains(target) {
+        return target === el || el.children.some((c) => c.contains?.(target));
+      },
+      addEventListener(type, fn) {
+        const list = el._listeners.get(type) ?? [];
+        list.push(fn);
+        el._listeners.set(type, list);
+      },
+      removeEventListener(type, fn) {
+        const list = el._listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      matches() { return false; },
+      dispatch(type, event = {}) {
+        for (const fn of el._listeners.get(type) ?? []) fn(event);
+      },
+      remove() {
+        if (!el.parentElement) return;
+        const idx = el.parentElement.children.indexOf(el);
+        if (idx >= 0) el.parentElement.children.splice(idx, 1);
+        el.parentElement = null;
+      },
+      getBoundingClientRect() {
+        return { width: el._width ?? 0, height: el._height ?? 0, top: 0, bottom: el._height ?? 0 };
+      },
+      get firstElementChild() {
+        return el.children[0] ?? null;
+      },
+    };
+    return el;
+  }
+
+  const fakeDoc = {
+    activeElement: null,
+    defaultView: {},
+    createElement: (tag) => createFakeElement(tag),
+  };
+  const container = createFakeElement("div");
+  container._width = 960;
+  container.ownerDocument = fakeDoc;
+
+  const jumpedTo = [];
+  const view = createTranscriptRailView({
+    container,
+    documentImpl: fakeDoc,
+    windowImpl: {},
+    onJump: (_idx, turn) => jumpedTo.push(turn.id),
+    renderIcon: () => createFakeElement("svg"),
+  });
+  view.marks._height = 240;
+
+  const model = buildRailModel([
+    { id: "e1", rowIndex: 0, role: "anchor", source: { sourceId: "ergon", label: "Ergon", state: "needs", summary: "Need 1" } },
+    { id: "e2", rowIndex: 1, role: "anchor", source: { sourceId: "ergon", label: "Ergon", state: "needs", summary: "Need 2" } },
+    { id: "e3", rowIndex: 2, role: "anchor", source: { sourceId: "ergon", label: "Ergon", state: "seen", summary: "Latest Ergon" } },
+    { id: "m1", rowIndex: 3, role: "anchor", source: { sourceId: "momento", label: "Momento", state: "new", summary: "Latest Momento" } },
+  ]);
+  view.setModel(model);
+
+  const icons = view.marks.children.filter((c) => c.className === "tl-src");
+  assert.equal(icons.length, 4, "duplicate needs + latest mentions must each have their own DOM node");
+  assert.deepEqual(
+    icons.map((el) => el.dataset.turnId),
+    ["e1", "e2", "e3", "m1"],
+  );
+
+  // Unhovered state: ONLY `needs` icons visible.
+  assert.equal(view.rail.classList.contains("is-hovered"), false);
+  assert.equal(container.dataset.t3RailHovered, "false");
+  assert.deepEqual(
+    icons.map((el) => el.dataset.visible),
+    ["true", "true", "false", "false"],
+  );
+
+  // Pointer enter reveals last-mention icons alongside needs icons.
+  view.marks.dispatch("pointerenter", { pointerType: "mouse" });
+  assert.equal(view.rail.classList.contains("is-hovered"), true);
+  assert.equal(container.dataset.t3RailHovered, "true");
+  assert.deepEqual(
+    icons.map((el) => el.dataset.visible),
+    ["true", "true", "true", "true"],
+  );
+
+  // Click on duplicate needs icon and revealed last-mention icon both jump to the right turn.
+  icons[0].dispatch("click");
+  icons[1].dispatch("click");
+  icons[2].dispatch("click");
+  assert.deepEqual(jumpedTo, ["e1", "e2", "e3"]);
+
+  // Focus inside while pointer leaves keeps rail revealed until focus leaves.
+  view.marks.dispatch("focusin");
+  view.marks.dispatch("pointerleave");
+  assert.equal(view.rail.classList.contains("is-hovered"), true);
+  assert.deepEqual(
+    icons.map((el) => el.dataset.visible),
+    ["true", "true", "true", "true"],
+  );
+
+  // Focus leaves -> back to unhovered (only needs visible).
+  view.marks.dispatch("focusout", { relatedTarget: null });
+  assert.equal(view.rail.classList.contains("is-hovered"), false);
+  assert.equal(container.dataset.t3RailHovered, "false");
+  assert.deepEqual(
+    icons.map((el) => el.dataset.visible),
+    ["true", "true", "false", "false"],
+  );
+
+  // Dynamic state change via updateSourceState updates visibility immediately when unhovered.
+  view.updateSourceState("momento", "needs");
+  assert.equal(icons[3].dataset.visible, "true");
+  view.updateSourceState("momento", "seen");
+  assert.equal(icons[3].dataset.visible, "false");
+
+  // Pointer leave while NOT focused hides cleanly even if fired repeatedly.
+  view.marks.dispatch("pointerenter", { pointerType: "mouse" });
+  view.marks.dispatch("pointerleave");
+  view.marks.dispatch("pointerleave");
+  assert.equal(view.rail.classList.contains("is-hovered"), false);
+
+  // Touch pointerenter does not latch hover state.
+  view.marks.dispatch("pointerenter", { pointerType: "touch" });
+  assert.equal(view.rail.classList.contains("is-hovered"), false);
+
+  // CSS contract: non-action icons hidden at rest, revealed on hover/focus/.is-hovered, no top transition.
+  const css = readFileSync(new URL("../src/transcript-rail.css", import.meta.url), "utf8");
+  const srcRule = css.match(/\.tl-src\s*\{[^}]*\}/s)?.[0] ?? "";
+  assert.match(srcRule, /opacity:\s*0;/);
+  assert.match(srcRule, /visibility:\s*hidden;/);
+  assert.match(srcRule, /pointer-events:\s*none;/);
+  assert.doesNotMatch(srcRule, /transition:[^;]*\btop\b/);
+  assert.match(css, /\.tl-src\[data-state="needs"\]\s*\{[^}]*opacity:\s*1;[^}]*visibility:\s*visible;[^}]*pointer-events:\s*auto;/s);
+  assert.match(css, /\.tl-rail\.is-hovered\s+\.tl-src\[data-state="seen"\]/);
+  assert.match(css, /\.tl-rail\.is-hovered\s+\.tl-src\[data-state="new"\]/);
+
+  view.destroy();
+  assert.equal(container.dataset.t3RailHovered, undefined);
+});

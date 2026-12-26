@@ -681,8 +681,6 @@ export function mapT3RowsToRailEntries({
       }
 
       if (marker) {
-        // Priority 4: Widget-attention sync upgrades needs_input sources to `needs`.
-        marker = applyNeedsAttentionOverride(marker, needsIds);
         const resolvedIconUrl = resolveProjectIconUrl({
           source: marker,
           projectLookup,
@@ -733,6 +731,25 @@ export function mapT3RowsToRailEntries({
           source: null,
         });
       }
+    }
+  }
+
+  // Priority 4: Widget-attention sync upgrades only the latest matching entry per
+  // sourceId to `needs`, so project-level needs_input never turns every historical
+  // mention of a project into a duplicate unhovered icon. Explicit per-item `needs`
+  // markers from Priority 1 are always preserved verbatim.
+  if (includeIcons && needsIds && needsIds.size > 0) {
+    const latestEntryBySource = new Map();
+    for (let i = 0; i < entries.length; i++) {
+      const src = entries[i].source;
+      if (src?.sourceId) {
+        latestEntryBySource.set(src.sourceId, i);
+      }
+    }
+    for (const entryIndex of latestEntryBySource.values()) {
+      const entry = entries[entryIndex];
+      if (!entry.source || entry.source.state === "needs") continue;
+      entry.source = applyNeedsAttentionOverride(entry.source, needsIds);
     }
   }
 

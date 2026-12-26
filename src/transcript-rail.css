@@ -97,9 +97,9 @@
   --tl-scale: 0.667;
 }
 
-/* Project icons: 16x16px at left: 20px, pinned to the latest update per project.
-   All project icons stay visible at rest (seen slightly dimmed; needs/new at full opacity)
-   and brighten/scale on hover or focus. */
+/* Project icons: 16x16px at left: 20px.
+   At rest (unhovered), only `needs` icons stay visible (duplicates per project preserved).
+   Hovering or focusing the rail reveals the last mention of each project (`new`/`seen`). */
 .tl-src {
   position: absolute;
   left: 20px;
@@ -109,8 +109,10 @@
   display: grid;
   place-items: center;
   cursor: pointer;
-  opacity: 0.78;
-  transition: opacity 0.18s ease, transform 0.15s ease;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.15s ease, visibility 0.18s ease;
 }
 
 .tl-src::before {
@@ -140,9 +142,10 @@
   transition: opacity 0.18s ease;
 }
 
-.tl-src[data-state="needs"],
-.tl-src[data-state="new"] {
+.tl-src[data-state="needs"] {
   opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 .tl-src[data-state="needs"] > i {
@@ -157,8 +160,18 @@
   background: var(--tl-blue);
 }
 
-.tl-marks:is(:hover, :focus-within) .tl-src[data-state="seen"] {
+.tl-marks:is(:hover, :focus-within) .tl-src[data-state="new"],
+.tl-rail.is-hovered .tl-src[data-state="new"] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.tl-marks:is(:hover, :focus-within) .tl-src[data-state="seen"],
+.tl-rail.is-hovered .tl-src[data-state="seen"] {
   opacity: 0.92;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 .tl-marks .tl-src:hover {
