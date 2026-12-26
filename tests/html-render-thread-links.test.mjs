@@ -22,20 +22,39 @@ function extractInlineScriptSource(tag) {
 
 function createIframeBridgeHarness(
   scriptTag = HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT,
-  { withUpstreamGuest = false, locationHref = "blob:https://t3.example.com/11111111-2222-3333-4444-555555555555" } = {},
+  {
+    withUpstreamGuest = false,
+    locationHref = "blob:https://t3.example.com/11111111-2222-3333-4444-555555555555",
+    origin = "null",
+    topLevel = false,
+    elementsById = {},
+    elementsByName = {},
+  } = {},
 ) {
   const listeners = [];
   const posted = [];
   const attrs = new Map();
+  const scrollToCalls = [];
+  const revokedUrls = [];
+  const replacedUrls = [];
+  let stopCalls = 0;
+  let docCleared = false;
   let scrollIntoViewCalls = 0;
   let scrollIntoViewContained = false;
+  let lastScrolledElId = null;
+  let lastScrollBlock = null;
 
   const fakeParent = {
     postMessage(message, targetOrigin) {
       posted.push({ message: structuredClone(message), targetOrigin });
     },
   };
-  const fakeLocation = new URL(locationHref);
+  const parsedLoc = new URL(locationHref);
+  const fakeLocation = Object.assign(parsedLoc, {
+    replace(url) {
+      replacedUrls.push(url);
+    },
+  });
   const fakeDocEl = {
     dataset: {},
     setAttribute(name, val) {
@@ -46,19 +65,63 @@ function createIframeBridgeHarness(
     },
   };
   const fakeWindow = {
-    parent: fakeParent,
+    origin,
+    parent: topLevel ? null : fakeParent,
     location: fakeLocation,
+    scrollTo(x, y) {
+      scrollToCalls.push([x, y]);
+    },
+    stop() {
+      stopCalls += 1;
+    },
   };
+  fakeWindow.self = fakeWindow;
+  fakeWindow.top = topLevel ? fakeWindow : fakeParent;
+  if (topLevel) fakeWindow.parent = fakeWindow;
+
+  const makeTargetEl = (id) => ({
+    id,
+    scrollIntoView(opts) {
+      scrollIntoViewCalls += 1;
+      lastScrolledElId = id;
+      lastScrollBlock = opts?.block ?? null;
+      scrollIntoViewContained = opts?.block === "nearest";
+    },
+  });
+
   const fakeDocument = {
     documentElement: fakeDocEl,
     addEventListener(type, fn, capture) {
       listeners.push({ type, fn, capture });
     },
+    getElementById(id) {
+      return Object.prototype.hasOwnProperty.call(elementsById, id)
+        ? makeTargetEl(elementsById[id])
+        : null;
+    },
+    getElementsByName(name) {
+      return Object.prototype.hasOwnProperty.call(elementsByName, name)
+        ? [makeTargetEl(elementsByName[name])]
+        : [];
+    },
+    open() {},
+    write(html) {
+      if (html === "") docCleared = true;
+    },
+    close() {},
   };
+  const FakeURL = Object.assign(function FakeURL(...args) {
+    return new URL(...args);
+  }, {
+    revokeObjectURL(url) {
+      revokedUrls.push(url);
+    },
+  });
   const context = vm.createContext({
     window: fakeWindow,
     document: fakeDocument,
-    URL,
+    location: fakeLocation,
+    URL: FakeURL,
     URLSearchParams,
   });
   const source = extractInlineScriptSource(scriptTag);
@@ -164,10 +227,25 @@ function createIframeBridgeHarness(
       stopped,
       scrollIntoViewCalls,
       scrollIntoViewContained,
+      lastScrolledElId,
+      lastScrollBlock,
     };
   }
 
-  return { listeners, posted, fakeWindow, fakeDocEl, context, source, dispatchClick };
+  return {
+    listeners,
+    posted,
+    fakeWindow,
+    fakeDocEl,
+    context,
+    source,
+    scrollToCalls,
+    revokedUrls,
+    replacedUrls,
+    get stopCalls() { return stopCalls; },
+    get docCleared() { return docCleared; },
+    dispatchClick,
+  };
 }
 
 test("isT3ThreadSchemeHref matches only t3-thread:// scheme (case-insensitive, trimmed)", () => {
@@ -235,14 +313,59 @@ test("injectHtmlRenderThreadLinkBridge skips comments, raw-text tags, self-closi
   assert.ok(injectedSelfClose.startsWith("<script/>var s='<head>';</script><html><head>"));
   assert.ok(injectedSelfClose.includes(`<head>${HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT}</head>`));
 
-  // Nested <template>, <iframe>, and <noscript> subtrees must be skipped.
+  // Nested <template>, <iframe>, <noscript>, and <xmp> subtrees must be skipped.
   const inertSubtrees =
     "<template><head><template><head></head></template></head></template>"
     + "<iframe><head></head></iframe>"
     + "<noscript><head></head></noscript>"
+    + "<xmp><head></head></xmp>"
     + "<html><head><title>real</title></head><body>ok</body></html>";
   const injectedInert = injectHtmlRenderThreadLinkBridge(inertSubtrees);
   assert.ok(injectedInert.includes(`<head>${HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT}<title>real</title>`));
+});
+
+test("ui/open-link guard injects before any guest script and neutralises non-opaque / top-level loads", () => {
+  // With <!doctype html>: guard lands immediately after doctype, before <head> and any <script>.
+  const withDoctype = "<!doctype html><html><head><script>window.__ran=true;</script></head><body></body></html>";
+  const injectedDoctype = injectHtmlRenderThreadLinkBridge(withDoctype, { mode: "ui/open-link" });
+  assert.ok(
+    injectedDoctype.startsWith(`<!doctype html>${HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT}<html><head><script>`),
+  );
+  assert.equal(injectHtmlRenderThreadLinkBridge(injectedDoctype, { mode: "ui/open-link" }), injectedDoctype);
+
+  // Without <!doctype>: guard lands at offset 0, even before a leading <script> or <head>.
+  const noDoctype = "<script>window.__ran=true;</script><html><head></head><body></body></html>";
+  const injectedNoDoctype = injectHtmlRenderThreadLinkBridge(noDoctype, { mode: "ui/open-link" });
+  assert.ok(injectedNoDoctype.startsWith(`${HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT}<script>`));
+
+  // Leading HTML comment containing marker string cannot spoof idempotency.
+  const spoofed = "<!-- __t3ThreadLinkBridgeInstalled --><script>window.__ran=true;</script>";
+  const injectedSpoofed = injectHtmlRenderThreadLinkBridge(spoofed, { mode: "ui/open-link" });
+  assert.ok(injectedSpoofed.startsWith(HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT));
+
+  // Non-opaque origin ("https://t3.example.com") triggers full kill sequence and installs no listener.
+  const nonOpaque = createIframeBridgeHarness(HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT, {
+    locationHref: "blob:https://t3.example.com/non-opaque-1#t3-theme=dark",
+    origin: "https://t3.example.com",
+    topLevel: false,
+  });
+  assert.deepEqual(nonOpaque.revokedUrls, ["blob:https://t3.example.com/non-opaque-1"]);
+  assert.equal(nonOpaque.stopCalls, 1);
+  assert.deepEqual(nonOpaque.replacedUrls, ["about:blank"]);
+  assert.equal(nonOpaque.docCleared, true);
+  assert.equal(nonOpaque.listeners.length, 0);
+
+  // Top-level load (self === top) even with opaque origin triggers full kill sequence.
+  const topLevel = createIframeBridgeHarness(HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT, {
+    locationHref: "blob:https://t3.example.com/top-1#sec",
+    origin: "null",
+    topLevel: true,
+  });
+  assert.deepEqual(topLevel.revokedUrls, ["blob:https://t3.example.com/top-1"]);
+  assert.equal(topLevel.stopCalls, 1);
+  assert.deepEqual(topLevel.replacedUrls, ["about:blank"]);
+  assert.equal(topLevel.docCleared, true);
+  assert.equal(topLevel.listeners.length, 0);
 });
 
 test("regression: blob URL + fragment preserves all 5 upstream html_render guest behaviours", async () => {
@@ -285,6 +408,10 @@ test("regression: blob URL + fragment preserves all 5 upstream html_render guest
   const harness = createIframeBridgeHarness(HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT, {
     withUpstreamGuest: true,
     locationHref: result.url,
+    origin: "null",
+    topLevel: false,
+    elementsById: { sec: "sec", "my section": "my section" },
+    elementsByName: { legacy: "legacy" },
   });
 
   // 1. #t3-theme=dark applies theme on first paint.
@@ -293,10 +420,30 @@ test("regression: blob URL + fragment preserves all 5 upstream html_render guest
   assert.equal(harness.context.window.__t3ContainScroll, true);
   assert.equal(harness.context.window.__t3InertLinks, true);
 
-  // 3. Clicking #sec stays in-page with contained scroll and does NOT post ui/open-link.
+  // 3. Clicking #sec, #top, #, decoded id, [name], and same-blob full URL scrolls in-page
+  //    in capture phase (working even when Firefox blocks fragment nav on sandboxed blob:).
   const anchorRes = harness.dispatchClick({ href: "#sec" });
+  assert.equal(anchorRes.prevented, true);
+  assert.equal(anchorRes.stopped, true);
   assert.equal(anchorRes.scrollIntoViewCalls, 1);
-  assert.equal(anchorRes.scrollIntoViewContained, true);
+  assert.equal(anchorRes.lastScrolledElId, "sec");
+  assert.equal(anchorRes.lastScrollBlock, "start");
+  assert.equal(harness.posted.length, 0);
+
+  const decodedRes = harness.dispatchClick({ href: "#my%20section" });
+  assert.equal(decodedRes.lastScrolledElId, "my section");
+  const namedRes = harness.dispatchClick({ href: "#legacy" });
+  assert.equal(namedRes.lastScrolledElId, "legacy");
+  const fullBlobRes = harness.dispatchClick({ href: `${result.blobUrl}#sec` });
+  assert.equal(fullBlobRes.prevented, true);
+  assert.equal(fullBlobRes.lastScrolledElId, "sec");
+
+  const topRes = harness.dispatchClick({ href: "#top" });
+  assert.equal(topRes.prevented, true);
+  assert.equal(topRes.stopped, true);
+  const hashOnlyRes = harness.dispatchClick({ href: "#" });
+  assert.equal(hashOnlyRes.prevented, true);
+  assert.deepEqual(harness.scrollToCalls, [[0, 0], [0, 0]]);
   assert.equal(harness.posted.length, 0);
 
   // 4. #t3-inert-links blocks mailto: and unsafe schemes without posting.

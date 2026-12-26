@@ -12,11 +12,55 @@ export function isT3ThreadSchemeHref(rawHref) {
 }
 
 function buildBridgeScript(mode) {
-  const postExpr = mode === "ui/open-link"
+  const isOpenLink = mode === "ui/open-link";
+  const postExpr = isOpenLink
     ? 'window.parent.postMessage({jsonrpc:"2.0",id:"t3-thread-link-"+(++seq),method:"ui/open-link",params:{url:trimmed,metaKey:Boolean(e.metaKey),ctrlKey:Boolean(e.ctrlKey)}},"*")'
     : 'window.parent.postMessage({type:"t3:open_thread",href:trimmed},"*")';
+  const originGuard = isOpenLink
+    ? [
+        "try{",
+        'if(window.origin!=="null"||window.self===window.top){',
+        'try{URL.revokeObjectURL(location.href.split("#")[0]);}catch(_){}',
+        "try{window.stop();}catch(_){}",
+        'try{location.replace("about:blank");}catch(_){}',
+        'try{document.open();document.write("");document.close();}catch(_){}',
+        "return;",
+        "}",
+        "}catch(_){",
+        "try{window.stop();}catch(__){}",
+        'try{location.replace("about:blank");}catch(__){}',
+        "return;",
+        "}",
+      ].join("")
+    : "";
+  const hashHandler = isOpenLink
+    ? [
+        'var isHashOnly=trimmed.charAt(0)==="#";',
+        'var hashStr="";',
+        "var isSameDocHash=isHashOnly;",
+        "if(isHashOnly){hashStr=trimmed.slice(1);}",
+        "else{try{",
+        "var curUrl=new URL(window.location.href);",
+        "var resUrl=new URL(trimmed,curUrl.href);",
+        'if(resUrl.hash&&resUrl.href.split("#",1)[0]===curUrl.href.split("#",1)[0]){isSameDocHash=true;hashStr=resUrl.hash.slice(1);}',
+        "}catch(_){}}",
+        "if(isSameDocHash){",
+        "e.preventDefault();",
+        "e.stopPropagation();",
+        'if(!hashStr||hashStr.toLowerCase()==="top"){try{window.scrollTo(0,0);}catch(_){}return;}',
+        "var targetId=hashStr;",
+        "try{targetId=decodeURIComponent(hashStr);}catch(_){}",
+        "var el=null;",
+        "try{el=document.getElementById(targetId);}catch(_){}",
+        'if(!el&&typeof document.getElementsByName==="function"){try{var named=document.getElementsByName(targetId);if(named&&named.length>0)el=named[0];}catch(_){}}',
+        'if(el&&typeof el.scrollIntoView==="function"){try{el.scrollIntoView({block:"start"});}catch(_){}}',
+        "return;",
+        "}",
+      ].join("")
+    : "";
   return [
     "<script>(function(){",
+    originGuard,
     `if(window.${BRIDGE_MARKER})return;`,
     `window.${BRIDGE_MARKER}=true;`,
     "var seq=0;",
@@ -29,10 +73,13 @@ function buildBridgeScript(mode) {
     'var href=a.getAttribute("href");',
     'if(typeof href!=="string")return;',
     "var trimmed=href.trim();",
-    'if(trimmed.toLowerCase().indexOf("t3-thread://")!==0)return;',
+    'if(trimmed.toLowerCase().indexOf("t3-thread://")===0){',
     "e.preventDefault();",
     "e.stopPropagation();",
     `try{if(window.parent&&window.parent!==window){${postExpr};}}catch(_){}`,
+    "return;",
+    "}",
+    hashHandler,
     "},true);",
     "})();</script>",
   ].join("");
@@ -51,7 +98,7 @@ export const HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT = buildBridgeScript("t3:open_
 export const HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT = buildBridgeScript("ui/open-link");
 
 // Raw-text elements in HTML are never self-closing (e.g. `<script/>` still opens a script block).
-const RAW_TEXT_TAGS = new Set(["script", "style", "textarea", "title", "iframe", "noscript"]);
+const RAW_TEXT_TAGS = new Set(["script", "style", "textarea", "title", "iframe", "noscript", "xmp"]);
 const INERT_NESTABLE_TAGS = new Set(["template"]);
 const COLOR_SCHEME_META_RE = /^\s*<meta\b[^>]*\bname\s*=\s*(?:"color-scheme"|'color-scheme'|color-scheme)(?=[\s/>])[^>]*>/i;
 
@@ -77,7 +124,7 @@ function findTagEnd(html, start) {
 /**
  * Scan real HTML markup tokens while skipping HTML comments (`<!-- ... -->`),
  * raw-text / inert elements (`<script>`, `<style>`, `<textarea>`, `<title>`,
- * `<iframe>`, `<noscript>`), and nestable `<template>` subtrees.
+ * `<iframe>`, `<noscript>`, `<xmp>`), and nestable `<template>` subtrees.
  */
 function scanMarkupTags(html) {
   const tags = [];
@@ -153,24 +200,43 @@ function findSafeBridgeInsertionIndex(html, tags = scanMarkupTags(html)) {
 }
 
 /**
+ * Find the leading insertion offset for the opaque-origin guard in `blob:` documents:
+ * immediately after a leading `<!doctype ...>` if it is the first markup token,
+ * otherwise offset `0` so NO guest `<script>` can execute before the guard.
+ */
+function findLeadingGuardInsertionIndex(tags) {
+  const firstTag = tags[0];
+  if (firstTag && !firstTag.isClose && firstTag.name === "!doctype") {
+    return firstTag.end;
+  }
+  return 0;
+}
+
+/**
  * Inject the `t3-thread://` click interceptor script into an HTML string.
- * Inserts near the document start in real markup (never inside HTML comments,
- * `<script>`/`<style>`/`<iframe>`/`<noscript>`/`<textarea>`/`<title>` raw-text
- * blocks, or `<template>` subtrees). Does NOT inject `<base>`.
- * Idempotent if already present.
+ * - For `mode: "ui/open-link"` (`blob:` `html_render` iframes), injects right after
+ *   a leading `<!doctype ...>` (or offset `0`) so the opaque-origin guard executes
+ *   before any guest `<script>` can run.
+ * - For `mode: "t3:open_thread"` (`srcDoc` widget cards), inserts near the start
+ *   in real markup (after `<head>`, `<html>`, or `<!doctype>` + color-scheme meta).
+ * Never injects inside HTML comments, raw-text/inert blocks (`<script>`, `<style>`,
+ * `<iframe>`, `<noscript>`, `<textarea>`, `<title>`, `<xmp>`), or `<template>` subtrees.
+ * Does NOT inject `<base>`. Idempotent if already present.
  */
 export function injectHtmlRenderThreadLinkBridge(
   html,
   { mode = "t3:open_thread" } = {},
 ) {
   if (typeof html !== "string" || !html) return html;
-  if (html.includes(BRIDGE_MARKER)) return html;
-
-  const tags = scanMarkupTags(html);
-  const insertAt = findSafeBridgeInsertionIndex(html, tags);
   const script = mode === "ui/open-link"
     ? HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT
     : HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT;
+  if (html.includes(script)) return html;
+
+  const tags = scanMarkupTags(html);
+  const insertAt = mode === "ui/open-link"
+    ? findLeadingGuardInsertionIndex(tags)
+    : findSafeBridgeInsertionIndex(html, tags);
   return `${html.slice(0, insertAt)}${script}${html.slice(insertAt)}`;
 }
 
