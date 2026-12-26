@@ -19,8 +19,14 @@ import {
   validateQuestionDrafts,
 } from "../src/momento-api-client.mjs";
 import {
+  DEFAULT_DURATION_STOPS_SECS,
   NativeBottomPill,
   clearSharedMomentoApiClients,
+  formatDurationInput,
+  formatDurationLabel,
+  nearestStopIndex,
+  parseCustomDurationInput,
+  resolveDurationControlSpec,
   selectDefaultPillTab,
 } from "../src/native-bottom-pill.mjs";
 import {
@@ -1816,6 +1822,184 @@ test("mo-004jkk R1: preserves option warning/scope and shows unavailable notice 
   // S2: Disabled card notice matches upstream message when canRespond === false.
   const noticeNode = findOne(card, (n) => n.props?.["data-t3-approval-unavailable"] === "true");
   assert.equal(noticeNode?.props?.children, "Provider process is gone. Interrupt or restart the run to respond.");
+
+  host.cleanup();
+});
+
+test("mo-2qrref: duration_select helper parsing, formatting, stops, and no 60m ceiling", () => {
+  assert.equal(formatDurationLabel(300), "5 min");
+  assert.equal(formatDurationLabel(900), "15 min");
+  assert.equal(formatDurationLabel(3600), "1 hr");
+  assert.equal(formatDurationLabel(5400), "1.5 hr");
+  assert.equal(formatDurationLabel(14400), "4 hr");
+  assert.equal(formatDurationLabel(86400), "24 hr");
+  assert.equal(formatDurationLabel(172800), "2d");
+  assert.equal(formatDurationInput(900), "15m");
+  assert.equal(formatDurationInput(3600), "1h");
+  assert.equal(formatDurationInput(5400), "90m");
+  assert.equal(formatDurationInput(86400), "24h");
+  assert.equal(formatDurationInput(172800), "2d");
+
+  assert.deepEqual(parseCustomDurationInput("45"), { ok: true, secs: 2700 });
+  assert.deepEqual(parseCustomDurationInput("75"), { ok: true, secs: 4500 });
+  assert.deepEqual(parseCustomDurationInput("90m"), { ok: true, secs: 5400 });
+  assert.deepEqual(parseCustomDurationInput("2h"), { ok: true, secs: 7200 });
+  assert.deepEqual(parseCustomDurationInput("1.5h"), { ok: true, secs: 5400 });
+  assert.deepEqual(parseCustomDurationInput("1d"), { ok: true, secs: 86400 });
+  assert.deepEqual(parseCustomDurationInput("30s", { minSecs: 10 }), { ok: true, secs: 30 });
+  assert.equal(parseCustomDurationInput("").ok, false);
+  assert.equal(parseCustomDurationInput("0").ok, false);
+  assert.equal(parseCustomDurationInput("-10m").ok, false);
+  assert.equal(parseCustomDurationInput("abc").ok, false);
+  assert.equal(parseCustomDurationInput("10s", { minSecs: 60 }).ok, false);
+  assert.equal(parseCustomDurationInput("4h", { maxSecs: 7200 }).ok, false);
+
+  const spec = resolveDurationControlSpec({ type: "duration_select", requested_secs: 4500 });
+  assert.ok(spec);
+  assert.equal(spec.requestedSecs, 4500);
+  assert.ok(spec.stops.includes(300), "must include 5m stop");
+  assert.ok(spec.stops.includes(4500), "must merge requested non-stop value 75m");
+  assert.ok(spec.stops.includes(86400), "must allow sliding up to 24h (no 60m ceiling)");
+  assert.equal(spec.sliderMaxSecs >= 86400, true);
+  assert.equal(nearestStopIndex(spec.stops, 4500), spec.stops.indexOf(4500));
+
+  const specMins = resolveDurationControlSpec({
+    type: "duration_select",
+    default_minutes: 120,
+    max_minutes: 2880,
+    min_minutes: 10,
+    presets: [20, 45].map((m) => ({ minutes: m })),
+  });
+  assert.equal(specMins.requestedSecs, 7200);
+  assert.equal(specMins.minSecs, 600);
+  assert.equal(specMins.maxSecs, 172800);
+  assert.ok(specMins.stops.includes(1200));
+  assert.ok(specMins.stops.includes(172800));
+  assert.ok(!specMins.stops.includes(300), "respects explicit min_minutes");
+  assert.equal(DEFAULT_DURATION_STOPS_SECS.includes(86400), true);
+
+  const q = {
+    id: "q-dur-override",
+    approval: { title: "SSH Lease", controls: [{ type: "duration_select", requested_secs: 900 }] },
+  };
+  const bodyDefault = buildApprovalAnswerBody(q, { decision: "approved" });
+  assert.equal(bodyDefault.approval_decision.granted.duration_seconds, 900);
+  const bodyOverride = buildApprovalAnswerBody(q, {
+    decision: "approved",
+    grantedOverrides: { duration_seconds: 14400 },
+  });
+  assert.equal(bodyOverride.approval_decision.granted.duration_seconds, 14400);
+});
+
+test("mo-2qrref: duration slider pre-positions, slides down and up past 60m, syncs bidirectionally with custom input, rejects invalid values, stops propagation, and submits exact duration", async () => {
+  const host = makeStatefulReact();
+  const submitted = [];
+  const client = {
+    async answerQuestion(id, body) {
+      submitted.push({ id, body });
+      return { ok: true };
+    },
+    startLiveUpdates() {
+      return () => {};
+    },
+  };
+
+  const renderWith = (questions) => {
+    host.reset();
+    const tree = NativeBottomPill({
+      React: host.React,
+      jsx,
+      momentoOrigin: "https://momento.dynacom.dev",
+      apiClient: client,
+      hostApprovalsStore: null,
+      context: { chatKey: "hq0:t-1", threadId: "t-1", environmentId: "hq0", scope: "thread" },
+      initialExpanded: true,
+      initialTab: "approval",
+      disableLiveUpdates: true,
+      initialQuestions: questions,
+    });
+    host.flush();
+    return tree;
+  };
+
+  const baseQ = {
+    id: "q-dur-1",
+    status: "open",
+    thread_key: "hq0:t-1",
+    title: "SSH Lease",
+    approval: {
+      title: "SSH lease",
+      summary: "Temporary SSH access",
+      controls: [{ type: "duration_select", requested_secs: 4500 }], // 75m (custom non-stop)
+    },
+  };
+
+  let tree = renderWith([baseQ]);
+  const spec = resolveDurationControlSpec(baseQ.approval.controls[0]);
+  let slider = findOne(tree, (n) => n.props?.["data-t3-duration-slider"] === "q-dur-1");
+  let customInput = findOne(tree, (n) => n.props?.["data-t3-duration-input"] === "q-dur-1");
+  let badge = findOne(tree, (n) => n.props?.["data-t3-duration-badge"] === "q-dur-1");
+  assert.ok(slider, "duration slider must render");
+  assert.ok(customInput, "custom duration input must render");
+  assert.equal(slider.props.value, spec.stops.indexOf(4500), "pre-positioned at requested 75m");
+  assert.equal(customInput.props.value, "75m");
+  assert.equal(badge.props.children, "1h 15m");
+
+  // Slide down below 60m (5m)
+  slider.props.onChange({ target: { value: String(spec.stops.indexOf(300)) } });
+  tree = renderWith([baseQ]);
+  customInput = findOne(tree, (n) => n.props?.["data-t3-duration-input"] === "q-dur-1");
+  badge = findOne(tree, (n) => n.props?.["data-t3-duration-badge"] === "q-dur-1");
+  assert.equal(customInput.props.value, "5m");
+  assert.equal(badge.props.children, "5 min");
+
+  // Slide up past 60m (24h = 86400s) — no 60m ceiling!
+  slider = findOne(tree, (n) => n.props?.["data-t3-duration-slider"] === "q-dur-1");
+  slider.props.onChange({ target: { value: String(spec.stops.indexOf(86400)) } });
+  tree = renderWith([baseQ]);
+  customInput = findOne(tree, (n) => n.props?.["data-t3-duration-input"] === "q-dur-1");
+  badge = findOne(tree, (n) => n.props?.["data-t3-duration-badge"] === "q-dur-1");
+  assert.equal(customInput.props.value, "24h");
+  assert.equal(badge.props.children, "24 hr");
+
+  // Type invalid value -> shows error & disables Approve
+  customInput.props.onChange({ target: { value: "bogus" } });
+  tree = renderWith([baseQ]);
+  const errNode = findOne(tree, (n) => n.props?.["data-t3-duration-error"] === "q-dur-1");
+  let approveBtn = findOne(tree, (n) => n.props?.["data-t3-momento-decision"] === "approved");
+  assert.ok(errNode, "invalid custom input shows inline error");
+  assert.equal(approveBtn.props.disabled, true, "Approve disabled while duration input invalid");
+
+  // Type exact non-stop custom duration (e.g. 95m = 5700s) -> clears error, updates badge & keeps exact value
+  customInput = findOne(tree, (n) => n.props?.["data-t3-duration-input"] === "q-dur-1");
+  customInput.props.onChange({ target: { value: "95m" } });
+  tree = renderWith([baseQ]);
+  assert.equal(findOne(tree, (n) => n.props?.["data-t3-duration-error"] === "q-dur-1"), null);
+  badge = findOne(tree, (n) => n.props?.["data-t3-duration-badge"] === "q-dur-1");
+  assert.equal(badge.props.children, "1h 35m");
+
+  // Propagation stop check on control wrapper, slider, and custom input
+  const control = findOne(tree, (n) => n.props?.["data-t3-duration-control"] === "q-dur-1");
+  slider = findOne(tree, (n) => n.props?.["data-t3-duration-slider"] === "q-dur-1");
+  customInput = findOne(tree, (n) => n.props?.["data-t3-duration-input"] === "q-dur-1");
+  let stopped = 0;
+  const fakeEvent = { stopPropagation() { stopped += 1; }, preventDefault() {} };
+  control.props.onClick(fakeEvent);
+  control.props.onKeyDown(fakeEvent);
+  slider.props.onKeyDown(fakeEvent);
+  customInput.props.onKeyDown(fakeEvent);
+  assert.equal(stopped, 4);
+
+  // Double-submit guard & exact submitted duration_seconds payload
+  approveBtn = findOne(tree, (n) => n.props?.["data-t3-momento-decision"] === "approved");
+  await Promise.all([
+    approveBtn.props.onClick({ preventDefault() {}, stopPropagation() {} }),
+    approveBtn.props.onClick({ preventDefault() {}, stopPropagation() {} }),
+  ]);
+  assert.equal(submitted.length, 1, "double-submit guard prevents duplicate POST");
+  assert.equal(submitted[0].id, "q-dur-1");
+  assert.equal(submitted[0].body.approval_decision.decision, "approved");
+  assert.equal(submitted[0].body.approval_decision.granted.duration_seconds, 5700);
 
   host.cleanup();
 });

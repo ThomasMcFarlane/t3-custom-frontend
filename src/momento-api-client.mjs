@@ -553,7 +553,7 @@ export function validateQuestionDrafts(question, drafts = {}) {
  * Throws if an option-based question has ambiguous or unmatched options so we never
  * silently grant a broader scope or submit an empty answer.
  */
-export function buildApprovalAnswerBody(question, { decision = "approved", reason = "" } = {}) {
+export function buildApprovalAnswerBody(question, { decision = "approved", reason = "", grantedOverrides = null } = {}) {
   const normDecision = decision === "approved" || decision === "accept" ? "approved" : "declined";
   const trimmedReason = typeof reason === "string" ? reason.trim() : "";
 
@@ -562,7 +562,13 @@ export function buildApprovalAnswerBody(question, { decision = "approved", reaso
     if (normDecision === "approved" && Array.isArray(question.approval.controls)) {
       for (const control of question.approval.controls) {
         if (control?.type === "duration_select" && typeof control.requested_secs === "number") {
-          granted.duration_seconds = control.requested_secs;
+          const overrideSecs = grantedOverrides
+            && typeof grantedOverrides.duration_seconds === "number"
+            && Number.isFinite(grantedOverrides.duration_seconds)
+            && grantedOverrides.duration_seconds > 0
+            ? Math.round(grantedOverrides.duration_seconds)
+            : null;
+          granted.duration_seconds = overrideSecs ?? control.requested_secs;
         } else if (control?.type === "memory_slider" && typeof control.requested_bytes === "number") {
           granted.memory_bytes = control.requested_bytes;
         } else if (control?.type === "cpu_slider" && typeof control.requested_milli === "number") {
