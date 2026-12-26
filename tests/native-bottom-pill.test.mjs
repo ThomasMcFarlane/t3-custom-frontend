@@ -398,14 +398,62 @@ test("mo-lsmwj9: fail-closed scoping and approval/answer builders", () => {
   const binaryBody = buildApprovalAnswerBody(binaryApprovalQ, { decision: "approved" });
   assert.deepEqual(binaryBody.answers.p.selected_option_ids, ["allow"]);
 
+  // R2: "No limit" MUST NOT match as a deny option.
+  const noLimitQ = {
+    id: "q-no-limit",
+    host_context: { kind: "permission" },
+    prompts: [{
+      id: "p",
+      allow_free_text: false,
+      options: [
+        { id: "nolimit", label: "No limit" },
+        { id: "15m", label: "Allow 15 minutes" },
+      ],
+    }],
+  };
+  assert.equal(resolveApprovalOptions(noLimitQ), null);
+  assert.equal(isApprovalQuestion(noLimitQ), false, "No limit must route to Questions view");
+  assert.throws(() => buildApprovalAnswerBody(noLimitQ, { decision: "approved" }), /ambiguous/i);
+
+  const allowBlockQ = {
+    id: "q-allow-block",
+    host_context: { kind: "permission" },
+    prompts: [{
+      id: "p",
+      allow_free_text: false,
+      options: [
+        { id: "allow", label: "Allow" },
+        { id: "block", label: "Block" },
+      ],
+    }],
+  };
+  assert.equal(isApprovalQuestion(allowBlockQ), true);
+  assert.deepEqual(buildApprovalAnswerBody(allowBlockQ, { decision: "declined" }).answers.p.selected_option_ids, ["block"]);
+
+  const allowNoThanksQ = {
+    id: "q-allow-no-thanks",
+    host_context: { kind: "permission" },
+    prompts: [{
+      id: "p",
+      allow_free_text: false,
+      options: [
+        { id: "allow", label: "Allow" },
+        { id: "no", label: "No thanks" },
+      ],
+    }],
+  };
+  assert.equal(isApprovalQuestion(allowNoThanksQ), true);
+  assert.deepEqual(buildApprovalAnswerBody(allowNoThanksQ, { decision: "declined" }).answers.p.selected_option_ids, ["no"]);
+
   const issues = [
     { id: "mo-1", status: "in_progress", project_key: "ThomasMcFarlane/t3-infinity", thread_key: "hq0:t-1" },
+    { id: "mo-1r", status: "in_review", project_key: "ThomasMcFarlane/t3-infinity", thread_key: "hq0:t-1" },
     { id: "mo-2", status: "blocked_on_owner", project_key: "ThomasMcFarlane/t3-infinity", thread_key: "hq0:t-1" },
     { id: "mo-3", status: "in_progress", project_key: "OtherOrg/Repo", thread_key: "hq0:t-2" },
   ];
   const scopedIssues = filterIssuesByScope(issues, { scope: "thread", chatKey: "hq0:t-1" });
   const { active, waiting } = partitionScopedIssues(scopedIssues);
-  assert.deepEqual(active.map((i) => i.id), ["mo-1"]);
+  assert.deepEqual(active.map((i) => i.id), ["mo-1", "mo-1r"]);
   assert.deepEqual(waiting.map((i) => i.id), ["mo-2"]);
 
   assert.equal(selectDefaultPillTab({ approvalCount: 1, questionCount: 2 }), "approval");
@@ -790,48 +838,77 @@ test("mo-lsmwj9 R1 fixes: host approvals invoke real responder with single-objec
   assert.deepEqual(responderCalls, [{ requestId: "req-real-1", decision: "accept" }]);
   host.cleanup();
 
-  // 3. Thread scope passes thread_key to /api/v1/questions and status-filtered /api/v1/issues queries
+  // 3. Thread scope merges bare-key, full-chatKey, and host_context.chat_key questions from exact-match server,
+  //    and sends a single comma-separated issue status query (in_progress,in_review,blocked,blocked_on_owner).
   const requestedUrls = [];
+  const exactMatchRows = [
+    { id: "q-bare", title: "Bare", status: "open", thread_key: "t-99", thread_link: "t3-thread://v2/hq0/t-99", prompts: [{ id: "p1", prompt: "?", options: [{ id: "a", label: "A" }] }] },
+    { id: "q-ctx", title: "Ctx", status: "open", thread_key: "other", host_context: { chat_key: "hq0:t-99" }, prompts: [{ id: "p2", prompt: "?", options: [{ id: "a", label: "A" }] }] },
+    { id: "q-pref", title: "Pref", status: "open", thread_key: "hq0:t-99", prompts: [{ id: "p3", prompt: "?", options: [{ id: "a", label: "A" }] }] },
+    { id: "q-other", title: "Other", status: "open", thread_key: "hq0:t-other", prompts: [{ id: "p4", prompt: "?", options: [{ id: "a", label: "A" }] }] },
+  ];
+  const validStatuses = new Set(["todo", "in_progress", "in_review", "blocked", "blocked_on_owner"]);
   const apiClient = createMomentoApiClient({
     origin: "https://momento.dynacom.dev",
     tokenExchangeImpl: async () => ({ token: "tok", expiresAt: new Date(Date.now() + 600_000).toISOString() }),
     fetchImpl: async (url) => {
       requestedUrls.push(url);
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith("/api/v1/questions")) {
+        const k = parsed.searchParams.get("thread_key");
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ items: exactMatchRows.filter((r) => !k || r.thread_key === k) }),
+        };
+      }
+      if (parsed.pathname.endsWith("/api/v1/issues")) {
+        const rawStatus = parsed.searchParams.get("status") ?? "";
+        const statuses = rawStatus.split(",").filter(Boolean);
+        const allValid = statuses.length > 0 && statuses.every((s) => validStatuses.has(s));
+        return {
+          ok: allValid,
+          status: allValid ? 200 : 400,
+          text: async () => JSON.stringify(allValid
+            ? { items: [{ id: "mo-rev", status: "in_review", project: "ThomasMcFarlane/t3-infinity", title: "R" }] }
+            : { error: { message: "bad status" } }),
+        };
+      }
       return { ok: true, status: 200, text: async () => JSON.stringify({ items: [] }) };
     },
   });
   const host2 = makeStatefulReact();
-  host2.reset();
-  NativeBottomPill({
-    React: host2.React,
-    jsx,
-    momentoOrigin: "https://momento.dynacom.dev",
-    apiClient,
-    context: {
-      chatKey: "hq0:t-99",
-      threadId: "t-99",
-      environmentId: "hq0",
-      projectKey: "ThomasMcFarlane/t3-infinity",
-      scope: "thread",
-    },
-    hostApprovalsStore: null,
-  });
-  host2.flush();
-  await new Promise((r) => setTimeout(r, 15));
+  const renderHost2 = () => {
+    host2.reset();
+    const tree2 = NativeBottomPill({
+      React: host2.React,
+      jsx,
+      momentoOrigin: "https://momento.dynacom.dev",
+      apiClient,
+      context: {
+        chatKey: "hq0:t-99",
+        threadId: "t-99",
+        environmentId: "hq0",
+        projectKey: "ThomasMcFarlane/t3-infinity",
+        scope: "thread",
+      },
+      hostApprovalsStore: null,
+    });
+    host2.flush();
+    return tree2;
+  };
+  renderHost2();
+  await new Promise((r) => setTimeout(r, 25));
+  const afterFetchTree = renderHost2();
+  const qBadge = findOne(afterFetchTree, (n) => n.props?.["data-t3-pill-tab"] === "input");
+  const qCountNode = findOne(qBadge, (n) => n.props?.className === "t3-np-chip-count");
+  assert.equal(qCountNode?.props?.children, "3", "bare-key, full-chatKey, and host_context.chat_key questions must all appear");
   host2.cleanup();
 
-  assert.ok(
-    requestedUrls.some((u) => u.includes("/api/v1/questions") && u.includes("thread_key=hq0%3At-99")),
-    `expected thread_key query in /api/v1/questions, got: ${JSON.stringify(requestedUrls)}`,
-  );
-  assert.ok(
-    requestedUrls.some((u) => u.includes("/api/v1/issues") && u.includes("status=in_progress")),
-    `expected status=in_progress query in /api/v1/issues, got: ${JSON.stringify(requestedUrls)}`,
-  );
-  assert.ok(
-    requestedUrls.some((u) => u.includes("/api/v1/issues") && u.includes("status=blocked_on_owner")),
-    `expected status=blocked_on_owner query in /api/v1/issues, got: ${JSON.stringify(requestedUrls)}`,
-  );
+  const issueUrls = requestedUrls.filter((u) => u.includes("/api/v1/issues"));
+  assert.equal(issueUrls.length, 1, `expected a single comma-separated /api/v1/issues request, got: ${JSON.stringify(issueUrls)}`);
+  const statusParam = new URL(issueUrls[0]).searchParams.get("status");
+  assert.equal(statusParam, "in_progress,in_review,blocked,blocked_on_owner");
 });
 
 test("mo-lsmwj9 R1 fixes: stale refresh cannot resurrect answered question, selected question stays by id on prepend, and structured approval details render", async () => {
@@ -973,4 +1050,135 @@ test("mo-lsmwj9 R1 fixes: stale refresh cannot resurrect answered question, sele
   assert.match(detailsText, /thread_tree/);
   assert.match(detailsText, /1d/);
   host3.cleanup();
+});
+
+test("mo-lsmwj9 R2 fixes: two-option approval card shows prompt & option descriptions, acceptForSession label is 'This session', and steady refreshes do not starve", async () => {
+  // 1. Two-option non-structured approval card renders prompts[0].prompt and option descriptions
+  const host = makeStatefulReact();
+  host.reset();
+  const twoOptTree = NativeBottomPill({
+    React: host.React,
+    jsx,
+    momentoOrigin: "https://momento.dynacom.dev",
+    context: { chatKey: "hq0:t-1", threadId: "t-1", environmentId: "hq0", scope: "thread" },
+    hostApprovalsStore: null,
+    initialExpanded: true,
+    initialTab: "approval",
+    disableLiveUpdates: true,
+    initialQuestions: [{
+      id: "q-two-opt",
+      status: "open",
+      thread_key: "hq0:t-1",
+      title: "Permission request",
+      host_context: { kind: "permission" },
+      prompts: [{
+        id: "p",
+        prompt: "Grant prod-db write access for 1 hour?",
+        allow_free_text: false,
+        options: [
+          { id: "o0", label: "Approve", description: "Allows INSERT/UPDATE on prod-db" },
+          { id: "o1", label: "Deny", description: "Keep read-only access" },
+        ],
+      }],
+    }],
+  });
+  host.flush();
+  const promptNode = findOne(twoOptTree, (n) => n.props?.["data-t3-approval-prompt"] === "true");
+  assert.equal(promptNode?.props?.children, "Grant prod-db write access for 1 hour?");
+  const optDescNode = findOne(twoOptTree, (n) => n.props?.["data-t3-approval-option-descriptions"] === "true");
+  const optDescText = JSON.stringify(optDescNode);
+  assert.match(optDescText, /Approve/);
+  assert.match(optDescText, /Allows INSERT\/UPDATE on prod-db/);
+  assert.match(optDescText, /Deny/);
+  assert.match(optDescText, /Keep read-only access/);
+  host.cleanup();
+
+  // 2. Host approval button label: acceptForSession -> "This session", acceptAlways -> "Always"
+  const hostStore = {
+    subscribeApprovals: () => () => {},
+    getApprovalsForScope: () => [
+      {
+        requestId: "req-sess",
+        chatKey: "hq0:t-1",
+        title: "Session command",
+        detail: "echo session",
+        canRespond: true,
+        isResponding: false,
+        decisions: ["accept", "acceptForSession", "decline"],
+      },
+      {
+        requestId: "req-always",
+        chatKey: "hq0:t-1",
+        title: "Always command",
+        detail: "echo always",
+        canRespond: true,
+        isResponding: false,
+        decisions: ["accept", "acceptAlways", "decline"],
+      },
+    ],
+  };
+  const hostBtn = makeStatefulReact();
+  hostBtn.reset();
+  const hostBtnTree = NativeBottomPill({
+    React: hostBtn.React,
+    jsx,
+    momentoOrigin: "https://momento.dynacom.dev",
+    context: { chatKey: "hq0:t-1", threadId: "t-1", environmentId: "hq0", scope: "thread" },
+    hostApprovalsStore: hostStore,
+    initialExpanded: true,
+    initialTab: "approval",
+    disableLiveUpdates: true,
+  });
+  hostBtn.flush();
+  const sessBtn = findOne(hostBtnTree, (n) => n.props?.["data-t3-approval-decision"] === "acceptForSession");
+  const alwaysBtn = findOne(hostBtnTree, (n) => n.props?.["data-t3-approval-decision"] === "acceptAlways");
+  assert.equal(sessBtn?.props?.children, "This session");
+  assert.equal(alwaysBtn?.props?.children, "Always");
+  hostBtn.cleanup();
+
+  // 3. Steady refreshes faster than server latency must NOT starve updates
+  let onRefresh;
+  const slowClient = {
+    listQuestions: () => new Promise((resolve) => {
+      setTimeout(() => resolve([{
+        id: "LIVE",
+        title: "Live question",
+        status: "open",
+        thread_key: "hq0:t-1",
+        prompts: [{ id: "p-live", prompt: "?", options: [{ id: "a", label: "A" }], allow_free_text: true }],
+      }]), 60);
+    }),
+    listIssues: async () => [],
+    startLiveUpdates: (opts) => {
+      onRefresh = opts.onRefresh;
+      return () => {};
+    },
+  };
+  const hostLive = makeStatefulReact();
+  const renderLive = () => {
+    hostLive.reset();
+    const t = NativeBottomPill({
+      React: hostLive.React,
+      jsx,
+      momentoOrigin: "https://momento.dynacom.dev",
+      apiClient: slowClient,
+      context: { chatKey: "hq0:t-1", threadId: "t-1", environmentId: "hq0", scope: "thread" },
+      hostApprovalsStore: null,
+      initialExpanded: true,
+      initialTab: "input",
+    });
+    hostLive.flush();
+    return t;
+  };
+  renderLive();
+  for (let i = 0; i < 6; i++) {
+    onRefresh();
+    await new Promise((r) => setTimeout(r, 35));
+  }
+  const liveTree = renderLive();
+  assert.ok(
+    findOne(liveTree, (n) => n.props?.["data-t3-pill-question-id"] === "LIVE"),
+    "LIVE question must appear even while events arrive faster than server latency",
+  );
+  hostLive.cleanup();
 });

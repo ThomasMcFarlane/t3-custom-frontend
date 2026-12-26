@@ -288,8 +288,11 @@ export function NativeBottomPill({
   // Synchronous in-flight submission guard so rapid double-clicks or Enter+click
   // can NEVER fire duplicate POST /api/v1/questions/{id}/answer requests.
   const inFlightSubmitIdsRef = useRef(new Set());
-  // Monotonic refresh generation counter to discard out-of-order / pre-submit responses.
+  // Monotonic refresh sequence + applied/settled watermarks so out-of-order and
+  // pre-settle responses are discarded without starving updates under steady events.
   const refreshSeqRef = useRef(0);
+  const lastAppliedSeqRef = useRef(0);
+  const lastSettledSeqRef = useRef(0);
   // Bounded map of recently settled question IDs -> timestamp to prevent resurrection.
   const settledQuestionIdsRef = useRef(new Map());
   // Stable snapshot cache for useSyncExternalStore when hostApprovalsStore is custom/mocked.
@@ -310,8 +313,8 @@ export function NativeBottomPill({
       if (oldestKey === undefined) break;
       map.delete(oldestKey);
     }
-    // Bump refresh sequence so any in-flight refresh started before this settle is ignored.
-    refreshSeqRef.current += 1;
+    // Bump settled sequence watermark so any in-flight refresh started before this settle is ignored.
+    lastSettledSeqRef.current = ++refreshSeqRef.current;
   }, []);
 
   const filterOutSettledQuestions = useCallback((questions) => {
@@ -331,7 +334,7 @@ export function NativeBottomPill({
   useEffect(() => {
     if (prevChatKeyRef.current !== chatKey) {
       prevChatKeyRef.current = chatKey;
-      refreshSeqRef.current += 1;
+      lastSettledSeqRef.current = ++refreshSeqRef.current;
       setExpanded(false);
       setSelectedQuestionId(null);
       setPromptIndex(0);
@@ -390,14 +393,22 @@ export function NativeBottomPill({
         ? client.listIssues({ project: issueProject }, signal)
         : Promise.resolve(EMPTY_LIST));
 
-    const questionsPromise = typeof client.listQuestions === "function"
-      ? client.listQuestions({ status: "open", project: queryProject, threadKey: queryThreadKey }, signal)
-      : Promise.resolve(EMPTY_LIST);
+    const questionsPromise = scope === "thread" && typeof client.listQuestionsForThread === "function"
+      ? client.listQuestionsForThread({ status: "open", project: null, chatKey, threadId, environmentId }, signal)
+      : (typeof client.listQuestions === "function"
+        ? client.listQuestions({ status: "open", project: queryProject, threadKey: queryThreadKey }, signal)
+        : Promise.resolve(EMPTY_LIST));
 
     const [qResult, iResult] = await Promise.allSettled([questionsPromise, issuesPromise]);
-    if (signal?.aborted || seq !== refreshSeqRef.current || activeChatKeyRef.current !== opChatKey) {
+    if (
+      signal?.aborted
+      || activeChatKeyRef.current !== opChatKey
+      || seq <= lastSettledSeqRef.current
+      || seq <= lastAppliedSeqRef.current
+    ) {
       return;
     }
+    lastAppliedSeqRef.current = seq;
 
     let anySuccess = false;
     let firstErr = null;
@@ -1045,7 +1056,7 @@ export function NativeBottomPill({
                           "data-t3-approval-decision": alwaysDecision,
                           disabled: busy || item.canRespond === false,
                           onClick: (event) => void handleHostApprovalClick(item, alwaysDecision, event),
-                          children: "Always",
+                          children: alwaysDecision === "acceptForSession" ? "This session" : "Always",
                         }, "always")]
                         : []),
                       jsx("button", {
@@ -1071,6 +1082,22 @@ export function NativeBottomPill({
               const resolvedOpts = q.approval == null ? resolveApprovalOptions(q) : null;
               const approveLabel = resolvedOpts?.approveOption?.label || "Approve";
               const denyLabel = resolvedOpts?.denyOption?.label || "Deny";
+              const approvalTitle = q.approval?.title || q.title || "Approval request";
+              const rawPromptText = resolvedOpts && typeof q.prompts?.[0]?.prompt === "string"
+                ? q.prompts[0].prompt.trim()
+                : "";
+              const approvalPromptText = rawPromptText && rawPromptText !== approvalTitle.trim()
+                ? rawPromptText
+                : "";
+              const optionDescriptions = resolvedOpts && Array.isArray(q.prompts?.[0]?.options)
+                ? q.prompts[0].options
+                  .map((opt) => ({
+                    id: opt?.id,
+                    label: typeof opt?.label === "string" ? opt.label.trim() : "",
+                    description: typeof opt?.description === "string" ? opt.description.trim() : "",
+                  }))
+                  .filter((opt) => opt.description.length > 0)
+                : EMPTY_LIST;
               return jsx("div", {
                 className: "t3-np-card t3-np-approval-card",
                 "data-t3-momento-approval-id": q.id,
@@ -1096,9 +1123,29 @@ export function NativeBottomPill({
                         : []),
                     ],
                   }, "meta"),
-                  jsx("div", { className: "t3-np-card-title", children: q.approval?.title || q.title || "Approval request" }, "title"),
+                  jsx("div", { className: "t3-np-card-title", children: approvalTitle }, "title"),
                   ...(q.context || q.approval?.summary
                     ? [jsx("div", { className: "t3-np-card-detail", children: String(q.approval?.summary || q.context) }, "detail")]
+                    : []),
+                  ...(approvalPromptText
+                    ? [jsx("div", {
+                      className: "t3-np-card-detail",
+                      "data-t3-approval-prompt": "true",
+                      children: approvalPromptText,
+                    }, "approval-prompt")]
+                    : []),
+                  ...(optionDescriptions.length > 0
+                    ? [jsx("dl", {
+                      className: "t3-np-approval-details",
+                      "data-t3-approval-option-descriptions": "true",
+                      children: optionDescriptions.map((opt, i) => jsx("div", {
+                        className: "t3-np-approval-detail-row",
+                        children: [
+                          jsx("dt", { className: "t3-np-approval-detail-label", children: opt.label || "Option" }, "dt"),
+                          jsx("dd", { className: "t3-np-approval-detail-value", children: opt.description }, "dd"),
+                        ],
+                      }, opt.id ?? `${opt.label}-${i}`)),
+                    }, "approval-option-descriptions")]
                     : []),
                   ...(approvalDetails.length > 0
                     ? [jsx("dl", {

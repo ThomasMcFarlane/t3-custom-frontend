@@ -24,9 +24,9 @@ export const DEFAULT_TOKEN_REFRESH_MS = 20 * 60_000;
 export const DEFAULT_TOKEN_EXCHANGE_TIMEOUT_MS = 15_000;
 export const ACTIVE_AND_WAITING_QUERY_STATUSES = Object.freeze([
   "in_progress",
+  "in_review",
   "blocked",
   "blocked_on_owner",
-  "waiting",
 ]);
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
@@ -56,7 +56,7 @@ const APPROVAL_SOURCES = new Set([
 ]);
 
 const APPROVE_LABEL_RE = /^\s*(?:always\s+)?(?:approve|allow|grant|permit|accept|yes)\b/i;
-const DENY_LABEL_RE = /^\s*(?:deny|refuse|decline|reject|block|cancel|no)\b/i;
+const DENY_LABEL_RE = /^\s*(?:deny|refuse|decline|reject|block|cancel)\b|^\s*no(?:\s*$|[.,!?:;]|(?:\s+(?:thanks|way|don'?t|do\s+not|cancel|deny|refuse|reject|block|stop|keep|abort|skip))\b)/i;
 
 const ACTIVE_ISSUE_STATUSES = new Set([
   "in_progress",
@@ -861,6 +861,53 @@ export function createMomentoApiClient({
     return Array.isArray(data?.items) ? data.items : (Array.isArray(data) ? data : []);
   }
 
+  async function listQuestionsForThread({
+    status = "open",
+    project = null,
+    chatKey = null,
+    threadId = null,
+    environmentId = null,
+    limit = 100,
+  } = {}, signal) {
+    // Momento's `thread_key` filter is exact match and stores bare `threadId`
+    // as well as `host_context.chat_key` (`<env>:<threadId>`). Match Momento's
+    // `task-feed-embed.tsx` loadQuestions pattern: query each distinct key and
+    // merge an unfiltered open questions fetch, deduplicating by `question.id`.
+    const threadKeys = new Set();
+    const cleanChatKey = typeof chatKey === "string" ? chatKey.trim() : "";
+    const cleanThreadId = typeof threadId === "string" ? threadId.trim() : "";
+    const cleanEnvId = typeof environmentId === "string" ? environmentId.trim() : "";
+    if (cleanChatKey) threadKeys.add(cleanChatKey);
+    if (cleanEnvId && cleanThreadId) threadKeys.add(`${cleanEnvId}:${cleanThreadId}`);
+    if (cleanThreadId) threadKeys.add(cleanThreadId);
+
+    const queryTargets = [...threadKeys, null];
+    const results = await Promise.allSettled(
+      queryTargets.map((key) => listQuestions({ status, project, threadKey: key, limit }, signal)),
+    );
+    const seen = new Set();
+    const merged = [];
+    let firstError = null;
+    let succeeded = 0;
+    for (const res of results) {
+      if (res.status === "fulfilled" && Array.isArray(res.value)) {
+        succeeded += 1;
+        for (const item of res.value) {
+          const id = item?.id;
+          if (id && seen.has(id)) continue;
+          if (id) seen.add(id);
+          merged.push(item);
+        }
+      } else if (res.status === "rejected" && !firstError) {
+        firstError = res.reason;
+      }
+    }
+    if (succeeded === 0 && firstError) {
+      throw firstError;
+    }
+    return merged;
+  }
+
   async function answerQuestion(id, body, signal) {
     if (typeof id !== "string" || !id.trim()) {
       throw new Error("Question ID is required.");
@@ -894,30 +941,12 @@ export function createMomentoApiClient({
   }
 
   async function listActiveAndWaitingIssues({ project = null, threadKey = null, limit = 100 } = {}, signal) {
-    const results = await Promise.allSettled(
-      ACTIVE_AND_WAITING_QUERY_STATUSES.map((status) => listIssues({ status, project, threadKey, limit }, signal)),
-    );
-    const seen = new Set();
-    const merged = [];
-    let firstError = null;
-    let succeeded = 0;
-    for (const res of results) {
-      if (res.status === "fulfilled") {
-        succeeded += 1;
-        for (const item of res.value) {
-          const id = item?.id;
-          if (id && seen.has(id)) continue;
-          if (id) seen.add(id);
-          merged.push(item);
-        }
-      } else if (!firstError) {
-        firstError = res.reason;
-      }
-    }
-    if (succeeded === 0 && firstError) {
-      throw firstError;
-    }
-    return merged;
+    return listIssues({
+      status: ACTIVE_AND_WAITING_QUERY_STATUSES.join(","),
+      project,
+      threadKey,
+      limit,
+    }, signal);
   }
 
   async function listProjects(signal) {
@@ -1032,6 +1061,7 @@ export function createMomentoApiClient({
       lastError: lastTokenError,
     }),
     listQuestions,
+    listQuestionsForThread,
     answerQuestion,
     dismissQuestion,
     listIssues,
