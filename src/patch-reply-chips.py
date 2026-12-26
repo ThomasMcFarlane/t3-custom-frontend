@@ -5,11 +5,16 @@ import re
 IMPORTS = 'import {AssistantReplyBlocks} from "./trial-reply-chips.mjs";\n'
 
 ROW_COUNT_RE = re.compile(r"rowCount:([A-Za-z_$][\w$]*)\.length")
+ROW_INDEX_ROWS_RE = re.compile(r"\.findIndex\([A-Za-z_$][\w$]*\([A-Za-z_$][\w$]*\)\):-1")
+ROW_INDEX_VAR_RE = re.compile(r"([A-Za-z_$][\w$]*)\.findIndex\(")
+ROWS_LIST_REF_RE = re.compile(r"rowIndex:[A-Za-z_$][\w$]*,listRef:[A-Za-z_$][\w$]*")
 SHARED_STATE_RE = re.compile(
     r"(pendingApprovals:[^,]+,"
     r"respondingRequestIds:[^,]+,"
     r"canOperateThread:[^,]+,"
     r"onRespondToApproval:[^,]+,"
+    r"(?:onCiteAssistantText:[^,]+,"
+    r"onAskAssistantTextInSideChat:[^,]+,)?"
     r"citationRequest:[^,]+,"
     r"onReplyToResponse:[^,]+,"
     r"listRef:[^,]+,)"
@@ -289,11 +294,21 @@ def _extend_react_compiler_memo(
 def inject_timeline_entries(code: str) -> str:
     """Expose timeline rows on TimelineRowCtx sharedState with single-anchor safety."""
     row_matches = list(ROW_COUNT_RE.finditer(code))
-    if len(row_matches) != 1:
+    if len(row_matches) == 1:
+        rows_var = row_matches[0].group(1)
+    elif len(row_matches) == 0:
+        fallback_matches = [
+            m for m in re.finditer(r"([A-Za-z_$][\w$]*)\.findIndex\([A-Za-z_$][\w$]*\([A-Za-z_$][\w$]*\)\):-1", code)
+        ]
+        if len(fallback_matches) != 1:
+            raise ValueError(
+                f"Expected one ReadOnlyThreadTimeline rowCount or findIndex rows anchor, found {len(row_matches)}/{len(fallback_matches)}"
+            )
+        rows_var = fallback_matches[0].group(1)
+    else:
         raise ValueError(
             f"Expected one ReadOnlyThreadTimeline rowCount anchor, found {len(row_matches)}"
         )
-    rows_var = row_matches[0].group(1)
 
     state_matches = list(SHARED_STATE_RE.finditer(code))
     if len(state_matches) != 1:
