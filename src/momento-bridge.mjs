@@ -466,6 +466,7 @@ export function resolveHostThreadId({
   const iframe = frame ?? findIframeElement(source, documentImpl);
   const owningPane = iframe?.closest?.("[data-t3-split-chat]") ?? null;
   const owningKey = owningPane?.dataset?.t3SplitChat ?? owningPane?.getAttribute?.("data-t3-split-chat") ?? null;
+  if (typeof owningKey === "string" && /^draft:/i.test(owningKey.trim())) return null;
   const owningThreadId = parseThreadIdFromChatKey(owningKey);
   if (owningThreadId) return owningThreadId;
 
@@ -473,19 +474,20 @@ export function resolveHostThreadId({
     const resolved = getThreadId(source, iframe);
     if (typeof resolved === "string" && resolved.trim()) {
       const trimmed = resolved.trim();
-      if (!/^draft:/i.test(trimmed)) {
-        return parseThreadIdFromChatKey(trimmed) ?? trimmed;
-      }
+      if (/^draft:/i.test(trimmed)) return null;
+      return parseThreadIdFromChatKey(trimmed) ?? trimmed;
     }
   }
 
   const workspace = documentImpl?.querySelector?.("[data-t3-split-active]") ?? null;
   const activeKey = workspace?.dataset?.t3SplitActive ?? workspace?.getAttribute?.("data-t3-split-active") ?? null;
+  if (typeof activeKey === "string" && /^draft:/i.test(activeKey.trim())) return null;
   const activeThreadId = parseThreadIdFromChatKey(activeKey);
   if (activeThreadId) return activeThreadId;
 
   const activePane = documentImpl?.querySelector?.("[data-t3-split-chat][data-split-active]") ?? null;
   const activePaneKey = activePane?.dataset?.t3SplitChat ?? activePane?.getAttribute?.("data-t3-split-chat") ?? null;
+  if (typeof activePaneKey === "string" && /^draft:/i.test(activePaneKey.trim())) return null;
   const activePaneThreadId = parseThreadIdFromChatKey(activePaneKey);
   if (activePaneThreadId) return activePaneThreadId;
 

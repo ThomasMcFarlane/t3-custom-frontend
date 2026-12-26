@@ -740,7 +740,7 @@ def patch_chat(code: str) -> str:
         # o marks a server thread and Z is React. The pane controls sit left of the project icon.
         code = replace_once(
             code, 't[101]=we):we=t[101],we});function nP(e)',
-            't[101]=we):we=t[101],splitBreadcrumb(Z,$.jsx,we,o?n+":"+r:r?"draft:"+r:null)});function nP(e)',
+            't[101]=we):we=t[101],splitBreadcrumb(Z,$.jsx,we,o?n+":"+r:null)});function nP(e)',
         )
     else:
         # 0.1.19
@@ -941,7 +941,7 @@ def patch_chat(code: str) -> str:
         # Breadcrumb
         code = replace_once(
             code, 't[114]=Ve):Ve=t[114],Ve});function NQ(e)',
-            't[114]=Ve):Ve=t[114],splitBreadcrumb(Z,$.jsx,Ve,o?n+":"+r:r?"draft:"+r:null)});function NQ(e)',
+            't[114]=Ve):Ve=t[114],splitBreadcrumb(Z,$.jsx,Ve,o?n+":"+r:null)});function NQ(e)',
         )
     return (
         'import {getSplitPaneContext,handleSplitNavigate,ownsSplitEvent,resolveSplitEventKey,splitBreadcrumb} from "./chat-splits.mjs";\n'

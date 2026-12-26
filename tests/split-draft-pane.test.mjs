@@ -67,6 +67,7 @@ function createTestHarness() {
   let rootElement = null;
   let pendingEffects = [];
   let pendingLayoutEffects = [];
+  const contextStack = new Map();
 
   function jsx(type, props, key = null) {
     return { type, props: props ?? {}, key };
@@ -126,6 +127,20 @@ function createTestHarness() {
       output: null,
     };
     fiber.props = element.props;
+
+    if (element.type && element.type.$$context) {
+      const ctx = element.type.$$context;
+      const stack = contextStack.get(ctx) ?? [];
+      stack.push(element.props?.value);
+      contextStack.set(ctx, stack);
+      try {
+        const nextChildren = flattenChildren(element.props?.children);
+        fiber.children = reconcileChildren(fiber.children, nextChildren);
+      } finally {
+        stack.pop();
+      }
+      return fiber;
+    }
 
     if (typeof element.type === "function") {
       const prevFiberCtx = currentFiber;
@@ -191,6 +206,17 @@ function createTestHarness() {
     }
   }
 
+  function collectEffectsPostOrder(fiber, layoutOut, effectsOut) {
+    if (!fiber) return;
+    for (const child of fiber.children ?? []) {
+      collectEffectsPostOrder(child, layoutOut, effectsOut);
+    }
+    for (const hook of fiber.hooks ?? []) {
+      if (hook.kind === "layoutEffect" && hook.dirty) layoutOut.push(hook);
+      if (hook.kind === "effect" && hook.dirty) effectsOut.push(hook);
+    }
+  }
+
   function flushRender() {
     if (isRendering) {
       needsRerender = true;
@@ -203,8 +229,9 @@ function createTestHarness() {
         pendingEffects = [];
         pendingLayoutEffects = [];
         rootFiber = renderElement(rootElement, rootFiber);
-        const layout = pendingLayoutEffects;
-        const effects = pendingEffects;
+        const layout = [];
+        const effects = [];
+        collectEffectsPostOrder(rootFiber, layout, effects);
         flushEffects(layout);
         flushEffects(effects);
         if (!needsRerender && pendingEffects.length === 0 && pendingLayoutEffects.length === 0) break;
@@ -215,6 +242,29 @@ function createTestHarness() {
   }
 
   const React = {
+    isValidElement: (el) => Boolean(el && typeof el === "object" && el.props),
+    Children: {
+      toArray: (c) => (c == null ? [] : Array.isArray(c) ? c : [c]),
+    },
+    cloneElement: (el, _props, ...children) => ({
+      ...el,
+      props: { ...el.props, children },
+    }),
+    createContext(defaultValue) {
+      const ctx = { _defaultValue: defaultValue };
+      const Provider = function ContextProvider({ value, children }) {
+        return children;
+      };
+      Provider.$$context = ctx;
+      ctx.Provider = Provider;
+      return ctx;
+    },
+    useContext(ctx) {
+      if (!ctx) return undefined;
+      const stack = contextStack.get(ctx);
+      if (stack && stack.length > 0) return stack[stack.length - 1];
+      return ctx._defaultValue;
+    },
     use: () => null,
     useCallback(fn) {
       return fn;
@@ -703,7 +753,7 @@ test("mo-en2spx: single-pane draft renders inside SplitWorkspace and preserves p
   }
 });
 
-test("mo-en2spx R1 B1: handleSplitNavigate renders promoted Navigate, suppresses inactive, and closes unknown draft pane", () => {
+test("mo-en2spx R1/R2 B1: handleSplitNavigate renders promoted draft Navigate, suppresses server Navigate to /, and closes unknown draft pane", () => {
   const harness = createTestHarness();
   try {
     const promotedNav = harness.jsx("Navigate", { to: "/$environmentId/$threadId", replace: true });
@@ -719,13 +769,23 @@ test("mo-en2spx R1 B1: handleSplitNavigate renders promoted Navigate, suppresses
       null,
     );
 
+    // Server pane Navigate (to "/" or elsewhere) is ALWAYS suppressed so the pane shows "Unavailable"
+    assert.equal(
+      handleSplitNavigate(harness.React, harness.jsx, homeNav, "hq0:server-1", false),
+      null,
+    );
+    assert.equal(
+      handleSplitNavigate(harness.React, harness.jsx, promotedNav, "hq0:server-1", false),
+      null,
+    );
+
     // Inactive unknown/missing draft must NOT navigate or close
     assert.equal(
       handleSplitNavigate(harness.React, harness.jsx, homeNav, "draft:missing", true),
       null,
     );
 
-    // Active unknown/missing draft dispatches close command for its pane instead of navigating to "/"
+    // Active unknown/missing draft falls back to dispatching close command when no context closePane exists
     const commands = [];
     harness.win.addEventListener("t3-split-pane-command", (ev) => commands.push(ev.detail));
     const closeEl = handleSplitNavigate(harness.React, harness.jsx, homeNav, "draft:missing", false);
@@ -737,27 +797,235 @@ test("mo-en2spx R1 B1: handleSplitNavigate renders promoted Navigate, suppresses
   }
 });
 
-test("mo-en2spx R1 B2: splitBreadcrumb prepends pane controls for draft panes too", () => {
-  const React = {
-    isValidElement: (el) => Boolean(el && typeof el === "object" && el.props),
-    Children: {
-      toArray: (c) => (c == null ? [] : Array.isArray(c) ? c : [c]),
+test("mo-en2spx R2 B1: missing draft pane closes directly via SplitPaneContext.closePane even when child effects run before parent effects", () => {
+  const harness = createTestHarness();
+  const navCalls = [];
+  const makeRouteWorkspace = (knownDrafts) => createSplitWorkspace({
+    React: harness.React,
+    jsx: harness.jsx,
+    SidebarInset: ({ children, ...rest }) => harness.jsx("main", { ...rest, children }),
+    ThreadRouteView: ({ target, split }) => {
+      if (target?.kind === "draft" && !knownDrafts.has(target.draftId)) {
+        const nav = harness.jsx("Navigate", { to: "/", replace: true });
+        return handleSplitNavigate(harness.React, harness.jsx, nav, split.key, split.inactive);
+      }
+      return harness.jsx("div", { "data-route-key": split.key });
     },
-    cloneElement: (el, _props, ...children) => ({
-      ...el,
-      props: { ...el.props, children },
-    }),
-  };
-  const jsx = (type, props, key = null) => ({ type, props: props ?? {}, key });
-  const baseEl = jsx("div", { className: "breadcrumb", children: [jsx("span", { children: "New thread" })] });
+    useNavigate: () => (opts) => navCalls.push(opts),
+    ComposerContext: function ComposerContext({ children }) { return children; },
+  });
 
-  const draftBreadcrumb = splitBreadcrumb(React, jsx, baseEl, "draft:d-ctrl-1");
-  assert.notEqual(draftBreadcrumb, baseEl);
-  assert.equal(draftBreadcrumb.props.children[0].props.className, "t3-split-breadcrumb-controls");
-  assert.equal(draftBreadcrumb.props.children[0].props.children.props.chatKey, "draft:d-ctrl-1");
+  try {
+    // 1. Initial mount of /draft/MISSING in split [A, draft:MISSING]
+    harness.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      tree: { tabs: ["hq0:A"], selected: "hq0:A" },
+      active: "hq0:A",
+      maximised: false,
+    }));
+    const SplitWS1 = makeRouteWorkspace(new Set());
+    harness.render(harness.jsx(SplitWS1, {
+      target: { kind: "draft", draftId: "MISSING" },
+      modalOpen: false,
+      fallback: null,
+    }));
+    // Wait: SplitWorkspace was opened from [A] with route draft:MISSING (single-pane replacement if no split).
+    // Now test explicit 2-pane split [A, draft:MISSING]:
+    harness.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      tree: {
+        axis: "x",
+        ratio: 0.5,
+        first: { tabs: ["hq0:A"], selected: "hq0:A" },
+        second: { tabs: ["draft:MISSING"], selected: "draft:MISSING" },
+      },
+      active: "hq0:A",
+      maximised: false,
+    }));
+    // Note: readLayout strips drafts on reload, so simulate navigating to missing draft inside an open workspace.
+    // 2. Navigating to a missing draft in a single pane navigates to "/"
+    navCalls.length = 0;
+    const SplitSingle = makeRouteWorkspace(new Set());
+    harness.localStorage.removeItem(STORAGE_KEY);
+    harness.render(harness.jsx(SplitSingle, {
+      target: { kind: "draft", draftId: "ONLY-MISSING" },
+      modalOpen: false,
+      fallback: null,
+    }));
+    assert.ok(
+      navCalls.some((c) => c.to === "/" && c.replace === true),
+      `Expected navigate to "/" for single-pane missing draft, got ${JSON.stringify(navCalls)}`,
+    );
 
-  const invalidBreadcrumb = splitBreadcrumb(React, jsx, baseEl, "draft:");
-  assert.equal(invalidBreadcrumb, baseEl);
+    // 3. Two-pane split [hq0:A, draft:d2] where d2 becomes discarded:
+    //    inactive click activates d2 -> CloseMissingDraftPane calls closePane("draft:d2") -> returns to hq0:A
+    const known = new Set(["d2"]);
+    navCalls.length = 0;
+    harness.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      tree: { tabs: ["hq0:A"], selected: "hq0:A" },
+      active: "hq0:A",
+      maximised: false,
+    }));
+    const SplitTwo = makeRouteWorkspace(known);
+    harness.render(harness.jsx(SplitTwo, {
+      target: { kind: "server", threadRef: { environmentId: "hq0", threadId: "A" } },
+      modalOpen: false,
+      fallback: null,
+    }));
+    harness.win.dispatchEvent(new CustomEvent("t3-split-add-chat", {
+      detail: { key: "draft:d2", zone: "right" },
+    }));
+    assert.equal(
+      harness.findAll((f) => f.type === "section" && f.props?.className === "t3-split-chat").length,
+      2,
+    );
+    // Navigate back to A so draft:d2 is inactive
+    harness.render(harness.jsx(SplitTwo, {
+      target: { kind: "server", threadRef: { environmentId: "hq0", threadId: "A" } },
+      modalOpen: false,
+      fallback: null,
+    }));
+    // Discard d2 while it is inactive; pane stays open until clicked/activated
+    known.delete("d2");
+    harness.render(harness.jsx(SplitTwo, {
+      target: { kind: "server", threadRef: { environmentId: "hq0", threadId: "A" } },
+      modalOpen: false,
+      fallback: null,
+    }));
+    assert.equal(
+      harness.findAll((f) => f.type === "section" && f.props?.["data-t3-split-chat"] === "draft:d2").length,
+      1,
+    );
+    // Clicking the discarded inactive draft pane activates it -> closes it cleanly -> focuses hq0:A
+    navCalls.length = 0;
+    const draftSection = harness.findAll((f) => f.type === "section" && f.props?.["data-t3-split-chat"] === "draft:d2")[0];
+    draftSection.props.onPointerDownCapture();
+    harness.render(harness.jsx(SplitTwo, {
+      target: { kind: "draft", draftId: "d2" },
+      modalOpen: false,
+      fallback: null,
+    }));
+    assert.equal(
+      harness.findAll((f) => f.type === "section" && f.props?.["data-t3-split-chat"] === "draft:d2").length,
+      0,
+    );
+    assert.equal(
+      harness.findAll((f) => f.type === "section" && f.props?.["data-t3-split-chat"] === "hq0:A").length,
+      1,
+    );
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("mo-en2spx R2 B2: splitBreadcrumb uses SplitPaneContext draft:<draftId> even when activeThreadId differs", () => {
+  const harness = createTestHarness();
+  try {
+    const dispatched = [];
+    harness.win.addEventListener("t3-split-pane-command", (ev) => dispatched.push(ev.detail));
+    const dragged = [];
+    harness.win.addEventListener("t3-split-pointer-drag", (ev) => dragged.push(ev.detail));
+
+    const SplitWorkspace = createSplitWorkspace({
+      React: harness.React,
+      jsx: harness.jsx,
+      SidebarInset: ({ children, ...rest }) => harness.jsx("main", { ...rest, children }),
+      ThreadRouteView: ({ split }) => {
+        const baseBreadcrumb = harness.jsx("div", {
+          className: "breadcrumb",
+          children: [harness.jsx("span", { children: "New thread" })],
+        });
+        // Intentionally pass a WRONG draft:<activeThreadId> to prove SplitPaneContext wins
+        const wrongChatKey = split.key.startsWith("draft:") ? "draft:wrong-active-thread-id" : split.key;
+        return splitBreadcrumb(harness.React, harness.jsx, baseBreadcrumb, wrongChatKey);
+      },
+      useNavigate: () => () => {},
+      ComposerContext: function ComposerContext({ children }) { return children; },
+    });
+
+    harness.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      tree: { tabs: ["hq0:server-1"], selected: "hq0:server-1" },
+      active: "hq0:server-1",
+      maximised: false,
+    }));
+    harness.render(harness.jsx(SplitWorkspace, {
+      target: { kind: "server", threadRef: { environmentId: "hq0", threadId: "server-1" } },
+      modalOpen: false,
+      fallback: null,
+    }));
+    harness.win.dispatchEvent(new CustomEvent("t3-split-add-chat", {
+      detail: { key: "draft:real-draft-id-99", zone: "right" },
+    }));
+
+    const controls = harness.findAll((f) => f.type === "span" && f.props?.className === "t3-split-breadcrumb-controls");
+    const draftControl = controls.find((c) => {
+      const inner = c.children?.[0];
+      return inner?.props?.chatKey === "draft:real-draft-id-99";
+    });
+    assert.ok(draftControl, "Expected breadcrumb controls with exact draft:real-draft-id-99 key");
+
+    const buttons = harness.findAll(
+      (f) => f.type === "button" && (
+        f.props?.["aria-label"] === "Close chat pane"
+        || f.props?.["aria-label"] === "Maximise chat pane"
+        || f.props?.["aria-label"] === "Move chat pane"
+      ),
+    );
+    const closeBtn = buttons.find((b) => b.props["aria-label"] === "Close chat pane");
+    assert.ok(closeBtn, "Expected close button");
+    const maxBtn = buttons.find((b) => b.props["aria-label"] === "Maximise chat pane");
+    assert.ok(maxBtn, "Expected maximise button");
+
+    // Verify all pane control actions in the draft pane emit draft:real-draft-id-99
+    const draftPaneControls = draftControl.children[0].children;
+    const draftClose = draftPaneControls.find((f) => f.props?.["aria-label"] === "Close chat pane");
+    const draftMax = draftPaneControls.find((f) => f.props?.["aria-label"] === "Maximise chat pane");
+    const draftDrag = draftPaneControls.find((f) => f.props?.["aria-label"] === "Move chat pane");
+    assert.ok(draftClose && draftMax && draftDrag, "Expected close, maximise, and drag controls on draft pane");
+
+    draftMax.props.onClick({ stopPropagation() {} });
+    draftClose.props.onClick({ stopPropagation() {} });
+    assert.deepEqual(dispatched, [
+      { action: "maximise", key: "draft:real-draft-id-99" },
+      { action: "close", key: "draft:real-draft-id-99" },
+    ]);
+
+    const listeners = new Map();
+    const prevAdd = harness.win.addEventListener;
+    harness.win.addEventListener = (t, fn) => {
+      if (!listeners.has(t)) listeners.set(t, []);
+      listeners.get(t).push(fn);
+      prevAdd.call(harness.win, t, fn);
+    };
+    const prevDocument = globalThis.document;
+    globalThis.document = {
+      documentElement: { setAttribute() {}, removeAttribute() {} },
+      body: { classList: { add() {}, remove() {} } },
+      elementsFromPoint: () => [],
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    try {
+      draftDrag.props.onPointerDown({
+        button: 0,
+        pointerId: 1,
+        clientX: 10,
+        clientY: 10,
+        preventDefault() {},
+        stopPropagation() {},
+        currentTarget: { setPointerCapture() {} },
+      });
+      harness.win.dispatchEvent(Object.assign(new Event("pointermove"), { clientX: 50, clientY: 50 }));
+      harness.win.dispatchEvent(Object.assign(new Event("pointerup"), { clientX: 50, clientY: 50 }));
+    } finally {
+      globalThis.document = prevDocument;
+    }
+    harness.win.addEventListener = prevAdd;
+    assert.ok(
+      dragged.some((d) => d.key === "draft:real-draft-id-99"),
+      `Expected drag event with draft:real-draft-id-99, got ${JSON.stringify(dragged)}`,
+    );
+  } finally {
+    harness.cleanup();
+  }
 });
 
 test("mo-en2spx R1 B3: resolveSplitEventKey scopes draft and server ChatViews while excluding embedded side chats", () => {
@@ -803,6 +1071,35 @@ test("mo-en2spx R1 S1: composer bridge and momento bridge reject draft: keys as 
     }),
     null,
   );
+  // R2 S1: iframe inside an INACTIVE draft pane must return null immediately
+  // and NEVER fall through to the active server pane's thread ID.
+  const activeServerDoc = {
+    querySelector: (sel) => {
+      if (sel === "[data-t3-split-active]") {
+        return {
+          dataset: { t3SplitActive: "hq0:server-A" },
+          getAttribute: (name) => (name === "data-t3-split-active" ? "hq0:server-A" : null),
+        };
+      }
+      if (sel === "[data-t3-split-chat][data-split-active]") {
+        return {
+          dataset: { t3SplitChat: "hq0:server-A" },
+          getAttribute: (name) => (name === "data-t3-split-chat" ? "hq0:server-A" : null),
+        };
+      }
+      return null;
+    },
+    querySelectorAll: () => [],
+  };
+  assert.equal(
+    resolveHostThreadId({
+      frame: fakeIframe,
+      documentImpl: activeServerDoc,
+      windowImpl: { location: { pathname: "/hq0/server-A" } },
+      getThreadId: () => "hq0:server-A",
+    }),
+    null,
+  );
   // Server pane still resolves cleanly
   const serverPane = {
     dataset: { t3SplitChat: "hq0:real-thread-42" },
@@ -837,6 +1134,30 @@ test("mo-en2spx R1 S3: over-long draft ID (>1018 chars) does not crash SplitWork
     }));
     assert.equal(harness.findAll((f) => f.props?.["data-fallback"] === "safe").length, 1);
     assert.equal(harness.findAll((f) => f.type === "section" && f.props?.className === "t3-split-chat").length, 0);
+
+    // R2 Minor: when fallback is null (as in patch_routes), over-long draft ID renders a safe status fallback and navigates to "/"
+    const navCalls = [];
+    const SplitWSNullFallback = createSplitWorkspace({
+      React: harness.React,
+      jsx: harness.jsx,
+      SidebarInset: ({ children, ...rest }) => harness.jsx("main", { ...rest, children }),
+      ThreadRouteView: () => harness.jsx("div"),
+      useNavigate: () => (opts) => navCalls.push(opts),
+      ComposerContext: function ComposerContext({ children }) { return children; },
+    });
+    harness.render(harness.jsx(SplitWSNullFallback, {
+      target: { kind: "draft", draftId: tooLongId },
+      modalOpen: false,
+      fallback: null,
+    }));
+    assert.equal(
+      harness.findAll((f) => f.props?.className === "t3-split-invalid-draft").length,
+      1,
+    );
+    assert.ok(
+      navCalls.some((c) => c.to === "/" && c.replace === true),
+      `Expected navigate to "/" for over-long draft ID, got ${JSON.stringify(navCalls)}`,
+    );
   } finally {
     harness.cleanup();
   }

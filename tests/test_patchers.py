@@ -1718,8 +1718,8 @@ store.reset();
         self.assertIn('getSplitPaneContext(Z)', chat_splits_src)
         self.assertIn('resolveSplitEventKey(d,splitPane,trialSplitCtx,O)', chat_splits_src)
         self.assertIn('resolveSplitEventKey(d,splitPane,trialSplitCtx,na)', chat_splits_src)
-        self.assertIn('splitBreadcrumb(Z,$.jsx,we,o?n+":"+r:r?"draft:"+r:null)', chat_splits_src)
-        self.assertIn('splitBreadcrumb(Z,$.jsx,Ve,o?n+":"+r:r?"draft:"+r:null)', chat_splits_src)
+        self.assertIn('splitBreadcrumb(Z,$.jsx,we,o?n+":"+r:null)', chat_splits_src)
+        self.assertIn('splitBreadcrumb(Z,$.jsx,Ve,o?n+":"+r:null)', chat_splits_src)
 
     def test_mo_k019ne_composer_widget_slot_mounted_above_composer_shell(self):
         """Regression test for mo-k019ne: ComposerWidgetSlot must be mounted

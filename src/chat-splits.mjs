@@ -405,16 +405,28 @@ function PaneControls({ React, jsx, chatKey }) {
   ];
 }
 
+function SplitBreadcrumbControls({ React, jsx, chatKey }) {
+  const ctx = getSplitPaneContext(React);
+  const splitCtx = typeof React?.useContext === "function" && ctx
+    ? React.useContext(ctx)
+    : null;
+  const effectiveKey = isDraftKey(splitCtx?.key)
+    ? splitCtx.key
+    : (parsePaneKey(chatKey) ? chatKey : splitCtx?.key ?? null);
+  if (!parsePaneKey(effectiveKey)) return null;
+  return jsx("span", {
+    className: "t3-split-breadcrumb-controls",
+    "data-thread-selection-safe": true,
+    children: jsx(PaneControls, { React, jsx, chatKey: effectiveKey }),
+  }, "t3-split-controls");
+}
+
 // Prepend the pane controls to the thread breadcrumb row, left of the project icon.
 export function splitBreadcrumb(React, jsx, element, chatKey) {
-  if (!React.isValidElement(element) || !parsePaneKey(chatKey)) return element;
+  if (!React.isValidElement(element)) return element;
   const children = React.Children.toArray(element.props.children);
   return React.cloneElement(element, undefined,
-    jsx("span", {
-      className: "t3-split-breadcrumb-controls",
-      "data-thread-selection-safe": true,
-      children: jsx(PaneControls, { React, jsx, chatKey }),
-    }, "t3-split-controls"),
+    jsx(SplitBreadcrumbControls, { React, jsx, chatKey }, "t3-split-controls-slot"),
     ...children);
 }
 
@@ -435,20 +447,37 @@ export function resolveSplitEventKey(embedded, splitPane, splitContext, fallback
 }
 
 function CloseMissingDraftPane({ React, paneKey }) {
+  const ctx = getSplitPaneContext(React);
+  const splitCtx = typeof React?.useContext === "function" && ctx
+    ? React.useContext(ctx)
+    : null;
+  const closePane = splitCtx?.closePane;
   React.useEffect(() => {
-    window.dispatchEvent(new CustomEvent("t3-split-pane-command", {
-      detail: { action: "close", key: paneKey },
-    }));
-  }, [paneKey]);
+    if (typeof closePane === "function") {
+      closePane(paneKey);
+    } else {
+      window.dispatchEvent(new CustomEvent("t3-split-pane-command", {
+        detail: { action: "close", key: paneKey },
+      }));
+    }
+  }, [paneKey, closePane]);
   return null;
 }
 
 export function handleSplitNavigate(React, jsx, navigateElement, paneKey, inactive) {
   if (inactive || !navigateElement) return null;
-  if (paneKey && isDraftKey(paneKey) && navigateElement?.props?.to === "/") {
-    return jsx(CloseMissingDraftPane, { React, paneKey });
+  if (navigateElement?.props?.to === "/") {
+    if (paneKey && isDraftKey(paneKey)) {
+      return jsx(CloseMissingDraftPane, { React, paneKey });
+    }
+    // Server panes never navigate the entire split workspace to "/".
+    return null;
   }
-  return navigateElement;
+  // Only allow an active promoted draft to navigate to its new server thread.
+  if (paneKey && isDraftKey(paneKey)) {
+    return navigateElement;
+  }
+  return null;
 }
 
 export function ownsSplitEvent(key, target) {
@@ -565,7 +594,7 @@ export function createSplitWorkspace({
 }) {
   const { use, useEffect, useLayoutEffect, useRef, useState } = React;
 
-  function Chat({ chatKey, active, hidden, modalOpen, box, onActivate }) {
+  function Chat({ chatKey, active, hidden, modalOpen, box, onActivate, closePane }) {
     const sharedHandle = use(ComposerContext);
     const activeHandle = useRef(null);
     const [localHandle] = useState(() => {
@@ -596,7 +625,7 @@ export function createSplitWorkspace({
     });
     const content = SplitPaneContext
       ? jsx(SplitPaneContext.Provider ?? SplitPaneContext, {
-          value: { key: chatKey, inactive: !active, hidden },
+          value: { key: chatKey, inactive: !active, hidden, closePane },
           children: routeElement,
         })
       : routeElement;
@@ -655,6 +684,7 @@ export function createSplitWorkspace({
   return function SplitWorkspace({ target, modalOpen, fallback }) {
     const navigate = useNavigate();
     const routeKey = routeKeyForTarget(target);
+    const invalidDraft = target?.kind === "draft" && !routeKey;
     const root = useRef(null);
     const [layout, setLayout] = useState(() => {
       const saved = readLayout();
@@ -758,6 +788,7 @@ export function createSplitWorkspace({
 
     function close(key) {
       const group = findLeaf(layout.tree, key);
+      if (!group) return;
       const tree = removeChat(layout.tree, key);
       const sibling = group.tabs.find((tab) => tab !== key);
       const active = layout.active === key
@@ -766,6 +797,19 @@ export function createSplitWorkspace({
       setLayout({ tree, active, maximised: layout.maximised && Boolean(tree) });
       if (active !== layout.active) go(active, true);
     }
+    const closeRef = useRef(close);
+    closeRef.current = close;
+    const stableClosePaneRef = useRef(null);
+    if (!stableClosePaneRef.current) {
+      stableClosePaneRef.current = (key) => closeRef.current?.(key);
+    }
+    const closePane = stableClosePaneRef.current;
+
+    useEffect(() => {
+      if (invalidDraft) {
+        void navigate({ to: "/", replace: true });
+      }
+    }, [invalidDraft, navigate]);
 
     useEffect(() => {
       try {
@@ -952,8 +996,16 @@ export function createSplitWorkspace({
       warmEmbedRegistry?.flushPaneMapping?.();
     }, [warmEmbedRegistry, paneMappingKey]);
 
+    const emptyFallback = fallback ?? (invalidDraft
+      ? jsx("div", {
+          className: "t3-split-invalid-draft",
+          role: "status",
+          children: "This draft link is invalid.",
+        }, "invalid-draft")
+      : null);
+
     if (!layout.tree) {
-      return [attentionFeedHost, fallback];
+      return [attentionFeedHost, emptyFallback];
     }
     const hoveredSegment = hovered && dividers.find((segment) => segment.id === hovered.id);
     const highlighted = resizing ?? new Set(hoveredSegment
@@ -986,6 +1038,7 @@ export function createSplitWorkspace({
                     chatKey: key, active: key === activeKey,
                     hidden: !visible || key !== selected, modalOpen, box: rect,
                     onActivate: () => activate(key),
+                    closePane,
                   }, "chat:" + key)),
                   visible && jsx("div", {
                     className: "t3-split-chrome",
@@ -1035,7 +1088,7 @@ export function createSplitWorkspace({
           }, "split-root"),
         ],
       }, "split-workspace"),
-      !show && fallback,
+      !show && emptyFallback,
     ];
   };
 }
