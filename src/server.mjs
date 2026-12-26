@@ -18,7 +18,18 @@ import {
 const {
   ASSET_DIR, DRAIN_FORCE_CLOSE_MS, DRAIN_GRACE_MS, FRONTEND_HOST, FRONTEND_PORT, METRICS_PORT,
   SIGNING_KEY_FILE, T3_INFINITY_CONFIG_FILE, T3_INFINITY_DEFAULT_WIDGETS, T3_INFINITY_RIGHT_PANELS,
+  WEB_HOST, WEB_PORT,
 } = process.env;
+const rawWebPort = typeof WEB_PORT === "string" ? WEB_PORT.trim() : "";
+let webPort = null;
+if (rawWebPort !== "") {
+  const parsedWebPort = /^\d+$/.test(rawWebPort) ? Number(rawWebPort) : Number.NaN;
+  if (!Number.isInteger(parsedWebPort) || parsedWebPort < 1 || parsedWebPort > 65535) {
+    throw new Error(`Invalid WEB_PORT value: ${JSON.stringify(rawWebPort)} (expected integer 1..65535)`);
+  }
+  webPort = parsedWebPort;
+}
+const expectedWebHost = typeof WEB_HOST === "string" ? WEB_HOST.trim().toLowerCase() : "";
 const rawDrainGrace = typeof DRAIN_GRACE_MS === "string" ? DRAIN_GRACE_MS.trim() : "";
 const parsedDrainGraceMs = rawDrainGrace === "" ? Number.NaN : Number(rawDrainGrace);
 const drainGraceMs = Number.isFinite(parsedDrainGraceMs) && parsedDrainGraceMs >= 0
@@ -220,6 +231,118 @@ frontend.maxConnections = 256;
 // Bound stalled transfers and dead watches. Valid SSE emits data every 15 seconds.
 frontend.setTimeout(60_000);
 
+function isAllowedWebHost(hostHeader) {
+  if (typeof hostHeader !== "string" || hostHeader.trim() === "") return false;
+  if (!expectedWebHost) return true;
+  const normalized = hostHeader.trim().toLowerCase();
+  if (normalized === expectedWebHost) return true;
+  if (!expectedWebHost.includes(":") && normalized.startsWith(expectedWebHost + ":")) {
+    return /^\d+$/.test(normalized.slice(expectedWebHost.length + 1));
+  }
+  return false;
+}
+
+function sendWebRuntimeConfig(request, response) {
+  const type = "application/json; charset=utf-8";
+  const body = Buffer.from(JSON.stringify(loadRuntimeConfig()), "utf8");
+  const headers = {
+    "Cache-Control": "no-store",
+    "Content-Type": type,
+    "Content-Length": body.byteLength,
+    "X-Content-Type-Options": "nosniff",
+  };
+  if (draining) headers.Connection = "close";
+  response.writeHead(200, headers);
+  count(200);
+  response.end(request.method === "HEAD" ? undefined : body);
+}
+
+function matchesIfNoneMatch(headerValue, etag) {
+  if (typeof headerValue !== "string" || headerValue.trim() === "") return false;
+  for (const part of headerValue.split(",")) {
+    const token = part.trim();
+    if (token === "*" || token === etag || token === `W/${etag}`) return true;
+  }
+  return false;
+}
+
+function sendWebAsset(request, response, path) {
+  const asset = assets.get(path === "/" ? "/index.html" : path) ??
+    (request.headers.accept?.includes("text/html") && !path.startsWith("/assets/") && !extname(path)
+      ? assets.get("/index.html") : undefined);
+  const status = asset ? (asset.size > maxAssetBytes ? 502 : 200) : 404;
+  if (status !== 200) {
+    writeError(response, status);
+    return;
+  }
+  const type = contentTypes.get(extname(asset.name)) ?? "application/octet-stream";
+  const isHtml = asset.name === "index.html" || type.startsWith("text/html");
+  const etag = `"${asset.digest}"`;
+  const headers = {
+    "Cache-Control": "no-cache",
+    ETag: etag,
+    "X-Content-Type-Options": "nosniff",
+  };
+  if (isHtml) {
+    headers["Content-Security-Policy"] = "frame-ancestors 'none'";
+    headers["X-Frame-Options"] = "DENY";
+  }
+  if (draining) headers.Connection = "close";
+  if (matchesIfNoneMatch(request.headers["if-none-match"], etag)) {
+    response.writeHead(304, headers);
+    count(304);
+    response.end();
+    return;
+  }
+  headers["Content-Type"] = type;
+  headers["Content-Length"] = asset.size;
+  response.writeHead(200, headers);
+  count(200);
+  if (request.method === "HEAD") {
+    response.end();
+    return;
+  }
+  pipeline(createReadStream(join(assetDir, "client", asset.name)), response, (error) => {
+    if (error && error.code !== "ERR_STREAM_PREMATURE_CLOSE") count(500);
+  });
+}
+
+let web = null;
+if (webPort !== null) {
+  web = createServer({ headersTimeout: 5_000, requestTimeout: 10_000 }, (request, response) => {
+    const target = request.url;
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      writeError(response, 405);
+      return;
+    }
+    if (!isAllowedWebHost(request.headers.host) || !target?.startsWith("/") || target.startsWith("//")) {
+      writeError(response, 404);
+      return;
+    }
+    let path;
+    try {
+      path = decodeURIComponent(target.split("?", 1)[0]);
+    } catch {
+      writeError(response, 400, false);
+      return;
+    }
+    if (path.includes("\\") || path.includes("\0") || /(?:^|\/)\.{1,2}(?:\/|$)/.test(path) ||
+        isBackendPath(path)) {
+      writeError(response, 404);
+      return;
+    }
+    if (path === RUNTIME_CONFIG_PATH) {
+      sendWebRuntimeConfig(request, response);
+      return;
+    }
+    sendWebAsset(request, response, path);
+  });
+  web.maxConnections = 256;
+  web.keepAliveTimeout = 95_000;
+  web.headersTimeout = Math.max(web.keepAliveTimeout + 1_000, 96_000);
+  web.setTimeout(100_000);
+}
+
 const metrics = createServer((request, response) => {
   if (request.method === "GET" && request.url === "/healthz") {
     response.writeHead(200, {
@@ -255,6 +378,11 @@ metrics.listen(Number(METRICS_PORT ?? 9464), "0.0.0.0");
 frontend.listen(Number(FRONTEND_PORT ?? 5173), "0.0.0.0", () => {
   console.log(`T3 Desktop frontend fingerprint: ${fingerprint}`);
 });
+if (web) {
+  web.listen(webPort, "0.0.0.0", () => {
+    console.log(`T3 Infinity web frontend listening on port ${webPort}${expectedWebHost ? ` (host: ${expectedWebHost})` : ""}`);
+  });
+}
 
 function beginGracefulShutdown() {
   if (draining) return;
@@ -265,13 +393,16 @@ function beginGracefulShutdown() {
   watches.clear();
   const finishShutdown = () => {
     frontend.close();
+    web?.close();
     metrics.close();
     for (const response of watches) response.end();
     watches.clear();
     frontend.closeIdleConnections?.();
+    web?.closeIdleConnections?.();
     metrics.closeIdleConnections?.();
     const forceClose = setTimeout(() => {
       frontend.closeAllConnections?.();
+      web?.closeAllConnections?.();
       metrics.closeAllConnections?.();
     }, forceCloseMs);
     forceClose.unref();

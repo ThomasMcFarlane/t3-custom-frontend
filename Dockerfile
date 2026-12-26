@@ -18,6 +18,6 @@ COPY src/ ./
 
 USER 1000:1000
 
-EXPOSE 5173 9464
+EXPOSE 5173 5174 9464
 
 CMD ["node", "/app/server.mjs"]
