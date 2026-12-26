@@ -1682,6 +1682,94 @@ store.reset();
         self.assertIn("min-width: 0", css)
         self.assertIn("overflow-wrap: anywhere", css)
 
+    def test_mo_k019ne_composer_widget_slot_mounted_above_composer_shell(self):
+        """Regression test for mo-k019ne: ComposerWidgetSlot must be mounted
+        strictly above and outside the composer shell/border (inside the outer
+        div under [data-chat-composer-stack="true"]) in both 0.1.17 and 0.1.19,
+        never inside 0.1.19's inner Yv/Kv.Host bordered surface."""
+        chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_k019ne")
+
+        # Synthetic 0.1.19 ChatView snippet with both inner Yv (inside Kv.Host)
+        # and outer iy (sibling directly inside [data-chat-composer-stack="true"]).
+        sample_0119 = (
+            'import{hb as xx,Eb as yy}from"./editorLabels-abc123.js";'
+            'import{ca,Dr}from"./ownerWindow-abc123.js";'
+            'function iO(e){let t=(0,Q.c)(86),{target:n,background:r}=e;'
+            't[32]!==n.kind||t[33]!==n.threadRef?(re=aO(n,S,G,i,s,a),t[33]=n.threadRef,t[34]=re):re=t[34];'
+            'function aO(e,t,n,r,i,a){!r&&!i&&a({to:`/`,replace:!0})}'
+            'let se;t[76]!==i||t[77]!==ae?q=1:q=2;return q}'
+            'function $$(e){let n=(0,Q.c)(918),'
+            '{reserveTitleBarControlInset:l,forceExpandedMobileComposer:u,embedded:d}=e;'
+            'threadId:n.threadRef.threadId,routeKind:`server`},e),t[72];'
+            'g9(ea,Jn,!m,Fr.terminalOpen);'
+            'e=null,t.querySelector(`[data-mcp-app-fullscreen]`)!==null;'
+            'h9(m?null:Gi,Ie);function h9(e,t){'
+            'if(r.current=0,Ip(i)||J_(e.target)||Jf(i.document)!==null||If(i.document)||t.current?.isModelPickerOpen())return;}'
+            'Ez({enabled:1});'
+            'if(El(i.target)&&i.target.closest(`[data-keybinding-capture]`))return;'
+            'if(i.key!==`Escape`||!e&&!t.enabled)return;'
+            'let Yv;n[724]!==qv||n[725]!==Jv?(Yv=(0,$.jsxs)(`div`,{className:`relative z-10`,children:[qv,Jv]}),n[724]=qv,n[725]=Jv,n[726]=Yv):Yv=n[726];'
+            'let Xv;n[727]!==Be.isSaving||n[728]!==Kv.Host||n[729]!==Yv?(Xv=(0,$.jsx)(Kv.Host,{inert:Be.isSaving,"aria-busy":Be.isSaving,children:Yv}),n[727]=Be.isSaving,n[728]=Kv.Host,n[729]=Yv,n[730]=Xv):Xv=n[730];'
+            'let iy;n[782]!==Su||n[783]!==Uv||n[784]!==Wv||n[785]!==ny?(iy=(0,$.jsxs)(`div`,{ref:Su,className:Uv,children:[Wv,ny,ry]}),n[782]=Su,n[783]=Uv,n[784]=Wv,n[785]=ny,n[786]=iy):iy=n[786];'
+            'let ay;n[787]!==Vv||n[788]!==iy?(ay=(0,$.jsxs)(`div`,{"data-chat-composer-stack":`true`,children:[Vv,iy]}),n[787]=Vv,n[788]=iy,n[789]=ay):ay=n[789];'
+            'let D0=E0;if(!ri){return null}'
+            'let k0=ea?(0,$.jsx)(YL,{surface:Ga,x:1}):null;'
+            'onAddSideChat:C_?M_:void 0,'
+            'case`subagents`:{let e;t[97]===r?e=t[98]:(e=hn(r),t[97]=r,t[98]=e);}'
+            'var Xq=(0,Z.memo)(function(e){let t=(0,Q.c)(1500),n=mu();'
+            'let Il=Fl,Ll=cl.state.phase===`idle`?cl.download??null:null,Rl;'
+            't[542]!==$c||t[543]!==kl||t[544]!==Gl||t[545]!==Ll||t[546]!==cl?'
+            '(Kl=Gl||cl.state.phase===`error`?(0,$.jsxs)($.Fragment,{children:['
+            '(0,$.jsx)(B5,{state:cl.state,download:Ll,disabled:$c||!cl.available&&cl.state.errorAction!==`settings`,'
+            'onStart:lX(cl),onCancel:uX(cl),onCancelDownload:dX(cl),onSkipPostProcessing:fX(cl)}),null]}):null,'
+            't[542]=$c,t[543]=kl,t[544]=Gl,t[545]=Ll,t[546]=cl,t[547]=Kl):Kl=t[547];'
+            'let dm;t[1209]!==Tl||t[1210]!==Il||t[1211]!==jl?(dm=Il===null||Tl?null:jl?(0,uM.createPortal)(Il,jl):(0,$.jsx)(`div`,{className:`relative`,children:Il}),t[1209]=Tl,t[1210]=Il,t[1211]=jl,t[1212]=dm):dm=t[1212];'
+            'return dm});'
+            't[114]=Ve):Ve=t[114],Ve});function NQ(e){}'
+        )
+        patched_0119 = chat_splits.patch_chat(sample_0119)
+        self.assertIn(
+            'Yv=(0,$.jsxs)(`div`,{className:`relative z-10`,children:[qv,Jv]})',
+            patched_0119,
+            "0.1.19 inner Yv inside Kv.Host must stay untouched",
+        )
+        self.assertIn(
+            'iy=(0,$.jsxs)(`div`,{ref:Su,className:Uv,children:[(0,$.jsx)(ComposerWidgetSlot,',
+            patched_0119,
+            "0.1.19 must mount ComposerWidgetSlot inside outer iy above the composer shell",
+        )
+        self.assertIn('atomRegistry:cl}),Wv,ny,ry]}),', patched_0119)
+        self.assertIn('function $$(e){let n=(0,Q.c)(924)', patched_0119)
+
+        # Also verify against cached real upstream 0.1.17 and 0.1.19 bundles if present
+        for label, client_dir, expected_outer, untouched_inner in (
+            (
+                "0.1.17",
+                Path("/home/Storage/Projects/repositories/.data/ThomasMcFarlane/t3-custom-frontend/upstream-0.1.17/client"),
+                "Xv=(0,$.jsxs)(`div`,{ref:Tu,className:`relative z-10`,style:jv,children:[(0,$.jsx)(ComposerWidgetSlot,",
+                None,
+            ),
+            (
+                "0.1.19",
+                Path("/home/Storage/Projects/repositories/.data/ThomasMcFarlane/t3-infinity/review-pr112-r1/up-0119/client"),
+                "iy=(0,$.jsxs)(`div`,{ref:Su,className:Uv,children:[(0,$.jsx)(ComposerWidgetSlot,",
+                "Yv=(0,$.jsxs)(`div`,{className:`relative z-10`,children:[qv,Jv]})",
+            ),
+        ):
+            chat_views = list((client_dir / "assets").glob("ChatView-*.js"))
+            if not chat_views:
+                continue
+            patched_real = chat_splits.patch_chat(chat_views[0].read_text())
+            self.assertIn(expected_outer, patched_real, f"Real {label} bundle outer mount mismatch")
+            if untouched_inner is not None:
+                self.assertIn(untouched_inner, patched_real, f"Real {label} inner Yv should be untouched")
+
+        # CSS guard: widget slot must keep clean positive separation and clip-x without negative margins
+        slot_css = (SRC / "composer-widget-slot.css").read_text()
+        self.assertIn("margin-bottom: 0.55rem;", slot_css)
+        self.assertIn("overflow-x: clip;", slot_css)
+        self.assertNotIn("margin-bottom: -", slot_css)
+
 
 if __name__ == "__main__":
     unittest.main()
