@@ -27,6 +27,7 @@ import {
   nearestStopIndex,
   parseCustomDurationInput,
   resolveDurationControlSpec,
+  scanHiddenChars,
   selectDefaultPillTab,
   validateDurationValue,
 } from "../src/native-bottom-pill.mjs";
@@ -518,32 +519,33 @@ test("mo-lsmwj9 + mo-sgieg3: NativeBottomPill renders inline voice dock right of
     return tree;
   };
 
-  // 1. Collapsed state
+  // 1. Collapsed state (Momento 1:1 parity: collapse chevron only appears when expanded)
   const collapsedTree = renderPill();
   assert.equal(collapsedTree.props["data-expanded"], "false");
+  assert.equal(collapsedTree.props["data-pill-kind"], "native");
   const collapsedBar = findOne(collapsedTree, (n) => n.props?.["data-t3-pill-bar"] === "true");
   assert.ok(collapsedBar, "pill bar must render in collapsed state");
+  assert.equal(collapsedBar.props.role, "tablist");
   const barChildren = collapsedBar.props.children;
-  // Bar children order: [tabs (ending with yellow Approvals), inline-voice-dock, chevron]
-  assert.equal(barChildren.length, 3);
-  const tabsChildren = barChildren[0].props.children;
-  const approvalsBtn = tabsChildren[tabsChildren.length - 1];
+  // Collapsed bar direct children order (1:1 Momento .ast-tabs): [tabs (ending with yellow Approvals), inline-voice-dock]
+  assert.ok(barChildren.length >= 2);
+  const approvalsBtn = barChildren[barChildren.length - 2];
   assert.equal(approvalsBtn.props["data-t3-pill-tab"], "approval");
   assert.equal(approvalsBtn.props["data-t3-pill-approval-amber"], "true");
-  assert.equal(barChildren[1].props["data-t3-native-voice-dock"], "true");
-  assert.equal(barChildren[1].props["data-voice-dock-active"], "true");
-  assert.equal(barChildren[2].props["data-t3-pill-toggle"], "true");
+  assert.equal(barChildren[barChildren.length - 1].props["data-t3-native-voice-dock"], "true");
+  assert.equal(barChildren[barChildren.length - 1].props["data-voice-dock-active"], "true");
+  assert.equal(findOne(collapsedBar, (n) => n.props?.["data-t3-pill-toggle"] === "true"), null);
 
-  // 2. Click chevron -> expanded state, SAME inline voice dock placement!
-  barChildren[2].props.onClick({ preventDefault() {}, stopPropagation() {} });
+  // 2. Click Approvals tab -> expanded state, inline voice dock right of Approvals and left of collapse chevron!
+  approvalsBtn.props.onClick({ preventDefault() {}, stopPropagation() {} });
   const expandedTree = renderPill();
   assert.equal(expandedTree.props["data-expanded"], "true");
   const expandedBar = findOne(expandedTree, (n) => n.props?.["data-t3-pill-bar"] === "true");
   const expChildren = expandedBar.props.children;
-  assert.equal(expChildren.length, 3);
-  assert.equal(expChildren[0].props.children.at(-1).props["data-t3-pill-tab"], "approval");
-  assert.equal(expChildren[1].props["data-t3-native-voice-dock"], "true");
-  assert.equal(expChildren[2].props["data-t3-pill-toggle"], "true");
+  assert.ok(expChildren.length >= 3);
+  assert.equal(expChildren[expChildren.length - 3].props["data-t3-pill-tab"], "approval");
+  assert.equal(expChildren[expChildren.length - 2].props["data-t3-native-voice-dock"], "true");
+  assert.equal(expChildren[expChildren.length - 1].props["data-t3-pill-toggle"], "true");
 
   // 3. Thread switch resets expanded -> false
   renderPill({ context: { chatKey: "hq0:t-2", threadId: "t-2", environmentId: "hq0", scope: "thread" } });
@@ -553,7 +555,7 @@ test("mo-lsmwj9 + mo-sgieg3: NativeBottomPill renders inline voice dock right of
   host.cleanup();
 });
 
-test("mo-lsmwj9 critical double-submit guard (05:05 ICT repro): Back/Next/Submit, option & Other... custom input ONLY POST to Momento, stop propagation, and block in-flight double-submit", async () => {
+test("mo-lsmwj9 + mo-h1d9zw critical double-submit guard: full scrollable multi-question list renders all questions & prompts simultaneously, stops propagation, and blocks in-flight double-submit", async () => {
   const host = makeStatefulReact();
   const submittedPayloads = [];
   let resolveAnswer;
@@ -629,36 +631,39 @@ test("mo-lsmwj9 critical double-submit guard (05:05 ICT repro): Back/Next/Submit
   };
 
   let tree = renderPill();
-  // Verify Back / Next / Submit buttons exist
-  const backBtn = findOne(tree, (n) => n.props?.["data-t3-pill-action"] === "back");
-  const nextBtn = findOne(tree, (n) => n.props?.["data-t3-pill-action"] === "next");
-  const submitBtn = findOne(tree, (n) => n.props?.["data-t3-pill-action"] === "submit");
-  assert.ok(backBtn && nextBtn && submitBtn);
-  assert.equal(backBtn.props.disabled, true);
-  assert.equal(nextBtn.props.disabled, false);
+  // Full scrollable list renders BOTH questions AND ALL prompts simultaneously (no one-at-a-time stepper).
+  const listNode = findOne(tree, (n) => n.props?.["data-t3-pill-questions-list"] === "true");
+  assert.ok(listNode, "full scrollable questions list container must render");
+  assert.equal(findOne(tree, (n) => n.props?.["data-t3-pill-action"] === "back"), null, "no stepper Back button");
+  assert.equal(findOne(tree, (n) => n.props?.["data-t3-pill-action"] === "next"), null, "no stepper Next button");
+
+  const questionForms = findNodes(listNode, (n) => Boolean(n.props?.["data-t3-pill-question-id"]));
+  assert.deepEqual(
+    questionForms.map((f) => f.props["data-t3-pill-question-id"]),
+    ["q-multi", "q-second"],
+    "ALL open questions must render together in the scrollable list",
+  );
+  const firstForm = questionForms[0];
+  const promptNodes = findNodes(firstForm, (n) => Boolean(n.props?.["data-t3-pill-prompt-id"]));
+  assert.deepEqual(
+    promptNodes.map((p) => p.props["data-t3-pill-prompt-id"]),
+    ["p-1", "p-2"],
+    "ALL prompts of a question must render together",
+  );
+  const submitBtn = findOne(firstForm, (n) => n.props?.["data-t3-pill-action"] === "submit");
+  assert.ok(submitBtn);
   assert.equal(submitBtn.props.disabled, true, "submit disabled until all prompts answered");
 
   // Select Option A on prompt 1
-  const optA = findOne(tree, (n) => n.props?.["data-t3-pill-option-id"] === "opt-a");
+  const optA = findOne(firstForm, (n) => n.props?.["data-t3-pill-option-id"] === "opt-a");
   let optStopped = false;
   optA.props.onClick({ preventDefault() {}, stopPropagation() { optStopped = true; } });
   assert.equal(optStopped, true);
 
-  // Navigate Next -> prompt 2 -> Back -> prompt 1 -> Next -> prompt 2
+  // Type multi-line custom input in Other... textarea on prompt 2 (already visible without clicking Next!)
   tree = renderPill();
-  findOne(tree, (n) => n.props?.["data-t3-pill-action"] === "next").props.onClick({ preventDefault() {}, stopPropagation() {} });
-  tree = renderPill();
-  assert.equal(findOne(tree, (n) => n.props?.["data-t3-pill-prompt-id"])?.props?.["data-t3-pill-prompt-id"], "p-2");
-
-  findOne(tree, (n) => n.props?.["data-t3-pill-action"] === "back").props.onClick({ preventDefault() {}, stopPropagation() {} });
-  tree = renderPill();
-  assert.equal(findOne(tree, (n) => n.props?.["data-t3-pill-prompt-id"])?.props?.["data-t3-pill-prompt-id"], "p-1");
-
-  findOne(tree, (n) => n.props?.["data-t3-pill-action"] === "next").props.onClick({ preventDefault() {}, stopPropagation() {} });
-  tree = renderPill();
-
-  // Type multi-line custom input in Other... textarea on prompt 2
-  const textarea = findOne(tree, (n) => n.props?.["data-t3-pill-free-text"] === "true");
+  const p2Node = findOne(tree, (n) => n.props?.["data-t3-pill-prompt-id"] === "p-2");
+  const textarea = findOne(p2Node, (n) => n.props?.["data-t3-pill-free-text"] === "true");
   assert.ok(textarea);
   textarea.props.onChange({ target: { value: "Line 1\nLine 2" } });
   tree = renderPill();
@@ -666,7 +671,8 @@ test("mo-lsmwj9 critical double-submit guard (05:05 ICT repro): Back/Next/Submit
   // Plain Enter inside textarea stops propagation to composer and does NOT submit
   let plainEnterStopped = false;
   let plainEnterPrevented = false;
-  findOne(tree, (n) => n.props?.["data-t3-pill-free-text"] === "true").props.onKeyDown({
+  const p2After = findOne(tree, (n) => n.props?.["data-t3-pill-prompt-id"] === "p-2");
+  findOne(p2After, (n) => n.props?.["data-t3-pill-free-text"] === "true").props.onKeyDown({
     key: "Enter",
     metaKey: false,
     ctrlKey: false,
@@ -680,8 +686,8 @@ test("mo-lsmwj9 critical double-submit guard (05:05 ICT repro): Back/Next/Submit
   // Rapid double-submit (Cmd+Enter followed immediately by form onSubmit) MUST fire ONLY ONE POST
   let cmdEnterStopped = false;
   let cmdEnterPrevented = false;
-  const textareaAfter = findOne(tree, (n) => n.props?.["data-t3-pill-free-text"] === "true");
-  const form = findOne(tree, (n) => n.type === "form");
+  const form = findOne(tree, (n) => n.props?.["data-t3-pill-question-id"] === "q-multi");
+  const textareaAfter = findOne(p2After, (n) => n.props?.["data-t3-pill-free-text"] === "true");
   textareaAfter.props.onKeyDown({
     key: "Enter",
     metaKey: true,
@@ -790,15 +796,21 @@ test("mo-lsmwj9: ComposerWidgetSlot renders NativeBottomPill for Momento (zero i
   host.cleanup();
 });
 
-test("mo-lsmwj9: native-bottom-pill.css enforces min-width: 0, overflow-x: clip/hidden, and dark/light CSS variables", () => {
+test("mo-lsmwj9 + mo-h1d9zw: native-bottom-pill.css enforces min-width: 0, overflow-x: clip/hidden, dark/light Momento palette, compact widths, and animations", () => {
   const css = fs.readFileSync(path.join(__dirname, "../src/native-bottom-pill.css"), "utf8");
   assert.match(css, /min-width:\s*0/);
   assert.match(css, /overflow-x:\s*(?:clip|hidden)/);
-  assert.match(css, /var\(--background\)/);
-  assert.match(css, /var\(--foreground\)/);
-  assert.match(css, /var\(--border\)/);
+  assert.match(css, /var\(--background/);
+  assert.match(css, /var\(--foreground/);
+  assert.match(css, /var\(--border/);
   assert.match(css, /t3-np-voice-dock/);
-  assert.match(css, /t3-np-chip-approval\.is-amber/);
+  assert.match(css, /\.ast-tab\[data-t="approval"\]/);
+  assert.match(css, /width:\s*min\(100%,\s*420px\)/);
+  assert.match(css, /\.ast-shell\.is-wide\s*\{[\s\S]*?width:\s*min\(100%,\s*580px\)/);
+  assert.match(css, /\.ast-shell\.is-closed\s*\{[\s\S]*?border-radius:\s*999px/);
+  assert.match(css, /@keyframes\s+ast-spin\b/);
+  assert.match(css, /@keyframes\s+ast-fade-in\b/);
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 });
 
 test("mo-lsmwj9 R1 fixes: host approvals invoke real responder with single-object signature, inbox snapshot is referentially stable, and thread_key/status queries are sent", async () => {
@@ -908,7 +920,7 @@ test("mo-lsmwj9 R1 fixes: host approvals invoke real responder with single-objec
   await new Promise((r) => setTimeout(r, 25));
   const afterFetchTree = renderHost2();
   const qBadge = findOne(afterFetchTree, (n) => n.props?.["data-t3-pill-tab"] === "input");
-  const qCountNode = findOne(qBadge, (n) => n.props?.className === "t3-np-chip-count");
+  const qCountNode = findOne(qBadge, (n) => n.type === "b");
   assert.equal(qCountNode?.props?.children, "3", "bare-key, full-chatKey, and host_context.chat_key questions must all appear");
   host2.cleanup();
 
@@ -983,16 +995,15 @@ test("mo-lsmwj9 R1 fixes: stale refresh cannot resurrect answered question, sele
   await new Promise((r) => setTimeout(r, 0));
   tree = renderPill();
 
-  // Prompt progress indicator renders on multi-prompt question
-  const progress = findOne(tree, (n) => n.props?.["data-t3-pill-prompt-progress"] === "true");
-  assert.equal(progress?.props?.children, "Prompt 1 of 2");
+  // Both q-1 (all prompts) and q-2 render simultaneously in the full scrollable list
+  assert.ok(findOne(tree, (n) => n.props?.["data-t3-pill-prompt-id"] === "p-1"));
+  assert.ok(findOne(tree, (n) => n.props?.["data-t3-pill-prompt-id"] === "p-2"));
+  assert.ok(findOne(tree, (n) => n.props?.["data-t3-pill-question-id"] === "q-2"));
 
-  // Select q-2, then prepend q-new -> user stays on q-2!
-  findOne(tree, (n) => n.props?.["data-t3-pill-action"] === "next").props.onClick({ preventDefault() {}, stopPropagation() {} });
+  // Select option x on q-2, then prepend q-new -> q-2's draft stays intact!
+  const q2FormBefore = findOne(tree, (n) => n.props?.["data-t3-pill-question-id"] === "q-2");
+  findOne(q2FormBefore, (n) => n.props?.["data-t3-pill-option-id"] === "x").props.onClick({ preventDefault() {}, stopPropagation() {} });
   tree = renderPill();
-  findOne(tree, (n) => n.props?.["data-t3-pill-action"] === "next").props.onClick({ preventDefault() {}, stopPropagation() {} });
-  tree = renderPill();
-  assert.equal(findOne(tree, (n) => n.props?.["data-t3-pill-question-id"])?.props?.["data-t3-pill-question-id"], "q-2");
 
   currentData = [
     { id: "q-new", title: "New", status: "open", thread_key: "hq0:t-1", prompts: [{ id: "p-n", prompt: "?", options: [{ id: "y", label: "Y" }], allow_free_text: true }] },
@@ -1001,15 +1012,19 @@ test("mo-lsmwj9 R1 fixes: stale refresh cannot resurrect answered question, sele
   triggerRefresh();
   await new Promise((r) => setTimeout(r, 0));
   tree = renderPill();
-  assert.equal(findOne(tree, (n) => n.props?.["data-t3-pill-question-id"])?.props?.["data-t3-pill-question-id"], "q-2", "prepend must not jump user off selected question.id");
+  const q2FormAfterPrepend = findOne(tree, (n) => n.props?.["data-t3-pill-question-id"] === "q-2");
+  assert.ok(q2FormAfterPrepend, "q-2 remains in list after prepend");
+  assert.match(
+    findOne(q2FormAfterPrepend, (n) => n.props?.["data-t3-pill-option-id"] === "x")?.props?.className ?? "",
+    /\bis-picked\b/,
+    "prepend must preserve q-2 selection draft by question.id",
+  );
 
   // Start a slow refresh BEFORE submitting q-2, then resolve it AFTER submit -> q-2 MUST NOT resurrect!
   const staleSnapshot = [...currentData];
   refreshMode = "gated";
   triggerRefresh();
-  findOne(tree, (n) => n.props?.["data-t3-pill-option-id"] === "x").props.onClick({ preventDefault() {}, stopPropagation() {} });
-  tree = renderPill();
-  await findOne(tree, (n) => n.type === "form").props.onSubmit({ preventDefault() {}, stopPropagation() {} });
+  await q2FormAfterPrepend.props.onSubmit({ preventDefault() {}, stopPropagation() {} });
   tree = renderPill();
   assert.deepEqual(postedIds, ["q-2"]);
 
@@ -1267,7 +1282,7 @@ test("mo-1qcpsl: degraded-only mode hides 0-count tabs/chevron/popover, keeps in
   assert.ok(retryBtn);
   assert.equal(retryBtn.props.children, "Retry");
 
-  // Retry resets auth backoff and recovers to full 4-tab bar.
+  // Retry resets auth backoff and recovers to non-zero Momento tabs (Momento hides 0-count tabs).
   shouldFail = false;
   retryBtn.props.onClick({ preventDefault() {}, stopPropagation() {} });
   assert.equal(resetBackoffCalls, 1, "Retry must call resetAuthBackoff()");
@@ -1276,10 +1291,13 @@ test("mo-1qcpsl: degraded-only mode hides 0-count tabs/chevron/popover, keeps in
   const recoveredTabs = findNodes(recoveredTree, (n) => Boolean(n.props?.["data-t3-pill-tab"]));
   assert.deepEqual(
     recoveredTabs.map((n) => n.props["data-t3-pill-tab"]),
-    ["own", "waiting", "input", "approval"],
+    ["input"],
   );
   assert.equal(findOne(recoveredTree, (n) => n.props?.["data-t3-pill-degraded"] === "true"), null);
-  assert.ok(findOne(recoveredTree, (n) => n.props?.["data-t3-pill-toggle"] === "true"));
+  // Clicking the recovered Questions tab expands the panel and renders the collapse chevron.
+  recoveredTabs[0].props.onClick({ preventDefault() {}, stopPropagation() {} });
+  const expandedRecoveredTree = renderPill();
+  assert.ok(findOne(expandedRecoveredTree, (n) => n.props?.["data-t3-pill-toggle"] === "true"));
 
   host.cleanup();
 });
@@ -1339,13 +1357,13 @@ test("mo-1qcpsl: mixed degraded + local T3 host approvals renders only Approvals
   assert.equal(retryBtn.props.title, "Momento unavailable: Failed to fetch");
 
   assert.ok(findOne(bar, (n) => n.props?.["data-t3-native-voice-dock"] === "true"));
-  const chevron = findOne(bar, (n) => n.props?.["data-t3-pill-toggle"] === "true");
-  assert.ok(chevron);
+  assert.equal(findOne(bar, (n) => n.props?.["data-t3-pill-toggle"] === "true"), null, "collapse chevron hidden while collapsed");
 
-  // Expanding opens the Approvals popover showing the local host approval.
-  chevron.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  // Expanding via Approvals tab opens the Approvals popover showing the local host approval and collapse chevron.
+  tabs[0].props.onClick({ preventDefault() {}, stopPropagation() {} });
   const expandedTree = renderPill();
   assert.equal(expandedTree.props["data-expanded"], "true");
+  assert.ok(findOne(expandedTree, (n) => n.props?.["data-t3-pill-toggle"] === "true"));
   assert.ok(findOne(expandedTree, (n) => n.props?.["data-t3-host-approval-id"] === "req-local-1"));
 
   host.cleanup();
@@ -1398,15 +1416,15 @@ test("mo-1qcpsl: refresh failure with cached Momento items keeps items visible a
   await new Promise((r) => setTimeout(r, 10));
   const pausedTree = renderPill();
 
-  const errBar = findOne(pausedTree, (n) => n.props?.className === "t3-np-load-error");
+  const errBar = findOne(pausedTree, (n) => n.props?.["data-t3-pill-load-error"] === "true");
   assert.ok(errBar, "compact sync paused banner must appear when cached items exist");
-  const errTxt = findOne(errBar, (n) => n.props?.className === "t3-np-load-error-text");
+  const errTxt = findOne(errBar, (n) => n.props?.className?.includes("t3-np-load-error-text"));
   assert.equal(errTxt?.props?.children, "Momento sync paused");
   assert.equal(errTxt?.props?.title, "Network lost");
   assert.ok(findOne(errBar, (n) => n.props?.["data-t3-pill-retry"] === "true"));
 
   const tabs = findNodes(pausedTree, (n) => Boolean(n.props?.["data-t3-pill-tab"]));
-  assert.deepEqual(tabs.map((n) => n.props["data-t3-pill-tab"]), ["own", "waiting", "input", "approval"]);
+  assert.deepEqual(tabs.map((n) => n.props["data-t3-pill-tab"]), ["input"]);
   host.cleanup();
 });
 
@@ -1688,33 +1706,37 @@ test("mo-004jkk: native T3 approvals stay collapsed in pill bar and render unifi
   let expandedTree = renderPill();
   const card = findOne(expandedTree, (n) => n.props?.["data-t3-host-approval-id"] === "req-cmd-1");
   assert.ok(card);
-  // Kind badge uses clean label without circular dot icon.
-  const kindBadge = findOne(card, (n) => n.props?.className === "t3-np-badge t3-np-badge-approval");
+  // Kind badge uses clean Momento label without circular dot icon.
+  const kindBadge = findOne(card, (n) => n.props?.["data-t3-approval-kind-badge"] === "true");
   assert.equal(kindBadge?.props?.children, "Command Approval");
-  // S3: Generic "Command approval" title is NOT repeated verbatim below the "Command Approval" badge.
-  const titleNode = findOne(card, (n) => n.props?.className === "t3-np-card-title");
-  assert.equal(titleNode?.props?.children, "Bash");
-  // Structured <dl class="t3-np-approval-details"> shows Command (mono), App, Access, Reason (no redundant Type row).
+  // S3: Generic "Command approval" title is NOT repeated verbatim below the badge; appName renders in .mo-host-ap-app.
+  assert.equal(findOne(card, (n) => n.props?.className?.includes("mo-host-ap-title")), null);
+  const appNode = findOne(card, (n) => n.props?.className === "mo-host-ap-app");
+  assert.equal(appNode?.props?.children, "Bash");
+  // Command renders in Momento <pre class="ast-code mo-host-ap-command"> and reason in .mo-host-ap-reason.
+  const cmdBlock = findOne(card, (n) => n.props?.["data-t3-host-approval-command"] === "true");
+  assert.ok(cmdBlock);
+  assert.equal(cmdBlock.props.children.props.children, "rm -rf /home/Storage/Projects/repositories/.data/tmp/cache");
+  const reasonNode = findOne(card, (n) => n.props?.className?.includes("mo-host-ap-reason"));
+  assert.equal(reasonNode?.props?.children, "Clean build cache before running tests");
+  // Structured <dl class="mo-ap-meta-grid"> shows App and Access.
   const detailsList = findOne(card, (n) => n.props?.["data-t3-approval-details"] === "true");
   assert.ok(detailsList);
   const detailLabels = detailsList.props.children.map((row) => row.props.children[0].props.children);
-  assert.deepEqual(detailLabels, ["Command", "App", "Access", "Reason"]);
-  const cmdValue = detailsList.props.children[0].props.children[1];
-  assert.match(cmdValue.props.className, /\bis-mono\b/);
-  assert.equal(cmdValue.props.children, "rm -rf /home/Storage/Projects/repositories/.data/tmp/cache");
-  // Raw detail is NOT duplicated outside the <dl> when identical to command.
-  assert.equal(findOne(card, (n) => n.props?.className === "t3-np-card-detail"), null);
+  assert.deepEqual(detailLabels, ["App", "Access"]);
+  // Raw detail is NOT duplicated outside the command block when identical to command.
+  assert.equal(findOne(card, (n) => n.props?.className?.includes("mo-host-ap-detail")), null);
 
   // Action buttons preserve item.options labels and Momento button variants.
   const acceptBtn = findOne(card, (n) => n.props?.["data-t3-approval-decision"] === "accept");
   const sessionBtn = findOne(card, (n) => n.props?.["data-t3-approval-decision"] === "acceptForSession");
   const declineBtn = findOne(card, (n) => n.props?.["data-t3-approval-decision"] === "decline");
   assert.equal(acceptBtn?.props?.children, "Allow once");
-  assert.match(acceptBtn?.props?.className ?? "", /t3-np-btn-primary/);
+  assert.match(acceptBtn?.props?.className ?? "", /ast-btn is-primary/);
   assert.equal(sessionBtn?.props?.children, "Allow for session");
-  assert.match(sessionBtn?.props?.className ?? "", /t3-np-btn-secondary/);
+  assert.equal(sessionBtn?.props?.className, "ast-btn");
   assert.equal(declineBtn?.props?.children, "Deny");
-  assert.match(declineBtn?.props?.className ?? "", /t3-np-btn-danger/);
+  assert.match(declineBtn?.props?.className ?? "", /ast-btn is-danger/);
 
   // B1: Feedback input uses decline-only placeholder, is omitted on accept, and sent trimmed on decline.
   const feedbackInput = findOne(card, (n) => n.props?.["data-t3-approval-reason"] === "req-cmd-1");
@@ -1810,13 +1832,13 @@ test("mo-004jkk R1: preserves option warning/scope and shows unavailable notice 
   const card = findOne(tree, (n) => n.props?.["data-t3-host-approval-id"] === "req-cmd-warn");
   assert.ok(card);
   // S3: Without appName, duplicate generic title "Command approval" is omitted completely.
-  assert.equal(findOne(card, (n) => n.props?.className === "t3-np-card-title"), null);
+  assert.equal(findOne(card, (n) => n.props?.className?.includes("mo-host-ap-title")), null);
   // S1: Scope suffix and tooltip + warning note rendered for acceptAlways.
   const alwaysBtn = findOne(card, (n) => n.props?.["data-t3-approval-decision"] === "acceptAlways");
   assert.ok(alwaysBtn);
   assert.equal(alwaysBtn.props.children, "Always (project)");
   assert.equal(alwaysBtn.props["data-t3-approval-scope"], "project");
-  assert.equal(alwaysBtn.props.title, "Scope: project — Applies to all threads in this project.");
+  assert.equal(alwaysBtn.props.title, "Scope: project - Applies to all threads in this project.");
   assert.equal(alwaysBtn.props.disabled, true);
   const warningNode = findOne(card, (n) => n.props?.["data-t3-approval-warning-for"] === "acceptAlways");
   assert.equal(warningNode?.props?.children, "Always: Applies to all threads in this project.");
@@ -2156,7 +2178,7 @@ test("mo-2qrref R1 UI: allow_custom false hides input, initial out-of-bounds dis
   const presetTree = renderWith([presetQ]);
   const presetControl = findOne(presetTree, (n) => n.props?.["data-t3-duration-control"] === "q-preset-only");
   assert.ok(presetControl);
-  const labelNode = findOne(presetControl, (n) => n.props?.className === "t3-np-duration-label");
+  const labelNode = findOne(presetControl, (n) => n.props?.className === "mo-ap-control-label");
   assert.equal(labelNode?.props?.children, "Lease window");
   assert.equal(findOne(presetTree, (n) => n.props?.["data-t3-duration-input"] === "q-preset-only"), null, "custom input hidden when allow_custom is false");
   const presetSlider = findOne(presetTree, (n) => n.props?.["data-t3-duration-slider"] === "q-preset-only");
@@ -2285,4 +2307,128 @@ test("mo-2qrref R1 UI: allow_custom false hides input, initial out-of-bounds dis
 
   host.cleanup();
   host2.cleanup();
+});
+
+test("mo-h1d9zw: 1:1 Momento visual parity (inline SVG icons, zero innerHTML, compact shell widths, full scrollable questions list, and scanHiddenChars)", async () => {
+  // 1. Zero innerHTML / dangerouslySetInnerHTML anywhere in src/native-bottom-pill.mjs
+  const src = fs.readFileSync(path.join(__dirname, "../src/native-bottom-pill.mjs"), "utf8");
+  assert.doesNotMatch(src, /\.innerHTML\b/);
+  assert.doesNotMatch(src, /\bdangerouslySetInnerHTML\b/);
+
+  // 2. scanHiddenChars flags zero-width & BiDi control chars while keeping LF/TAB
+  const clean = scanHiddenChars("npm test\n\tok");
+  assert.equal(clean.hasHiddenChars, false);
+  const sneaky = scanHiddenChars("rm -rf \u202Ebuild\u200B");
+  assert.equal(sneaky.hasHiddenChars, true);
+  assert.ok(sneaky.segments.some((s) => s.kind === "hidden" && s.code === "U+202E"));
+  assert.ok(sneaky.segments.some((s) => s.kind === "hidden" && s.code === "U+200B"));
+
+  // 3. Shell width classes (.is-closed / default 420px / .is-wide 580px) + inline SVG icons in all tabs
+  const host = makeStatefulReact();
+  const dismissedIds = [];
+  const fakeClient = {
+    async listQuestions() { return []; },
+    async listIssues() { return []; },
+    startLiveUpdates() { return () => {}; },
+    async answerQuestion() { return { ok: true }; },
+    async dismissQuestion(id) {
+      dismissedIds.push(id);
+      return { ok: true };
+    },
+  };
+  const hostApprovalsStore = createHostApprovalsStore();
+  hostApprovalsStore.publishThreadApprovals(
+    "hq0:t-1",
+    [
+      serialiseHostApproval(
+        { requestId: "req-hc", requestKind: "command", detail: "echo hi\u200Bworld", responseCapability: "live" },
+        { chatKey: "hq0:t-1", environmentId: "hq0", threadId: "t-1", canOperate: true },
+      ),
+    ],
+    async () => ({ _tag: "Success" }),
+    "owner-hc",
+  );
+  const initialIssues = [
+    { id: "mo-act-1", title: "Port widget", status: "in_progress", thread_key: "hq0:t-1", provider: "claude", model: "claude-opus-4-6" },
+    { id: "mo-wait-1", title: "Deploy staging", status: "blocked_on_owner", thread_key: "hq0:t-1", provider: "gemini", model: "gemini-4-neon" },
+  ];
+  const initialQuestions = [
+    {
+      id: "q-list-1",
+      title: "First question",
+      status: "open",
+      thread_key: "hq0:t-1",
+      prompts: [{ id: "p-a", prompt: "Pick one", options: [{ id: "o1", label: "One" }], allow_free_text: true }],
+    },
+    {
+      id: "q-list-2",
+      title: "Second question",
+      status: "open",
+      thread_key: "hq0:t-1",
+      prompts: [{ id: "p-b", prompt: "Pick two", options: [{ id: "o2", label: "Two" }], allow_free_text: true }],
+    },
+  ];
+
+  const renderPill = (overrides = {}) => {
+    host.reset();
+    const tree = NativeBottomPill({
+      React: host.React,
+      jsx,
+      momentoOrigin: "https://momento.dynacom.dev",
+      apiClient: fakeClient,
+      hostApprovalsStore,
+      context: { chatKey: "hq0:t-1", threadId: "t-1", environmentId: "hq0", scope: "thread", projectKey: "ThomasMcFarlane/t3-infinity" },
+      initialIssues,
+      initialQuestions,
+      disableLiveUpdates: true,
+      ...overrides,
+    });
+    host.flush();
+    return tree;
+  };
+
+  // Collapsed -> .ast-shell.is-closed, all 4 non-zero tabs have inline SVG icons
+  const closedTree = renderPill({ initialExpanded: false });
+  assert.equal(closedTree.props["data-pill-kind"], "native");
+  const closedShell = findOne(closedTree, (n) => n.props?.className?.includes("ast-shell"));
+  assert.match(closedShell.props.className, /\bis-closed\b/);
+  for (const tabId of ["own", "waiting", "input", "approval"]) {
+    const tabBtn = findOne(closedTree, (n) => n.props?.["data-t3-pill-tab"] === tabId);
+    assert.ok(tabBtn, `tab ${tabId} must render when count > 0`);
+    assert.ok(findOne(tabBtn, (n) => n.type === "svg"), `tab ${tabId} must render an inline SVG icon`);
+  }
+
+  // Click Active tab -> compact 420px shell (NOT .is-wide) + .is-fade animation + collapse SVG chevron
+  findOne(closedTree, (n) => n.props?.["data-t3-pill-tab"] === "own").props.onClick({ preventDefault() {}, stopPropagation() {} });
+  const activeTree = renderPill();
+  const activeShell = findOne(activeTree, (n) => n.props?.className?.includes("ast-shell"));
+  assert.doesNotMatch(activeShell.props.className, /\bis-closed\b/);
+  assert.doesNotMatch(activeShell.props.className, /\bis-wide\b/);
+  const activePanel = findOne(activeTree, (n) => n.props?.["data-t3-pill-popover"] === "true");
+  assert.match(activePanel.props.className, /\bis-fade\b/);
+  const chevBtn = findOne(activeTree, (n) => n.props?.["data-t3-pill-toggle"] === "true");
+  assert.ok(findOne(chevBtn, (n) => n.type === "svg"), "collapse button must render inline SVG chevron");
+
+  // Click Questions tab -> .is-wide (580px) + full scrollable list with independent drafts & Dismiss
+  findOne(activeTree, (n) => n.props?.["data-t3-pill-tab"] === "input").props.onClick({ preventDefault() {}, stopPropagation() {} });
+  let qTree = renderPill();
+  const qShell = findOne(qTree, (n) => n.props?.className?.includes("ast-shell"));
+  assert.match(qShell.props.className, /\bis-wide\b/);
+  const forms = findNodes(qTree, (n) => Boolean(n.props?.["data-t3-pill-question-id"]));
+  assert.equal(forms.length, 2);
+  // Dismiss first question -> removes q-list-1 while q-list-2 stays visible
+  const dismissFirst = findOne(forms[0], (n) => n.props?.["data-t3-pill-action"] === "dismiss");
+  assert.ok(dismissFirst);
+  await dismissFirst.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(dismissedIds, ["q-list-1"]);
+
+  // Click Approvals tab -> hidden-char warning & badge render on HostApprovalCard
+  findOne(qTree, (n) => n.props?.["data-t3-pill-tab"] === "approval").props.onClick({ preventDefault() {}, stopPropagation() {} });
+  const apprTree = renderPill();
+  const hcCard = findOne(apprTree, (n) => n.props?.["data-t3-host-approval-id"] === "req-hc");
+  assert.ok(hcCard);
+  assert.ok(findOne(hcCard, (n) => n.props?.className?.includes("mo-host-ap-hidden-warning")), "hidden-char alert must render");
+  assert.ok(findOne(hcCard, (n) => n.props?.["data-hidden-char"] === "U+200B"), "hidden-char badge must highlight U+200B");
+
+  host.cleanup();
 });
