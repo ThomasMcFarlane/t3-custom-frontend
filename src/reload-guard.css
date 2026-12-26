@@ -1,35 +1,51 @@
 .t3-reload-guard-banner {
   position: fixed;
+  top: 56px;
   right: 16px;
-  bottom: 16px;
   z-index: 9999;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
+  gap: 10px 12px;
   box-sizing: border-box;
-  max-width: min(420px, calc(100vw - 32px));
+  width: fit-content;
+  max-width: min(380px, calc(100vw - 32px));
   min-width: 0;
+  overflow-x: clip;
   padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.35));
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.28));
   background: var(--card, #18181b);
   color: var(--card-foreground, var(--foreground, #f4f4f5));
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28), 0 1px 3px rgba(0, 0, 0, 0.14);
+  font-family: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.35;
+}
+
+.t3-reload-guard-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.t3-reload-guard-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--card-foreground, var(--foreground, #f4f4f5));
+  overflow-wrap: anywhere;
 }
 
 .t3-reload-guard-message {
-  flex: 1 1 180px;
-  min-width: 0;
+  font-size: 11.5px;
+  color: var(--muted-foreground, #a1a1aa);
   overflow-wrap: anywhere;
 }
 
 .t3-reload-guard-actions {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
@@ -38,23 +54,26 @@
 
 .t3-reload-guard-btn {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 6px;
-  padding: 4px 10px;
   font-size: 12px;
   font-weight: 500;
-  line-height: 1.3;
+  line-height: 1;
   cursor: pointer;
   white-space: nowrap;
   max-width: 100%;
-  transition: opacity 120ms ease, background-color 120ms ease;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 
 .t3-reload-guard-btn:focus-visible {
   outline: 2px solid var(--ring, #3b82f6);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 
 .t3-reload-guard-btn-primary {
+  padding: 6px 11px;
   border: 1px solid transparent;
   background: var(--primary, #f4f4f5);
   color: var(--primary-foreground, #18181b);
@@ -64,21 +83,29 @@
   opacity: 0.9;
 }
 
-.t3-reload-guard-btn-secondary {
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.35));
+.t3-reload-guard-btn-dismiss {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
   background: transparent;
-  color: inherit;
+  color: var(--muted-foreground, #a1a1aa);
+  font-size: 16px;
 }
 
-.t3-reload-guard-btn-secondary:hover {
-  background: var(--muted, rgba(148, 163, 184, 0.14));
+.t3-reload-guard-btn-dismiss:hover {
+  background: var(--muted, rgba(148, 163, 184, 0.16));
+  color: var(--card-foreground, var(--foreground, #f4f4f5));
 }
 
 @media (max-width: 480px) {
   .t3-reload-guard-banner {
+    top: 56px;
     left: 12px;
     right: 12px;
-    bottom: 12px;
+    width: auto;
     max-width: calc(100vw - 24px);
+    padding: 9px 10px;
+    gap: 8px;
   }
 }

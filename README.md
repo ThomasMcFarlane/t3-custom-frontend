@@ -142,12 +142,24 @@ asset manifest (`assets.json`). A missing anchor stops the build.
   server reconnects transiently. Audio capture continues locally and
   transcribes once the connection returns; stopping while offline preserves the
   buffered audio for **Retry**.
-- **Auto-reload guard**: when a frontend update arrives while voice dictation
-  is active or the composer contains unsent draft text, automatic reload pauses
-  and displays a non-disruptive floating **Frontend update ready** banner with
-  **Reload now** and **Dismiss** controls so work is never lost.
+- **Manual update popup (reload guard)**: when a new frontend version or chunk
+  mismatch is detected, the client does not reload automatically (even when
+  idle). It displays a non-disruptive floating **New version available** popup
+  with **Reload** and dismiss (**×**) controls so typing, voice input, and
+  reading are never interrupted. Dismissing keeps that version hidden until a
+  newer build is deployed. On T3 Desktop (`window.desktopBridge` /
+  `t3code:` protocol), `beforeunload` stays armed even when idle so Electron
+  pod-roll `reloadIgnoringCache()` calls are blocked and surface the popup
+  instead of wiping the window; clicking **Reload**, repeating an idle
+  unload within 3 seconds, or pressing Desktop reload shortcuts (`Cmd+R`,
+  `Ctrl+R`, `Cmd+Shift+R`, `Ctrl+Shift+R`, `F5`) temporarily bypasses the
+  guard (Electron's `QuitHold.ts` also handles `Cmd+Q` in `before-input-event`
+  and destroys the window after 1s; `Cmd+Q` is kept as harmless
+  belt-and-suspenders). Standard web browsers (`http:` / `https:`) only guard
+  `beforeunload` while voice input, an unsent draft, or recent typing is active,
+  and shortcut bypasses never disable that guard on web.
 
-![Floating Frontend update ready banner with Reload now and Dismiss buttons deferring reload while voice input and composer draft text are active](docs/images/reload-guard.png)
+![Floating New version available popup with Reload and dismiss buttons deferring reload until the user confirms](docs/images/reload-guard.png)
 
 ### Provider ordering
 

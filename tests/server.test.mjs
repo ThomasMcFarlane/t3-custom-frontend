@@ -117,6 +117,112 @@ async function withServer(extraEnv, run) {
   }
 }
 
+test("GET /t3-infinity-version.json returns signed 200 with instance hash", async () => {
+  await withServer(() => ({}), async ({ baseUrl, publicKey }) => {
+    const challenge = "aabbccddeeff00112233445566778899";
+    const res = await fetch(`${baseUrl}/t3-infinity-version.json`, {
+      headers: { [challengeHeader]: challenge },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "application/json; charset=utf-8");
+    assert.equal(res.headers.get("cache-control"), "no-store");
+
+    const bodyText = await res.text();
+    const parsed = JSON.parse(bodyText);
+    const instance = res.headers.get(challengeHeader);
+    assert.equal(parsed.version, instance);
+    assert.match(parsed.version, /^[a-f0-9]{64}$/);
+
+    const sig = Buffer.from(res.headers.get(proofHeader), "base64url");
+    const bodyDigest = createHash("sha256").update(bodyText, "utf8").digest("hex");
+    assert.equal(
+      verify(
+        null,
+        proof(challenge, instance, "/t3-infinity-version.json", 200, "application/json; charset=utf-8", bodyDigest),
+        publicKey,
+        sig,
+      ),
+      true,
+    );
+  });
+});
+
+test("mo-nfr1m4 F3: /t3-infinity-version.json returns embedded build version from index.html when present", async () => {
+  const workDir = mkdtempSync(join(tmpdir(), "t3-infinity-version-meta-test-"));
+  let serverProc;
+  try {
+    const clientDir = join(workDir, "client");
+    mkdirSync(clientDir, { recursive: true });
+    const embeddedVersion = "deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567";
+    const html = `<!doctype html><html><head><meta name="t3-infinity-build-version" content="${embeddedVersion}"></head><body>ok</body></html>\n`;
+    writeFileSync(join(clientDir, "index.html"), html);
+    const digest = createHash("sha256").update(html).digest("hex");
+    writeFileSync(
+      join(workDir, "assets.json"),
+      JSON.stringify([["index.html", Buffer.byteLength(html), digest]]),
+    );
+
+    const { privateKey } = generateKeyPairSync(keyType);
+    const keyFile = join(workDir, "signing-key.b64");
+    writeFileSync(
+      keyFile,
+      privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
+    );
+
+    const frontendPort = await freePort();
+    const metricsPort = await freePort();
+    const webPort = await freePort();
+    serverProc = spawn(process.execPath, [join(rootDir, "src/server.mjs")], {
+      env: {
+        ...process.env,
+        ASSET_DIR: workDir,
+        DRAIN_GRACE_MS: "0",
+        FRONTEND_HOST: `127.0.0.1:${frontendPort}`,
+        FRONTEND_PORT: String(frontendPort),
+        METRICS_PORT: String(metricsPort),
+        WEB_PORT: String(webPort),
+        SIGNING_KEY_FILE: keyFile,
+        T3_INFINITY_CONFIG_FILE: join(workDir, "nonexistent-config.json"),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    await new Promise((resolveReady, rejectReady) => {
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => rejectReady(new Error(`Server startup timeout: ${stderr}`)), 10_000);
+      serverProc.stdout.on("data", (chunk) => {
+        stdout += chunk.toString();
+        if (stdout.includes("T3 Infinity web frontend listening on port")) {
+          clearTimeout(timer);
+          resolveReady();
+        }
+      });
+      serverProc.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+      serverProc.once("exit", (code) => {
+        clearTimeout(timer);
+        rejectReady(new Error(`Server exited early (${code}): ${stderr}`));
+      });
+    });
+
+    const webRes = await fetch(`http://127.0.0.1:${webPort}/t3-infinity-version.json`);
+    assert.equal(webRes.status, 200);
+    assert.deepEqual(await webRes.json(), { version: embeddedVersion });
+
+    const desktopRes = await fetch(`http://127.0.0.1:${frontendPort}/t3-infinity-version.json`, {
+      headers: { [challengeHeader]: "aabbccddeeff00112233445566778899" },
+    });
+    assert.equal(desktopRes.status, 200);
+    assert.deepEqual(await desktopRes.json(), { version: embeddedVersion });
+    assert.notEqual(desktopRes.headers.get(challengeHeader), embeddedVersion);
+  } finally {
+    if (serverProc && serverProc.exitCode === null && serverProc.signalCode === null) {
+      serverProc.kill("SIGTERM");
+      await new Promise((r) => serverProc.once("exit", r));
+    }
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
 test("GET /t3-infinity-config.json returns signed 200 empty defaultWidgets when unconfigured", async () => {
   await withServer(() => ({}), async ({ baseUrl, publicKey }) => {
     const challenge = "11223344556677889900aabbccddeeff";
@@ -547,6 +653,23 @@ test("mo-9j3rm4: browser listener serves SPA, config, manifest, icons, and asset
       assert.equal(cfg.headers.get("x-content-type-options"), "nosniff");
       assert.deepEqual(await cfg.json(), { defaultWidgets: [], rightPanels: [] });
 
+      // Version endpoint (GET, HEAD, POST 405)
+      const verGet = await fetch(`${webUrl}/t3-infinity-version.json`);
+      assert.equal(verGet.status, 200);
+      assert.equal(verGet.headers.get("content-type"), "application/json; charset=utf-8");
+      assert.equal(verGet.headers.get("cache-control"), "no-store");
+      assert.equal(verGet.headers.get("x-content-type-options"), "nosniff");
+      const verBody = await verGet.json();
+      assert.match(verBody.version, /^[a-f0-9]{64}$/);
+
+      const verHead = await fetch(`${webUrl}/t3-infinity-version.json`, { method: "HEAD" });
+      assert.equal(verHead.status, 200);
+      assert.equal(verHead.headers.get("cache-control"), "no-store");
+      assert.equal((await verHead.text()).length, 0);
+
+      const verPost = await fetch(`${webUrl}/t3-infinity-version.json`, { method: "POST" });
+      assert.equal(verPost.status, 405);
+
       // Manifest and icons
       const manifestRes = await fetch(`${webUrl}/manifest.webmanifest`);
       assert.equal(manifestRes.status, 200);
@@ -651,6 +774,17 @@ test("mo-9j3rm4: browser listener enforces WEB_HOST when set", async () => {
 
       const badHost = await sendRaw("evil.example.com");
       assert.match(badHost, /^HTTP\/1\.1 404 /);
+
+      const badVersionHost = await new Promise((resolveRes, rejectRes) => {
+        const sock = connectNet(webPort, "127.0.0.1", () => {
+          sock.write(`GET /t3-infinity-version.json HTTP/1.1\r\nHost: evil.example.com\r\nConnection: close\r\n\r\n`);
+        });
+        let data = "";
+        sock.on("data", (chunk) => { data += chunk.toString(); });
+        sock.on("end", () => resolveRes(data));
+        sock.on("error", rejectRes);
+      });
+      assert.match(badVersionHost, /^HTTP\/1\.1 404 /);
 
       for (const tricky of ["t3.dynacom.dev.evil.com", "user@t3.dynacom.dev", "t3.dynacom.dev:abc"]) {
         const res = await sendRaw(tricky);

@@ -41,12 +41,23 @@ const forceCloseMs = Number.isFinite(parsedForceCloseMs) && parsedForceCloseMs >
   ? Math.min(Math.round(parsedForceCloseMs), 5_000)
   : 3_000;
 const configFilePath = T3_INFINITY_CONFIG_FILE || "/etc/t3-infinity/config.json";
+const VERSION_PATH = "/t3-infinity-version.json";
 const assetDir = ASSET_DIR ?? "/assets";
 const manifest = readFileSync(join(assetDir, "assets.json"));
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 // All pods serving the same bytes share an instance. A rollout to different bytes fails
 // the desktop's instance check if kube-proxy sends an old session to a new pod.
 const instance = sha256(manifest);
+function readEmbeddedBuildVersion(dir) {
+  try {
+    const html = readFileSync(join(dir, "client", "index.html"), "utf8");
+    const match = html.match(/<meta\s+name=["']t3-infinity-build-version["']\s+content=["']([A-Za-z0-9._-]+)["']/i);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+const buildVersion = readEmbeddedBuildVersion(assetDir) ?? instance;
 const assets = new Map(JSON.parse(manifest).map(([name, size, digest]) => ["/" + name, { name, size, digest }]));
 const key = createPrivateKey({
   key: Buffer.from(readFileSync(SIGNING_KEY_FILE, "utf8"), "base64"),
@@ -169,6 +180,23 @@ function sendRuntimeConfig(response, challenge, target) {
   response.end(body);
 }
 
+function sendVersion(response, challenge, target) {
+  const type = "application/json; charset=utf-8";
+  const body = Buffer.from(JSON.stringify({ version: buildVersion }), "utf8");
+  const digest = sha256(body);
+  const headers = {
+    [challengeHeader]: instance,
+    [proofHeader]: signature(challenge, instance, target, 200, type, digest),
+    "Cache-Control": "no-store",
+    "Content-Type": type,
+    "Content-Length": body.byteLength,
+  };
+  if (draining) headers.Connection = "close";
+  response.writeHead(200, headers);
+  count(200);
+  response.end(body);
+}
+
 function sendAsset(request, response, challenge, target, path) {
   const asset = assets.get(path === "/" ? "/index.html" : path) ??
     (request.headers.accept?.includes("text/html") && !path.startsWith("/assets/") && !extname(path)
@@ -225,6 +253,10 @@ const frontend = createServer({ headersTimeout: 5_000, requestTimeout: 10_000 },
     sendRuntimeConfig(response, challenge, target);
     return;
   }
+  if (path === VERSION_PATH) {
+    sendVersion(response, challenge, target);
+    return;
+  }
   sendAsset(request, response, challenge, target, path);
 });
 frontend.maxConnections = 256;
@@ -245,6 +277,21 @@ function isAllowedWebHost(hostHeader) {
 function sendWebRuntimeConfig(request, response) {
   const type = "application/json; charset=utf-8";
   const body = Buffer.from(JSON.stringify(loadRuntimeConfig()), "utf8");
+  const headers = {
+    "Cache-Control": "no-store",
+    "Content-Type": type,
+    "Content-Length": body.byteLength,
+    "X-Content-Type-Options": "nosniff",
+  };
+  if (draining) headers.Connection = "close";
+  response.writeHead(200, headers);
+  count(200);
+  response.end(request.method === "HEAD" ? undefined : body);
+}
+
+function sendWebVersion(request, response) {
+  const type = "application/json; charset=utf-8";
+  const body = Buffer.from(JSON.stringify({ version: buildVersion }), "utf8");
   const headers = {
     "Cache-Control": "no-store",
     "Content-Type": type,
@@ -333,6 +380,10 @@ if (webPort !== null) {
     }
     if (path === RUNTIME_CONFIG_PATH) {
       sendWebRuntimeConfig(request, response);
+      return;
+    }
+    if (path === VERSION_PATH) {
+      sendWebVersion(request, response);
       return;
     }
     sendWebAsset(request, response, path);

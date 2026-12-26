@@ -80,6 +80,23 @@ class WebAppManifestTest(unittest.TestCase):
             self.assertEqual(html_after.count('rel="manifest"'), 1)
             self.assertEqual(html_after.count('rel="apple-touch-icon"'), 1)
 
+    def test_embed_build_version_injects_and_updates_meta_tag(self):
+        build_assets = load_build_assets()
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp) / "client"
+            dist.mkdir(parents=True)
+            index_path = dist / "index.html"
+            index_path.write_text('<!doctype html><html><head><title>T3</title></head><body></body></html>\n')
+
+            build_assets.embed_build_version(dist, "abc123")
+            html = index_path.read_text()
+            self.assertIn('<meta name="t3-infinity-build-version" content="abc123">', html)
+
+            build_assets.embed_build_version(dist, "def456")
+            html_updated = index_path.read_text()
+            self.assertEqual(html_updated.count('name="t3-infinity-build-version"'), 1)
+            self.assertIn('content="def456"', html_updated)
+
     def test_add_web_app_manifest_fails_when_icons_missing(self):
         build_assets = load_build_assets()
         with tempfile.TemporaryDirectory() as tmp:

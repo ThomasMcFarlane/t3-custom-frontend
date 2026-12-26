@@ -73,6 +73,24 @@ def add_web_app_manifest(dist, src_dir):
         index_path.write_text(html)
 
 
+def embed_build_version(dist, build_version):
+    """Embed the build version meta tag in index.html for reload-guard baseline detection."""
+    index_path = dist / "index.html"
+    if not index_path.is_file():
+        return
+    html = index_path.read_text()
+    meta_tag = f'<meta name="t3-infinity-build-version" content="{build_version}">'
+    meta_re = re.compile(r'<meta\b[^>]*\bname=["\']t3-infinity-build-version["\'][^>]*>', re.IGNORECASE)
+    if meta_re.search(html):
+        updated_html = meta_re.sub(meta_tag, html)
+    elif "</head>" in html:
+        updated_html = html.replace("</head>", f"  {meta_tag}\n</head>", 1)
+    else:
+        raise ValueError("index.html is missing </head> anchor for build version injection")
+    if updated_html != html:
+        index_path.write_text(updated_html)
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     release, output = map(Path, args)
@@ -1180,10 +1198,13 @@ def main(argv=None):
 
     add_web_app_manifest(dist, Path(__file__).resolve().parent)
 
+    build_version = hashlib.sha256(encode_manifest()).hexdigest()
+    embed_build_version(dist, build_version)
+
     encoded = encode_manifest()
     digest = hashlib.sha256(encoded).hexdigest()
     (output / "assets.json").write_bytes(encoded)
-    print(f"Prepared combined T3 frontend: {digest}")
+    print(f"Prepared combined T3 frontend: {digest} (build version: {build_version})")
 
 
 if __name__ == "__main__":
