@@ -398,3 +398,229 @@ test("mo-cbcx5p R2: blank DRAIN_GRACE_MS keeps default drain and stalled socket 
     },
   );
 });
+
+async function withWebServer(extraEnv, run) {
+  const workDir = mkdtempSync(join(tmpdir(), "t3-infinity-web-test-"));
+  let serverProc;
+  try {
+    const clientDir = join(workDir, "client");
+    mkdirSync(join(clientDir, "assets"), { recursive: true });
+    const files = {
+      "index.html": Buffer.from("<!doctype html><html><head><link rel=\"manifest\" href=\"/manifest.webmanifest\"></head><body>web-ok</body></html>\n"),
+      "manifest.webmanifest": Buffer.from(JSON.stringify({
+        name: "T3 Infinity",
+        short_name: "T3",
+        start_url: "/",
+        display: "standalone",
+        background_color: "#0b0d12",
+        theme_color: "#0b0d12",
+        icons: [
+          { src: "/icon-192.png", sizes: "192x192", type: "image/png" },
+          { src: "/icon-512.png", sizes: "512x512", type: "image/png" },
+        ],
+      })),
+      "icon-192.png": Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]),
+      "icon-512.png": Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]),
+      "assets/app-abc123.js": Buffer.from("console.log('ok');\n"),
+    };
+    const manifestEntries = [];
+    for (const [name, content] of Object.entries(files)) {
+      writeFileSync(join(clientDir, name), content);
+      manifestEntries.push([name, content.byteLength, createHash("sha256").update(content).digest("hex")]);
+    }
+    writeFileSync(join(workDir, "assets.json"), JSON.stringify(manifestEntries));
+
+    const { privateKey } = generateKeyPairSync(keyType);
+    const keyFile = join(workDir, "signing-key.b64");
+    writeFileSync(
+      keyFile,
+      privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
+    );
+
+    const frontendPort = await freePort();
+    const metricsPort = await freePort();
+    const webPort = await freePort();
+    const frontendHost = `127.0.0.1:${frontendPort}`;
+    const env = {
+      ...process.env,
+      ASSET_DIR: workDir,
+      DRAIN_GRACE_MS: "0",
+      FRONTEND_HOST: frontendHost,
+      FRONTEND_PORT: String(frontendPort),
+      METRICS_PORT: String(metricsPort),
+      SIGNING_KEY_FILE: keyFile,
+      T3_INFINITY_CONFIG_FILE: join(workDir, "nonexistent-config.json"),
+      ...extraEnv({ workDir, webPort }),
+    };
+    delete env.T3_INFINITY_DEFAULT_WIDGETS;
+    delete env.T3_INFINITY_RIGHT_PANELS;
+
+    let stdout = "";
+    let stderr = "";
+    serverProc = spawn(process.execPath, [join(rootDir, "src/server.mjs")], {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const waitWeb = Boolean(env.WEB_PORT && String(env.WEB_PORT).trim() !== "");
+    await new Promise((resolveReady, rejectReady) => {
+      const timer = setTimeout(() => {
+        rejectReady(new Error(`Server startup timeout. stdout=${stdout} stderr=${stderr}`));
+      }, 10_000);
+      serverProc.stdout.on("data", (chunk) => {
+        stdout += chunk.toString();
+        const ready = stdout.includes("T3 Desktop frontend fingerprint:") &&
+          (!waitWeb || stdout.includes("T3 Infinity web frontend listening on port"));
+        if (ready) {
+          clearTimeout(timer);
+          resolveReady();
+        }
+      });
+      serverProc.stderr.on("data", (chunk) => {
+        stderr += chunk.toString();
+      });
+      serverProc.once("exit", (code) => {
+        clearTimeout(timer);
+        rejectReady(new Error(`Server exited early (${code}): ${stderr}`));
+      });
+    });
+
+    await run({
+      baseUrl: `http://127.0.0.1:${frontendPort}`,
+      webUrl: `http://127.0.0.1:${webPort}`,
+      metricsUrl: `http://127.0.0.1:${metricsPort}`,
+      webPort,
+      stdout: () => stdout,
+    });
+  } finally {
+    if (serverProc && serverProc.exitCode === null && serverProc.signalCode === null) {
+      serverProc.kill("SIGTERM");
+      await new Promise((r) => serverProc.once("exit", r));
+    }
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+test("mo-9j3rm4: browser listener is disabled when WEB_PORT is unset", async () => {
+  await withWebServer(
+    () => ({ WEB_PORT: "" }),
+    async ({ webUrl, stdout }) => {
+      assert.doesNotMatch(stdout(), /web frontend listening/i);
+      await assert.rejects(fetch(`${webUrl}/`));
+    },
+  );
+});
+
+test("mo-9j3rm4: browser listener serves SPA, config, manifest, icons, and assets without desktop challenge headers", async () => {
+  await withWebServer(
+    ({ webPort }) => ({ WEB_PORT: String(webPort) }),
+    async ({ baseUrl, webUrl, metricsUrl }) => {
+      // Root and index.html
+      for (const path of ["/", "/index.html"]) {
+        const res = await fetch(`${webUrl}${path}`);
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get("content-type"), "text/html; charset=utf-8");
+        assert.equal(res.headers.get("cache-control"), "no-cache");
+        assert.equal(res.headers.get(proofHeader), null);
+        assert.match(await res.text(), /web-ok/);
+      }
+
+      // SPA fallback with Accept: text/html
+      const spa = await fetch(`${webUrl}/thread/123`, {
+        headers: { Accept: "text/html" },
+      });
+      assert.equal(spa.status, 200);
+      assert.match(await spa.text(), /web-ok/);
+
+      // Runtime config
+      const cfg = await fetch(`${webUrl}/t3-infinity-config.json`);
+      assert.equal(cfg.status, 200);
+      assert.equal(cfg.headers.get("content-type"), "application/json; charset=utf-8");
+      assert.equal(cfg.headers.get("cache-control"), "no-store");
+      assert.deepEqual(await cfg.json(), { defaultWidgets: [], rightPanels: [] });
+
+      // Manifest and icons
+      const manifestRes = await fetch(`${webUrl}/manifest.webmanifest`);
+      assert.equal(manifestRes.status, 200);
+      assert.equal(manifestRes.headers.get("content-type"), "application/manifest+json");
+      assert.equal(manifestRes.headers.get("cache-control"), "no-cache");
+      const manifestJson = await manifestRes.json();
+      assert.equal(manifestJson.display, "standalone");
+
+      for (const icon of ["/icon-192.png", "/icon-512.png"]) {
+        const iconRes = await fetch(`${webUrl}${icon}`);
+        assert.equal(iconRes.status, 200);
+        assert.equal(iconRes.headers.get("content-type"), "image/png");
+      }
+
+      // Hashed asset immutable cache header
+      const assetRes = await fetch(`${webUrl}/assets/app-abc123.js`);
+      assert.equal(assetRes.status, 200);
+      assert.equal(assetRes.headers.get("cache-control"), "public, max-age=31536000, immutable");
+
+      // HEAD works
+      const headRes = await fetch(`${webUrl}/`, { method: "HEAD" });
+      assert.equal(headRes.status, 200);
+      assert.equal((await headRes.text()).length, 0);
+
+      // Non-GET/HEAD rejected
+      const postRes = await fetch(`${webUrl}/`, { method: "POST" });
+      assert.equal(postRes.status, 405);
+
+      // Backend paths return 404
+      for (const blocked of ["/api/foo", "/ws", "/oauth/callback", "/.well-known/openid-configuration", "/mcp"]) {
+        const res = await fetch(`${webUrl}${blocked}`, { headers: { Accept: "text/html" } });
+        assert.equal(res.status, 404, `expected 404 for ${blocked}`);
+      }
+
+      // Raw path traversal targets (unnormalized by fetch) return 404
+      const webPortNum = Number(new URL(webUrl).port);
+      const sendRawPath = (rawPath) => new Promise((resolveRes, rejectRes) => {
+        const sock = connectNet(webPortNum, "127.0.0.1", () => {
+          sock.write(`GET ${rawPath} HTTP/1.1\r\nHost: 127.0.0.1:${webPortNum}\r\nAccept: text/html\r\nConnection: close\r\n\r\n`);
+        });
+        let data = "";
+        sock.on("data", (chunk) => { data += chunk.toString(); });
+        sock.on("end", () => resolveRes(data));
+        sock.on("error", rejectRes);
+      });
+      for (const rawBlocked of ["/../secret", "/%2e%2e/secret", "/assets/..\\secret", "//evil.example.com/"]) {
+        const rawRes = await sendRawPath(rawBlocked);
+        assert.match(rawRes, /^HTTP\/1\.1 404 /, `expected 404 for raw target ${rawBlocked}`);
+      }
+
+      // Desktop listener still requires x-t3code-desktop-frontend
+      const desktopRes = await fetch(`${baseUrl}/`);
+      assert.equal(desktopRes.status, 404);
+
+      // Metrics counter tracks browser requests
+      const metricsText = await (await fetch(`${metricsUrl}/metrics`)).text();
+      assert.match(metricsText, /t3_sidebar_requests_total\{status="200"\}/);
+    },
+  );
+});
+
+test("mo-9j3rm4: browser listener enforces WEB_HOST when set", async () => {
+  await withWebServer(
+    ({ webPort }) => ({ WEB_PORT: String(webPort), WEB_HOST: "t3.dynacom.dev" }),
+    async ({ webPort }) => {
+      const sendRaw = (hostHeader) => new Promise((resolveRes, rejectRes) => {
+        const sock = connectNet(webPort, "127.0.0.1", () => {
+          sock.write(`GET / HTTP/1.1\r\nHost: ${hostHeader}\r\nConnection: close\r\n\r\n`);
+        });
+        let data = "";
+        sock.on("data", (chunk) => { data += chunk.toString(); });
+        sock.on("end", () => resolveRes(data));
+        sock.on("error", rejectRes);
+      });
+
+      const okExact = await sendRaw("t3.dynacom.dev");
+      assert.match(okExact, /^HTTP\/1\.1 200 /);
+
+      const okWithPort = await sendRaw(`t3.dynacom.dev:${webPort}`);
+      assert.match(okWithPort, /^HTTP\/1\.1 200 /);
+
+      const badHost = await sendRaw("evil.example.com");
+      assert.match(badHost, /^HTTP\/1\.1 404 /);
+    },
+  );
+});
