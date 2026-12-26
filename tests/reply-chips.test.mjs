@@ -1179,6 +1179,19 @@ test("unwrapBacktickedLinks handles B1/B2/B3/N2 review regressions", () => {
   );
 });
 
+test("unwrapBacktickedLinks skips spans containing newlines (R2-B1)", () => {
+  const unchangedCases = [
+    "See `\n[x](https://ok.com/a)` now.\nNext line.",
+    "See `[x](https://ok.com/a)\n` now.\nNext line.",
+    "`\n[x](https://ok.com/a)`",
+    "See `\r\n[x](https://ok.com/a)` now.\r\nNext line.",
+  ];
+
+  for (const sample of unchangedCases) {
+    assert.equal(unwrapBacktickedLinks(sample), sample, `Should stay untouched: ${JSON.stringify(sample)}`);
+  }
+});
+
 test("unwrapBacktickedLinks handles large adversarial inputs in linear time", () => {
   const adversarial = [
     "`".repeat(100_000),

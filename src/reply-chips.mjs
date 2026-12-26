@@ -574,7 +574,7 @@ function unwrapBacktickedLinksInText(text) {
       if (runLen === 1 && !isPrecededByUnescapedBang(text, i)) {
         const rawInner = text.slice(runEnd, closePos);
         const trimmedInner = rawInner.trim();
-        const parsed = parseFullMarkdownLink(trimmedInner);
+        const parsed = rawInner.includes("\n") || rawInner.includes("\r") ? null : parseFullMarkdownLink(trimmedInner);
         if (parsed && isUnwrappableLinkHref(parsed.rawHref)) {
           out += text.slice(plainStart, i);
           out += trimmedInner;
