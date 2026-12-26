@@ -816,6 +816,30 @@ describe("component factories", () => {
     assert.ok(memDetails);
     assert.equal(collectNodes(memDetails, (n) => n.props?.role === "progressbar").length, 1);
   });
+
+  test("matches context bar smallest non-zero fill (max(N%, 6px)) and uncapped over-limit hover title", () => {
+    const fixture = normalizeRuntimeVersionsPayload({
+      threads: {
+        "t-edge": {
+          resources: {
+            cpuUsedMillicores: 4,
+            cpuLimitMillicores: 16000,
+            memoryUsedBytes: 9.75 * 1024 ** 3,
+            memoryLimitBytes: 4 * 1024 ** 3,
+          },
+        },
+      },
+    });
+    const React = { useSyncExternalStore: () => fixture };
+    const Details = createRuntimeDetailsComponent(React, fakeJsx, fakeJsx, null);
+    const out = Details({ threadId: "t-edge" });
+    const fills = collectNodes(out, (n) => String(n.props?.className ?? "").includes("t3-rt-res-fill"));
+    assert.equal(fills.length, 2);
+    assert.equal(fills[0].props.style.width, "max(0.03%, 6px)");
+    assert.equal(fills[1].props.style.width, "max(100%, 6px)");
+    const rows = collectNodes(out, (n) => n.props?.["data-t3-resource-kind"]);
+    assert.equal(rows[1].props.title, "Memory: 9.75 / 4 GiB (243.75%)");
+  });
 });
 
 describe("resource formatting and normalization (mo-6eoiuk)", () => {
@@ -850,8 +874,8 @@ describe("resource formatting and normalization (mo-6eoiuk)", () => {
 
     assert.equal(getResourceBarState(null), "unknown");
     assert.equal(getResourceBarState(10.5), "normal");
-    assert.equal(getResourceBarState(74.9), "normal");
-    assert.equal(getResourceBarState(75), "warning");
+    assert.equal(getResourceBarState(79.9), "normal");
+    assert.equal(getResourceBarState(80), "warning");
     assert.equal(getResourceBarState(89.9), "warning");
     assert.equal(getResourceBarState(90), "critical");
     assert.equal(getResourceBarState(120), "critical");

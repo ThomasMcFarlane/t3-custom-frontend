@@ -135,7 +135,7 @@ export function getResourceBarState(percent) {
   if (value === null) return "unknown";
   const clamped = clampPercent(value);
   if (clamped >= 90) return "critical";
-  if (clamped >= 75) return "warning";
+  if (clamped >= 80) return "warning";
   return "normal";
 }
 
@@ -688,7 +688,11 @@ function buildResourceItems(resources) {
   const cpuUsage = formatCpuUsage(resources.cpuUsedMillicores, resources.cpuLimitMillicores);
   if (cpuUsage) {
     const pct = resolvePercent(resources.cpuPercent, resources.cpuUsedMillicores, resources.cpuLimitMillicores);
-    const pctExact = pct !== null ? `${trimDecimal(pct, 2)}%` : "unknown";
+    const rawPct =
+      resources.cpuUsedMillicores !== null && resources.cpuLimitMillicores > 0
+        ? (resources.cpuUsedMillicores / resources.cpuLimitMillicores) * 100
+        : pct;
+    const pctExact = rawPct !== null ? `${trimDecimal(rawPct, 2)}%` : "unknown";
     items.push({
       id: "cpu",
       label: "CPU",
@@ -702,7 +706,11 @@ function buildResourceItems(resources) {
   const memUsage = formatMemoryUsage(resources.memoryUsedBytes, resources.memoryLimitBytes);
   if (memUsage) {
     const pct = resolvePercent(resources.memoryPercent, resources.memoryUsedBytes, resources.memoryLimitBytes);
-    const pctExact = pct !== null ? `${trimDecimal(pct, 2)}%` : "unknown";
+    const rawPct =
+      resources.memoryUsedBytes !== null && resources.memoryLimitBytes > 0
+        ? (resources.memoryUsedBytes / resources.memoryLimitBytes) * 100
+        : pct;
+    const pctExact = rawPct !== null ? `${trimDecimal(rawPct, 2)}%` : "unknown";
     items.push({
       id: "memory",
       label: "Memory",
@@ -726,7 +734,7 @@ function renderRaisedBadge(jsx, compact = false, key = undefined) {
 }
 
 function renderResourceBar(jsx, item, { compact = false } = {}) {
-  const widthPct = item.percent !== null ? `${item.percent}%` : "0%";
+  const widthPct = item.percent !== null && item.percent > 0 ? `max(${item.percent}%, 6px)` : "0%";
   const a11yProps = {
     role: "progressbar",
     "aria-label": item.label,
