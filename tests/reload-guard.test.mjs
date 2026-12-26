@@ -1944,3 +1944,58 @@ test("mo-59dmk5 R2: floating fallback checks floating -> floating-top -> floatin
 
   guard.uninstall();
 });
+
+test("mo-59dmk5 R3: repeated updateBannerPosition while yielded writes aria-hidden once to avoid MutationObserver loop", () => {
+  const { documentImpl, windowImpl, body } = makeFakeDom();
+  const pillRect = { left: 8, top: 10, width: 344, height: 770, right: 352, bottom: 780 };
+  const pillEl = makeSidebarFakeElement({ tagName: "DIV", attrs: { class: "t3-native-bottom-pill" } });
+  pillEl.getBoundingClientRect = () => ({ ...pillRect });
+
+  const baseQueryAll = documentImpl.querySelectorAll.bind(documentImpl);
+  documentImpl.querySelectorAll = (selector) => {
+    if (selector === ".t3-native-bottom-pill") return [pillEl];
+    return baseQueryAll(selector);
+  };
+
+  let banner = null;
+  let ariaHiddenWrites = 0;
+  let ariaHiddenRemovals = 0;
+  documentImpl.createElement = (tag) => {
+    const el = makeSidebarFakeElement({
+      tagName: tag.toUpperCase(),
+      rect: { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 },
+    });
+    const attrs = {};
+    el.setAttribute = (k, v) => {
+      if (k === "aria-hidden" && el === banner) ariaHiddenWrites += 1;
+      attrs[k] = String(v);
+    };
+    el.getAttribute = (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null);
+    el.removeAttribute = (k) => {
+      if (k === "aria-hidden" && el === banner) ariaHiddenRemovals += 1;
+      delete attrs[k];
+    };
+    if (!banner) banner = el;
+    return el;
+  };
+
+  windowImpl.innerWidth = 360;
+  windowImpl.innerHeight = 800;
+
+  const guard = createReloadGuard({ windowImpl, documentImpl, isVoiceActive: () => false });
+  guard.install();
+  guard.requestReload(() => true, { reason: "new-version", version: "v2" });
+  assert.equal(body.children[0], banner);
+
+  assert.equal(banner.getAttribute("data-placement"), "yielded");
+  assert.equal(banner.getAttribute("aria-hidden"), "true");
+  assert.equal(ariaHiddenWrites, 1);
+
+  // Calling updateBannerPosition again while still yielded must NOT re-write aria-hidden.
+  guard.updateBannerPosition();
+  guard.updateBannerPosition();
+  assert.equal(ariaHiddenWrites, 1, "aria-hidden must be written only once while yielded");
+  assert.equal(ariaHiddenRemovals, 0);
+
+  guard.uninstall();
+});

@@ -923,8 +923,12 @@ export function createReloadGuard({
     const anchor = findLeftSidebarAnchor(documentImpl, windowImpl);
     if (anchor?.docked) {
       syncObservedSidebarTargets(anchor, []);
-      bannerEl.setAttribute?.("data-placement", "sidebar");
-      bannerEl.removeAttribute?.("aria-hidden");
+      if (bannerEl.getAttribute?.("data-placement") !== "sidebar") {
+        bannerEl.setAttribute?.("data-placement", "sidebar");
+      }
+      if (bannerEl.getAttribute?.("aria-hidden") !== null) {
+        bannerEl.removeAttribute?.("aria-hidden");
+      }
       setBannerStyleProp(bannerEl, "visibility", "");
       setBannerStyleProp(bannerEl, "pointer-events", "");
       setBannerStyleProp(bannerEl, "opacity", "");
@@ -939,14 +943,20 @@ export function createReloadGuard({
 
     const { placement, obstacles } = computeFloatingPlacement(documentImpl, windowImpl, bannerEl);
     syncObservedSidebarTargets(null, obstacles);
-    bannerEl.setAttribute?.("data-placement", placement);
+    if (bannerEl.getAttribute?.("data-placement") !== placement) {
+      bannerEl.setAttribute?.("data-placement", placement);
+    }
     if (placement === "yielded") {
-      bannerEl.setAttribute?.("aria-hidden", "true");
+      if (bannerEl.getAttribute?.("aria-hidden") !== "true") {
+        bannerEl.setAttribute?.("aria-hidden", "true");
+      }
       setBannerStyleProp(bannerEl, "visibility", "hidden");
       setBannerStyleProp(bannerEl, "pointer-events", "none");
       setBannerStyleProp(bannerEl, "opacity", "0");
     } else {
-      bannerEl.removeAttribute?.("aria-hidden");
+      if (bannerEl.getAttribute?.("aria-hidden") !== null) {
+        bannerEl.removeAttribute?.("aria-hidden");
+      }
       setBannerStyleProp(bannerEl, "visibility", "");
       setBannerStyleProp(bannerEl, "pointer-events", "");
       setBannerStyleProp(bannerEl, "opacity", "");
