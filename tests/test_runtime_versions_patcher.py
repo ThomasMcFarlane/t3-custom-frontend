@@ -28,6 +28,26 @@ class RuntimeVersionsPatcherTest(unittest.TestCase):
         self.assertIn("createRuntimeDetailsComponent(Z,$.jsx,$.jsxs,_F)", out)
         self.assertIn("(0,$.jsx)(TrialRuntimeDetailsSection,{threadId:e.threadId})", out)
 
+    def test_transform_main_tooltip_0_1_19(self):
+        sample = (
+            "function MG(e){return (0,Q.jsxs)(w,{title:n.title,footer:T,"
+            "children:[E,D,O,k,A,j,M,N,P,F]})}"
+        )
+        out = PATCHER["transform_main_tooltip"](sample)
+        self.assertIn("createRuntimeTooltipComponent(Z,Q.jsx)", out)
+        self.assertIn("(0,Q.jsx)(TrialRuntimeTooltipSummary,{threadId:n.id})", out)
+
+    def test_transform_chat_details_0_1_19(self):
+        sample = (
+            "function KP(e){return null}"
+            "function yF(e){return null}"
+            "var d={context:e.context&&t.usage.contextWindow?(0,$.jsx)(yF,{usage:t.usage.contextWindow}):null,"
+            "machineLoad:null};"
+        )
+        out = PATCHER["transform_chat_details"](sample)
+        self.assertIn("createRuntimeDetailsComponent(Z,$.jsx,$.jsxs,KP)", out)
+        self.assertIn("(0,$.jsx)(TrialRuntimeDetailsSection,{threadId:t.threadId})", out)
+
     def test_transform_errors_on_missing_anchor(self):
         with self.assertRaises(ValueError):
             PATCHER["transform_main_tooltip"]("function other(){}")

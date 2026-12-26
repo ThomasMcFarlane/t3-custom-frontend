@@ -48,32 +48,60 @@ CHAT_DETAILS_CONTEXT_REPLACEMENT = (
 
 
 def transform_main_tooltip(code: str) -> str:
-    """Inject runtime version summary into the sidebar thread hover tooltip (lY)."""
-    if code.count(MAIN_TOOLTIP_DEF_ANCHOR) != 1:
+    """Inject runtime version summary into the sidebar thread hover tooltip (lY in 0.1.17, MG in 0.1.19)."""
+    if code.count(MAIN_TOOLTIP_DEF_ANCHOR) == 1:
+        def_anchor = MAIN_TOOLTIP_DEF_ANCHOR
+        def_replacement = MAIN_TOOLTIP_DEF_REPLACEMENT
+    elif code.count("function MG(e){") == 1:
+        def_anchor = "function MG(e){"
+        def_replacement = (
+            "const TrialRuntimeTooltipSummary=createRuntimeTooltipComponent(Z,Q.jsx);\n"
+            "function MG(e){"
+        )
+    else:
         raise ValueError(
-            f"Expected one lY tooltip definition anchor in main bundle, found {code.count(MAIN_TOOLTIP_DEF_ANCHOR)}"
+            f"Expected one tooltip definition anchor (lY or MG) in main bundle"
         )
     if code.count(MAIN_TOOLTIP_CHILDREN_ANCHOR) != 1:
         raise ValueError(
-            f"Expected one lY tooltip children anchor in main bundle, found {code.count(MAIN_TOOLTIP_CHILDREN_ANCHOR)}"
+            f"Expected one tooltip children anchor in main bundle, found {code.count(MAIN_TOOLTIP_CHILDREN_ANCHOR)}"
         )
-    code = code.replace(MAIN_TOOLTIP_DEF_ANCHOR, MAIN_TOOLTIP_DEF_REPLACEMENT, 1)
+    code = code.replace(def_anchor, def_replacement, 1)
     code = code.replace(MAIN_TOOLTIP_CHILDREN_ANCHOR, MAIN_TOOLTIP_CHILDREN_REPLACEMENT, 1)
     return code
 
 
 def transform_chat_details(code: str) -> str:
     """Inject Runtime section directly below Context in Thread Details (ChatView)."""
-    if code.count(CHAT_DETAILS_DEF_ANCHOR) != 1:
+    if code.count(CHAT_DETAILS_DEF_ANCHOR) == 1 and code.count(CHAT_DETAILS_CONTEXT_ANCHOR) == 1:
+        code = code.replace(CHAT_DETAILS_DEF_ANCHOR, CHAT_DETAILS_DEF_REPLACEMENT, 1)
+        code = code.replace(CHAT_DETAILS_CONTEXT_ANCHOR, CHAT_DETAILS_CONTEXT_REPLACEMENT, 1)
+        return code
+
+    # 0.1.19: zF -> yF, _F -> KP, context block uses e/t
+    def_0119 = "function yF(e){"
+    ctx_0119 = "context:e.context&&t.usage.contextWindow?(0,$.jsx)(yF,{usage:t.usage.contextWindow}):null,"
+    if code.count(def_0119) != 1 or code.count(ctx_0119) != 1:
         raise ValueError(
-            f"Expected one zF Context definition anchor in ChatView bundle, found {code.count(CHAT_DETAILS_DEF_ANCHOR)}"
+            "Expected one Thread Details Context anchor (zF/yF) in ChatView bundle"
         )
-    if code.count(CHAT_DETAILS_CONTEXT_ANCHOR) != 1:
+    if code.count("function KP(e){") != 1:
         raise ValueError(
-            f"Expected one Thread Details context block anchor in ChatView bundle, found {code.count(CHAT_DETAILS_CONTEXT_ANCHOR)}"
+            "Expected one Thread Details section component anchor (KP) in ChatView bundle"
         )
-    code = code.replace(CHAT_DETAILS_DEF_ANCHOR, CHAT_DETAILS_DEF_REPLACEMENT, 1)
-    code = code.replace(CHAT_DETAILS_CONTEXT_ANCHOR, CHAT_DETAILS_CONTEXT_REPLACEMENT, 1)
+    code = code.replace(
+        def_0119,
+        f"const TrialRuntimeDetailsSection=createRuntimeDetailsComponent(Z,$.jsx,$.jsxs,KP);\n{def_0119}",
+        1,
+    )
+    code = code.replace(
+        ctx_0119,
+        "context:(0,$.jsxs)($.Fragment,{children:["
+        "e.context&&t.usage.contextWindow?(0,$.jsx)(yF,{usage:t.usage.contextWindow}):null,"
+        "!t.draftId&&t.threadId?(0,$.jsx)(TrialRuntimeDetailsSection,{threadId:t.threadId}):null"
+        "]}),",
+        1,
+    )
     return code
 
 

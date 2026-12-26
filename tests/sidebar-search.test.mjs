@@ -420,12 +420,13 @@ test("mo-vjkx3m R1: patched onThreadClick/onThreadActivate use Gi and TJ.getStat
   assert.equal(giCalls.length, 2);
   assert.equal(iiCalls.length, 0);
 
-  // Verify BOTH slim and card <li> returns in xY receive search ARIA/highlight props,
-  // and nested child rows are excluded to prevent duplicate DOM IDs.
-  assert.equal(
-    (src.match(/id:e\.trialSearchOptionId,role:e\.trialSearchOptionId\?`option`:void 0/g) ?? []).length,
-    2,
-    "both slim and card <li> returns in xY must wire trialSearchOptionId",
+  // Verify BOTH slim and card <li> returns in xY (0.1.17 and 0.1.19 branches)
+  // receive search ARIA/highlight props, and nested child rows are excluded to
+  // prevent duplicate DOM IDs.
+  const searchOptionMatches = src.match(/id:e\.trialSearchOptionId,role:e\.trialSearchOptionId\?`option`:void 0/g) ?? [];
+  assert.ok(
+    searchOptionMatches.length === 2 || searchOptionMatches.length === 4,
+    `both slim and card <li> returns must wire trialSearchOptionId (found ${searchOptionMatches.length})`,
   );
   assert.match(src, /!isNestedChildShelf\(inTrialShelf\)&&trialSearchNav\.keyToIndex\.has\(i\)/);
 });
