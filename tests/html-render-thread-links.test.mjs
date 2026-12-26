@@ -40,6 +40,7 @@ function createIframeBridgeHarness(
   let stopCalls = 0;
   let docCleared = false;
   let scrollIntoViewCalls = 0;
+  let elScrollIntoViewCalls = 0;
   let scrollIntoViewContained = false;
   let lastScrolledElId = null;
   let lastScrollBlock = null;
@@ -68,6 +69,9 @@ function createIframeBridgeHarness(
     origin,
     parent: topLevel ? null : fakeParent,
     location: fakeLocation,
+    addEventListener(type, fn, capture) {
+      listeners.push({ type, fn, capture: Boolean(capture), target: "window" });
+    },
     scrollTo(x, y) {
       scrollToCalls.push([x, y]);
     },
@@ -82,7 +86,7 @@ function createIframeBridgeHarness(
   const makeTargetEl = (id) => ({
     id,
     scrollIntoView(opts) {
-      scrollIntoViewCalls += 1;
+      elScrollIntoViewCalls += 1;
       lastScrolledElId = id;
       lastScrollBlock = opts?.block ?? null;
       scrollIntoViewContained = opts?.block === "nearest";
@@ -92,7 +96,7 @@ function createIframeBridgeHarness(
   const fakeDocument = {
     documentElement: fakeDocEl,
     addEventListener(type, fn, capture) {
-      listeners.push({ type, fn, capture });
+      listeners.push({ type, fn, capture: Boolean(capture), target: "document" });
     },
     getElementById(id) {
       return Object.prototype.hasOwnProperty.call(elementsById, id)
@@ -213,12 +217,18 @@ function createIframeBridgeHarness(
       },
     };
     const captureListeners = listeners.filter((l) => l.capture);
-    const bubbleListeners = listeners.filter((l) => !l.capture);
+    const docBubbleListeners = listeners.filter((l) => !l.capture && l.target !== "window");
+    const winBubbleListeners = listeners.filter((l) => !l.capture && l.target === "window");
     for (const listener of captureListeners) {
       if (listener.type === "click") listener.fn(event);
     }
     if (!stopped) {
-      for (const listener of bubbleListeners) {
+      for (const listener of docBubbleListeners) {
+        if (listener.type === "click") listener.fn(event);
+      }
+    }
+    if (!stopped) {
+      for (const listener of winBubbleListeners) {
         if (listener.type === "click") listener.fn(event);
       }
     }
@@ -226,6 +236,7 @@ function createIframeBridgeHarness(
       prevented,
       stopped,
       scrollIntoViewCalls,
+      elScrollIntoViewCalls,
       scrollIntoViewContained,
       lastScrolledElId,
       lastScrollBlock,
@@ -343,6 +354,26 @@ test("ui/open-link guard injects before any guest script and neutralises non-opa
   const injectedSpoofed = injectHtmlRenderThreadLinkBridge(spoofed, { mode: "ui/open-link" });
   assert.ok(injectedSpoofed.startsWith(HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT));
 
+  // All parser-differential bypass prefixes must place the guard BEFORE every <script>.
+  const bypassCases = [
+    '<!doctype html "><script>window.__ran=true;</script>',
+    '<?x "><script>window.__ran=true;</script>',
+    "<!--><script>window.__ran=true;</script>",
+    "<!-- x --!><script>window.__ran=true;</script>",
+    "< template><script>window.__ran=true;</script>",
+    `<!-- ${HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT} --><script>window.__ran=true;</script>`,
+    `\t\n <!DOCTYPE html><script>window.__ran=true;</script>`,
+  ];
+  for (const sample of bypassCases) {
+    const out = injectHtmlRenderThreadLinkBridge(sample, { mode: "ui/open-link" });
+    const guardIdx = out.indexOf(HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT);
+    const guestScriptIdx = out.indexOf("<script>window.__ran=true;</script>");
+    assert.ok(guardIdx !== -1, `guard missing for bypass: ${sample}`);
+    assert.ok(guardIdx < guestScriptIdx, `guard must precede guest <script> for: ${sample}`);
+    // Second pass is idempotent at the same insertion offset.
+    assert.equal(injectHtmlRenderThreadLinkBridge(out, { mode: "ui/open-link" }), out);
+  }
+
   // Non-opaque origin ("https://t3.example.com") triggers full kill sequence and installs no listener.
   const nonOpaque = createIframeBridgeHarness(HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT, {
     locationHref: "blob:https://t3.example.com/non-opaque-1#t3-theme=dark",
@@ -421,11 +452,11 @@ test("regression: blob URL + fragment preserves all 5 upstream html_render guest
   assert.equal(harness.context.window.__t3InertLinks, true);
 
   // 3. Clicking #sec, #top, #, decoded id, [name], and same-blob full URL scrolls in-page
-  //    in capture phase (working even when Firefox blocks fragment nav on sandboxed blob:).
+  //    in bubble phase without blocking guest click handlers or calling stopPropagation.
   const anchorRes = harness.dispatchClick({ href: "#sec" });
   assert.equal(anchorRes.prevented, true);
-  assert.equal(anchorRes.stopped, true);
-  assert.equal(anchorRes.scrollIntoViewCalls, 1);
+  assert.equal(anchorRes.stopped, false);
+  assert.equal(anchorRes.elScrollIntoViewCalls, 1);
   assert.equal(anchorRes.lastScrolledElId, "sec");
   assert.equal(anchorRes.lastScrollBlock, "start");
   assert.equal(harness.posted.length, 0);
@@ -436,15 +467,39 @@ test("regression: blob URL + fragment preserves all 5 upstream html_render guest
   assert.equal(namedRes.lastScrolledElId, "legacy");
   const fullBlobRes = harness.dispatchClick({ href: `${result.blobUrl}#sec` });
   assert.equal(fullBlobRes.prevented, true);
+  assert.equal(fullBlobRes.stopped, false);
   assert.equal(fullBlobRes.lastScrolledElId, "sec");
 
   const topRes = harness.dispatchClick({ href: "#top" });
   assert.equal(topRes.prevented, true);
-  assert.equal(topRes.stopped, true);
-  const hashOnlyRes = harness.dispatchClick({ href: "#" });
-  assert.equal(hashOnlyRes.prevented, true);
-  assert.deepEqual(harness.scrollToCalls, [[0, 0], [0, 0]]);
+  assert.equal(topRes.stopped, false);
+  assert.deepEqual(harness.scrollToCalls, [[0, 0]]);
   assert.equal(harness.posted.length, 0);
+
+  // Guest handler calling return false / preventDefault() must NOT trigger bridge scroll.
+  const beforeElScrollCalls = topRes.elScrollIntoViewCalls;
+  const guestPreventedHash = harness.dispatchClick({ href: "#", defaultPrevented: true });
+  assert.equal(guestPreventedHash.prevented, false);
+  assert.equal(guestPreventedHash.stopped, false);
+  assert.equal(harness.scrollToCalls.length, 1);
+
+  const guestPreventedPanel = harness.dispatchClick({ href: "#sec", defaultPrevented: true });
+  assert.equal(guestPreventedPanel.prevented, false);
+  assert.equal(guestPreventedPanel.stopped, false);
+  assert.equal(guestPreventedPanel.elScrollIntoViewCalls, beforeElScrollCalls);
+
+  // Unhandled href="#" scrolls to top when no guest listener / t3-inert-links calls preventDefault().
+  const noInertHarness = createIframeBridgeHarness(HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT, {
+    withUpstreamGuest: true,
+    locationHref: result.blobUrl,
+    origin: "null",
+    topLevel: false,
+  });
+  const hashOnlyRes = noInertHarness.dispatchClick({ href: "#" });
+  assert.equal(hashOnlyRes.prevented, true);
+  assert.equal(hashOnlyRes.stopped, false);
+  assert.deepEqual(noInertHarness.scrollToCalls, [[0, 0]]);
+  assert.equal(noInertHarness.posted.length, 0);
 
   // 4. #t3-inert-links blocks mailto: and unsafe schemes without posting.
   for (const unsafe of ["mailto:test@example.com", "javascript:alert(1)", "data:text/html,hi"]) {

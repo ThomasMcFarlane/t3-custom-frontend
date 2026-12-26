@@ -33,8 +33,19 @@ function buildBridgeScript(mode) {
         "}",
       ].join("")
     : "";
-  const hashHandler = isOpenLink
+  const hashListener = isOpenLink
     ? [
+        'if(typeof window.addEventListener==="function"){',
+        'window.addEventListener("click",function(e){',
+        "if(e.defaultPrevented||e.button!==0)return;",
+        "var t=e.target;",
+        'if(!t||typeof t.closest!=="function")return;',
+        'var a=t.closest("a[href]");',
+        "if(!a)return;",
+        'var href=a.getAttribute("href");',
+        'if(typeof href!=="string")return;',
+        "var trimmed=href.trim();",
+        'if(trimmed.toLowerCase().indexOf("t3-thread://")===0)return;',
         'var isHashOnly=trimmed.charAt(0)==="#";',
         'var hashStr="";',
         "var isSameDocHash=isHashOnly;",
@@ -44,9 +55,8 @@ function buildBridgeScript(mode) {
         "var resUrl=new URL(trimmed,curUrl.href);",
         'if(resUrl.hash&&resUrl.href.split("#",1)[0]===curUrl.href.split("#",1)[0]){isSameDocHash=true;hashStr=resUrl.hash.slice(1);}',
         "}catch(_){}}",
-        "if(isSameDocHash){",
+        "if(!isSameDocHash)return;",
         "e.preventDefault();",
-        "e.stopPropagation();",
         'if(!hashStr||hashStr.toLowerCase()==="top"){try{window.scrollTo(0,0);}catch(_){}return;}',
         "var targetId=hashStr;",
         "try{targetId=decodeURIComponent(hashStr);}catch(_){}",
@@ -54,7 +64,7 @@ function buildBridgeScript(mode) {
         "try{el=document.getElementById(targetId);}catch(_){}",
         'if(!el&&typeof document.getElementsByName==="function"){try{var named=document.getElementsByName(targetId);if(named&&named.length>0)el=named[0];}catch(_){}}',
         'if(el&&typeof el.scrollIntoView==="function"){try{el.scrollIntoView({block:"start"});}catch(_){}}',
-        "return;",
+        "},false);",
         "}",
       ].join("")
     : "";
@@ -73,14 +83,12 @@ function buildBridgeScript(mode) {
     'var href=a.getAttribute("href");',
     'if(typeof href!=="string")return;',
     "var trimmed=href.trim();",
-    'if(trimmed.toLowerCase().indexOf("t3-thread://")===0){',
+    'if(trimmed.toLowerCase().indexOf("t3-thread://")!==0)return;',
     "e.preventDefault();",
     "e.stopPropagation();",
     `try{if(window.parent&&window.parent!==window){${postExpr};}}catch(_){}`,
-    "return;",
-    "}",
-    hashHandler,
     "},true);",
+    hashListener,
     "})();</script>",
   ].join("");
 }
@@ -200,23 +208,21 @@ function findSafeBridgeInsertionIndex(html, tags = scanMarkupTags(html)) {
 }
 
 /**
- * Find the leading insertion offset for the opaque-origin guard in `blob:` documents:
- * immediately after a leading `<!doctype ...>` if it is the first markup token,
- * otherwise offset `0` so NO guest `<script>` can execute before the guard.
+ * Find the leading insertion offset for the opaque-origin guard in `blob:` documents.
+ * Uses only a strict leading-doctype match (never `scanMarkupTags`) so malformed
+ * doctypes, processing instructions, comments, or bogus tags cannot smuggle a
+ * `<script>` ahead of the guard.
  */
-function findLeadingGuardInsertionIndex(tags) {
-  const firstTag = tags[0];
-  if (firstTag && !firstTag.isClose && firstTag.name === "!doctype") {
-    return firstTag.end;
-  }
-  return 0;
+function findLeadingGuardInsertionIndex(html) {
+  return /^[\t\n\f\r ]*<!doctype[^>]*>/i.exec(html)?.[0].length ?? 0;
 }
 
 /**
  * Inject the `t3-thread://` click interceptor script into an HTML string.
  * - For `mode: "ui/open-link"` (`blob:` `html_render` iframes), injects right after
- *   a leading `<!doctype ...>` (or offset `0`) so the opaque-origin guard executes
- *   before any guest `<script>` can run.
+ *   a leading `<!doctype ...>` (or offset `0`) without using `scanMarkupTags` so
+ *   no guest `<script>` can execute before the guard. Idempotency only skips when
+ *   `html.startsWith(script, insertAt)`.
  * - For `mode: "t3:open_thread"` (`srcDoc` widget cards), inserts near the start
  *   in real markup (after `<head>`, `<html>`, or `<!doctype>` + color-scheme meta).
  * Never injects inside HTML comments, raw-text/inert blocks (`<script>`, `<style>`,
@@ -228,15 +234,20 @@ export function injectHtmlRenderThreadLinkBridge(
   { mode = "t3:open_thread" } = {},
 ) {
   if (typeof html !== "string" || !html) return html;
-  const script = mode === "ui/open-link"
+  const isOpenLink = mode === "ui/open-link";
+  const script = isOpenLink
     ? HTML_RENDER_OPEN_LINK_BRIDGE_SCRIPT
     : HTML_RENDER_THREAD_LINK_BRIDGE_SCRIPT;
-  if (html.includes(script)) return html;
 
+  if (isOpenLink) {
+    const insertAt = findLeadingGuardInsertionIndex(html);
+    if (html.startsWith(script, insertAt)) return html;
+    return `${html.slice(0, insertAt)}${script}${html.slice(insertAt)}`;
+  }
+
+  if (html.includes(script)) return html;
   const tags = scanMarkupTags(html);
-  const insertAt = mode === "ui/open-link"
-    ? findLeadingGuardInsertionIndex(tags)
-    : findSafeBridgeInsertionIndex(html, tags);
+  const insertAt = findSafeBridgeInsertionIndex(html, tags);
   return `${html.slice(0, insertAt)}${script}${html.slice(insertAt)}`;
 }
 
