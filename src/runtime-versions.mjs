@@ -8,6 +8,7 @@
 
 export const RUNTIME_VERSIONS_PATH = "/api/runtime-versions";
 export const RUNTIME_VERSIONS_POLL_INTERVAL_MS = 60_000;
+export const RUNTIME_VERSIONS_FAILURE_BACKOFF_MS = 15_000;
 export const RUNTIME_VERSIONS_FETCH_TIMEOUT_MS = 12_000;
 export const RUNTIME_VERSIONS_MAX_CONSECUTIVE_FAILURES = 3;
 export const SHORT_DIGEST_HEX_LEN = 12;
@@ -121,28 +122,22 @@ export function formatCliVersion(cli) {
   return null;
 }
 
-function hasAnyVersionInfo(entry) {
-  if (!isPlainObject(entry)) return false;
-  return Boolean(
-    nonEmptyString(entry.agentRuntimeDigest)
-    || nonEmptyString(entry.agentGuard)
-    || nonEmptyString(entry.ais)
-    || (isPlainObject(entry.cli) && nonEmptyString(entry.cli.version)),
-  );
-}
-
-function hasLatestInfo(latest) {
-  if (!isPlainObject(latest)) return false;
-  if (
-    nonEmptyString(latest.agentRuntimeDigest)
-    || nonEmptyString(latest.agentGuard)
-    || nonEmptyString(latest.ais)
-  ) {
+function hasComparableComponent(entry, latest) {
+  if (!isPlainObject(entry) || !isPlainObject(latest)) return false;
+  if (nonEmptyString(entry.agentRuntimeDigest) && nonEmptyString(latest.agentRuntimeDigest)) {
     return true;
   }
-  if (isPlainObject(latest.clis)) {
-    for (const key of Object.keys(latest.clis)) {
-      if (nonEmptyString(latest.clis[key])) return true;
+  if (nonEmptyString(entry.agentGuard) && nonEmptyString(latest.agentGuard)) {
+    return true;
+  }
+  if (nonEmptyString(entry.ais) && nonEmptyString(latest.ais)) {
+    return true;
+  }
+  if (isPlainObject(entry.cli) && isPlainObject(latest.clis)) {
+    const cliName = nonEmptyString(entry.cli.name);
+    const cliVersion = nonEmptyString(entry.cli.version);
+    if (cliName && cliVersion && Object.hasOwn(latest.clis, cliName) && nonEmptyString(latest.clis[cliName])) {
+      return true;
     }
   }
   return false;
@@ -182,7 +177,7 @@ export function getRuntimeStatus(entry, latest = null) {
       outdatedComponents,
     };
   }
-  if (!hasAnyVersionInfo(entry) || !hasLatestInfo(latest)) {
+  if (!hasComparableComponent(entry, latest)) {
     return {
       state: "unknown",
       label: "Unknown",
@@ -243,8 +238,8 @@ function normalizeThreadEntry(raw) {
     agentGuard: nonEmptyString(raw.agentGuard),
     ais: nonEmptyString(raw.ais),
     cli: normalizeCliEntry(raw.cli),
-    updateAvailable: Boolean(raw.updateAvailable),
-    restartRequired: Boolean(raw.restartRequired),
+    updateAvailable: raw.updateAvailable === true,
+    restartRequired: raw.restartRequired === true,
     outdatedComponents,
   };
 }
@@ -297,6 +292,7 @@ export function createRuntimeVersionsStore({
   win = typeof window !== "undefined" ? window : null,
   doc = typeof document !== "undefined" ? document : null,
   pollIntervalMs = RUNTIME_VERSIONS_POLL_INTERVAL_MS,
+  failureBackoffMs = RUNTIME_VERSIONS_FAILURE_BACKOFF_MS,
   fetchTimeoutMs = RUNTIME_VERSIONS_FETCH_TIMEOUT_MS,
   maxConsecutiveFailures = RUNTIME_VERSIONS_MAX_CONSECUTIVE_FAILURES,
   nowImpl = () => Date.now(),
@@ -307,6 +303,7 @@ export function createRuntimeVersionsStore({
 } = {}) {
   let snapshot = null;
   let lastSuccessAt = 0;
+  let lastAttemptAt = 0;
   let consecutiveFailures = 0;
   let inFlight = null;
   let timer = null;
@@ -328,8 +325,14 @@ export function createRuntimeVersionsStore({
   }
 
   function isSnapshotFresh() {
-    if (!snapshot || pollIntervalMs <= 0) return false;
-    return nowImpl() - lastSuccessAt < pollIntervalMs;
+    const now = nowImpl();
+    if (snapshot && pollIntervalMs > 0 && now - lastSuccessAt < pollIntervalMs) {
+      return true;
+    }
+    if (consecutiveFailures > 0 && failureBackoffMs > 0 && now - lastAttemptAt < failureBackoffMs) {
+      return true;
+    }
+    return false;
   }
 
   function recordFailure() {
@@ -351,6 +354,7 @@ export function createRuntimeVersionsStore({
     const url = resolveRuntimeVersionsUrl(win);
     if (!url) return snapshot;
 
+    lastAttemptAt = nowImpl();
     inFlight = (async () => {
       const controller = typeof AbortController === "function" ? new AbortController() : null;
       let timeoutId = null;

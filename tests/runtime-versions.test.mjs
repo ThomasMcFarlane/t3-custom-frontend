@@ -218,6 +218,38 @@ describe("getRuntimeStatus", () => {
     );
     assert.equal(statusNoLatest.state, "unknown");
     assert.equal(statusNoLatest.label, "Unknown");
+
+    // Pod has agentRuntimeDigest only, latest lacks agentRuntimeDigest -> Unknown
+    const statusDisjointDigest = getRuntimeStatus(
+      {
+        agentRuntimeDigest: "sha256:111111111111222222222222",
+        updateAvailable: false,
+        restartRequired: false,
+        outdatedComponents: [],
+      },
+      {
+        agentGuard: "abc123",
+        ais: "def456",
+        clis: { codex: "1.2.3" },
+      },
+    );
+    assert.equal(statusDisjointDigest.state, "unknown");
+    assert.equal(statusDisjointDigest.label, "Unknown");
+
+    // Pod has codex CLI version only, latest.clis has claude only -> Unknown
+    const statusDisjointCli = getRuntimeStatus(
+      {
+        cli: { name: "codex", version: "1.2.3" },
+        updateAvailable: false,
+        restartRequired: false,
+        outdatedComponents: [],
+      },
+      {
+        clis: { claude: "2.0.0" },
+      },
+    );
+    assert.equal(statusDisjointCli.state, "unknown");
+    assert.equal(statusDisjointCli.label, "Unknown");
   });
 });
 
@@ -273,6 +305,20 @@ describe("normalizeRuntimeVersionsPayload", () => {
     assert.equal(t.ais, null);
     assert.deepEqual(t.cli, { name: "codex", version: null });
     assert.deepEqual(t.outdatedComponents, ["cli:codex"]);
+    assert.equal(t.updateAvailable, false);
+    assert.equal(t.restartRequired, false);
+
+    // Truthy non-boolean values must not flip flags true
+    const nonBool = normalizeRuntimeVersionsPayload({
+      threads: {
+        "t-truthy": {
+          updateAvailable: "false",
+          restartRequired: 1,
+        },
+      },
+    });
+    assert.equal(nonBool.threads["t-truthy"].updateAvailable, false);
+    assert.equal(nonBool.threads["t-truthy"].restartRequired, false);
   });
 });
 
@@ -393,6 +439,43 @@ describe("createRuntimeVersionsStore", () => {
 
     // Hover again 61s later -> snapshot is stale, fetches.
     now += 51_000;
+    const unsub3 = store.subscribe(() => {});
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls, 2);
+    unsub3();
+  });
+
+  test("backs off 15s on sequential hovers during a 404/outage", async () => {
+    let calls = 0;
+    let now = 2_000_000;
+    const store = createRuntimeVersionsStore({
+      fetchImpl: async () => {
+        calls += 1;
+        return { ok: false, status: 404 };
+      },
+      win: { location: { protocol: "https:" } },
+      doc: { visibilityState: "visible", addEventListener() {}, removeEventListener() {} },
+      pollIntervalMs: 60_000,
+      failureBackoffMs: 15_000,
+      nowImpl: () => now,
+      setIntervalImpl: () => 1,
+      clearIntervalImpl: () => {},
+    });
+
+    const unsub1 = store.subscribe(() => {});
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls, 1);
+    unsub1();
+
+    // Hover 5s later during 404 -> backed off, no fetch.
+    now += 5_000;
+    const unsub2 = store.subscribe(() => {});
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls, 1);
+    unsub2();
+
+    // Hover 16s after failure -> retries.
+    now += 11_000;
     const unsub3 = store.subscribe(() => {});
     await new Promise((r) => setImmediate(r));
     assert.equal(calls, 2);
