@@ -23,6 +23,7 @@ export const compactSectionsKey = "t3code:sidebar:compact-sections:v1";
 export const hideWhenEmptyKey = "t3code:sidebar:hide-when-empty:v1";
 export const threadOrderKey = "t3code:sidebar:thread-order:v1";
 export const sectionSortModesKey = "t3code:sidebar:section-sort-modes:v1";
+export const sectionInputLevelKey = "t3code:sidebar:section-input-level:v1";
 export const orchestratorsSeededKey = "t3code:sidebar:orchestrators-seeded:v1";
 export const seenOrchestratorsKey = "t3code:sidebar:seen-orchestrators:v1";
 export const legacyOrchestratorExpandedKey = "t3code:sidebar:orchestrator-expanded";
@@ -32,6 +33,8 @@ export const ORCHESTRATORS_SECTION_ID = "custom:orchestrators";
 
 export const SORT_MODES = Object.freeze(["status", "alphabetical", "custom"]);
 export const DEFAULT_SORT_MODE = "custom";
+export const INPUT_DISPLAY_LEVELS = Object.freeze(["subthreads", "top-level"]);
+export const DEFAULT_INPUT_DISPLAY_LEVEL = "subthreads";
 const VALID_SORT_MODE_SET = new Set(SORT_MODES);
 
 export const sectionDragType = "application/x-t3-sidebar-section";
@@ -339,6 +342,19 @@ function normaliseHideOrchestratorSuffix(saved) {
   return result;
 }
 
+function normaliseSectionInputLevels(saved) {
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
+  const result = {};
+  for (const [rawKey, value] of Object.entries(saved)) {
+    if (rawKey === "pinned") continue;
+    const key = normaliseSectionId(rawKey);
+    if (key && INPUT_DISPLAY_LEVELS.includes(value)) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
 function normaliseThreadOrder(saved, customGroups = []) {
   if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
   const known = new Set(allKnownSectionIds(customGroups));
@@ -433,6 +449,7 @@ function loadInitialState() {
     hideWhenEmpty: normaliseHideWhenEmpty(readJson(hideWhenEmptyKey)),
     threadOrder: normaliseThreadOrder(readJson(threadOrderKey), mergedCustomGroups.groups),
     sectionSortModes: normaliseSectionSortModes(readJson(sectionSortModesKey), mergedCustomGroups.groups),
+    sectionInputLevels: normaliseSectionInputLevels(readJson(sectionInputLevelKey)),
     openMenu: null,
     renamingGroupId: null,
     iconPickerGroupId: null,
@@ -545,6 +562,7 @@ function update(next, { userAction = true } = {}) {
   if (next.hideWhenEmpty) writeJson(hideWhenEmptyKey, state.hideWhenEmpty);
   if (next.threadOrder) writeJson(threadOrderKey, state.threadOrder);
   if (next.sectionSortModes) writeJson(sectionSortModesKey, state.sectionSortModes);
+  if (next.sectionInputLevels) writeJson(sectionInputLevelKey, state.sectionInputLevels);
   for (const listener of listeners) listener();
 }
 
@@ -684,6 +702,46 @@ export function toggleHideOrchestratorSuffix(id) {
   const key = normaliseSectionId(id);
   if (!key) return false;
   return setHideOrchestratorSuffix(key, !shouldHideOrchestratorSuffix(key));
+}
+
+export function getSectionInputLevel(id, levelMap = state.sectionInputLevels) {
+  const key = normaliseSectionId(id);
+  if (!key) return DEFAULT_INPUT_DISPLAY_LEVEL;
+  const value = levelMap && typeof levelMap === "object" && !Array.isArray(levelMap)
+    ? levelMap[key]
+    : undefined;
+  return INPUT_DISPLAY_LEVELS.includes(value) ? value : DEFAULT_INPUT_DISPLAY_LEVEL;
+}
+
+export function isSectionTopLevelInputOnly(id, levelMap = state.sectionInputLevels) {
+  return getSectionInputLevel(id, levelMap) === "top-level";
+}
+
+export function setSectionInputLevel(id, level) {
+  const key = normaliseSectionId(id);
+  if (!key) return DEFAULT_INPUT_DISPLAY_LEVEL;
+  const next = INPUT_DISPLAY_LEVELS.includes(level) ? level : DEFAULT_INPUT_DISPLAY_LEVEL;
+  // Re-read storage before writing so we never clobber settings changed in another window.
+  const rawStored = readJson(sectionInputLevelKey);
+  const hasStored = rawStored !== null && typeof rawStored === "object" && !Array.isArray(rawStored);
+  const baseLevels = hasStored ? normaliseSectionInputLevels(rawStored) : normaliseSectionInputLevels(state.sectionInputLevels);
+  update({
+    sectionInputLevels: {
+      ...baseLevels,
+      [key]: next,
+    },
+  });
+  return next;
+}
+
+export function toggleSectionInputLevel(id) {
+  const key = normaliseSectionId(id);
+  if (!key) return DEFAULT_INPUT_DISPLAY_LEVEL;
+  const rawStored = readJson(sectionInputLevelKey);
+  const hasStored = rawStored !== null && typeof rawStored === "object" && !Array.isArray(rawStored);
+  const baseLevels = hasStored ? normaliseSectionInputLevels(rawStored) : normaliseSectionInputLevels(state.sectionInputLevels);
+  const current = getSectionInputLevel(key, baseLevels);
+  return setSectionInputLevel(key, current === "top-level" ? "subthreads" : "top-level");
 }
 
 export function shouldKeepPendingInGroup(groupOrSectionId, customGroups = state.customGroups.groups) {
@@ -2779,7 +2837,7 @@ function isBranchShownInView(node, routeKey) {
   return false;
 }
 
-function buildVisibilityForNode(parentKey, childNodes, { parentExpanded, subagentsExpandedMap, routeKey }) {
+function buildVisibilityForNode(parentKey, childNodes, { parentExpanded, subagentsExpandedMap, routeKey, topLevelInputOnly = false }) {
   const regularChildren = [];
   const subagentChildren = [];
   for (const child of childNodes) {
@@ -2791,8 +2849,7 @@ function buildVisibilityForNode(parentKey, childNodes, { parentExpanded, subagen
     const visibleChildren = childNodes.filter(
       (child) =>
         isBranchShownInView(child, routeKey) ||
-        Boolean(child.isPending) ||
-        Boolean(child.hasPendingDescendant) ||
+        (!topLevelInputOnly && (Boolean(child.isPending) || Boolean(child.hasPendingDescendant))) ||
         Boolean(child.hasDraft) ||
         Boolean(child.hasDraftDescendant),
     );
@@ -2811,8 +2868,7 @@ function buildVisibilityForNode(parentKey, childNodes, { parentExpanded, subagen
     : subagentChildren.filter(
         (child) =>
           isBranchShownInView(child, routeKey) ||
-          Boolean(child.isPending) ||
-          Boolean(child.hasPendingDescendant) ||
+          (!topLevelInputOnly && (Boolean(child.isPending) || Boolean(child.hasPendingDescendant))) ||
           Boolean(child.hasDraft) ||
           Boolean(child.hasDraftDescendant),
       );
@@ -2965,6 +3021,7 @@ function reconstructFrozenPartition(
   getKey = (thread) => `${thread.environmentId}:${thread.id}`,
   rawPendingSet = pendingSet,
   draftKeySet = null,
+  sectionInputLevels = {},
 ) {
   const inboxKey = snapshot.inboxKey && liveByKey.has(snapshot.inboxKey) ? snapshot.inboxKey : null;
   const inboxThread = inboxKey ? liveByKey.get(inboxKey) : null;
@@ -2993,11 +3050,11 @@ function reconstructFrozenPartition(
 
   const orchestratorGroupsByKey = new Map();
   const nestedChildKeys = new Set();
-  function rebuildFrozenChildNode(c) {
+  function rebuildFrozenChildNode(c, rootSection = c?.section) {
     const liveChild = liveByKey.get(c.key);
     if (!liveChild) return null;
     nestedChildKeys.add(c.key);
-    const grandChildren = (c.children ?? []).map(rebuildFrozenChildNode).filter(Boolean);
+    const grandChildren = (c.children ?? []).map((g) => rebuildFrozenChildNode(g, rootSection)).filter(Boolean);
     const isPending = Boolean(c.isPending || rawPendingSet?.has?.(c.key) || pendingSet?.has?.(c.key));
     const hasPendingDescendant = grandChildren.some((g) => g.isPending || g.hasPendingDescendant);
     const hasDraft = Boolean(draftKeySet?.has?.(c.key));
@@ -3007,6 +3064,7 @@ function reconstructFrozenPartition(
       parentExpanded: expanded,
       subagentsExpandedMap,
       routeKey,
+      topLevelInputOnly: isSectionTopLevelInputOnly(rootSection, sectionInputLevels),
     });
     const isActive = Boolean(routeKey && c.key === routeKey);
     const hasActiveDescendant = Boolean(
@@ -3030,7 +3088,7 @@ function reconstructFrozenPartition(
   for (const [orchKey, section, childEntries, snapIsPending] of snapshot.orchestratorChildrenByKey) {
     const liveOrch = liveByKey.get(orchKey);
     if (!liveOrch) continue;
-    const children = (childEntries ?? []).map(rebuildFrozenChildNode).filter(Boolean);
+    const children = (childEntries ?? []).map((c) => rebuildFrozenChildNode(c, section)).filter(Boolean);
     const isPending = Boolean(snapIsPending || rawPendingSet?.has?.(orchKey) || pendingSet?.has?.(orchKey));
     const hasPendingDescendant = children.some((c) => c.isPending || c.hasPendingDescendant);
     const hasDraft = Boolean(draftKeySet?.has?.(orchKey));
@@ -3040,6 +3098,7 @@ function reconstructFrozenPartition(
       parentExpanded: expanded,
       subagentsExpandedMap,
       routeKey,
+      topLevelInputOnly: isSectionTopLevelInputOnly(section, sectionInputLevels),
     });
     const isActive = Boolean(routeKey && orchKey === routeKey);
     const hasActiveDescendant = Boolean(
@@ -3303,6 +3362,7 @@ export function partitionSidebarThreads({
   threadOrder = {},
   sectionSortModes = {},
   hideOrchestratorSuffix = {},
+  sectionInputLevels = {},
   routeKey = null,
   draftKeys = null,
   getKey = (thread) => `${thread.environmentId}:${thread.id}`,
@@ -4404,12 +4464,12 @@ export function partitionSidebarThreads({
     if (!progressed) break;
   }
 
-  function buildChildNode(entry, depth = 0) {
+  function buildChildNode(entry, depth = 0, rootSection = entry.section) {
     const rawChildren = depth < 8
       ? [...(directChildrenByParentKey.get(entry.key) ?? [])]
         .sort((a, b) => threadTimestamp(b.thread) - threadTimestamp(a.thread))
       : [];
-    const childNodes = rawChildren.map((child) => buildChildNode(child, depth + 1));
+    const childNodes = rawChildren.map((child) => buildChildNode(child, depth + 1, rootSection));
     const isPending = Boolean(entry.isPending || rawPendingSet.has(entry.key));
     const hasPendingDescendant = childNodes.some((c) => c.isPending || c.hasPendingDescendant);
     const hasDraft = Boolean(draftKeySet?.has?.(entry.key));
@@ -4419,6 +4479,7 @@ export function partitionSidebarThreads({
       parentExpanded: expanded,
       subagentsExpandedMap: subagentsExpanded,
       routeKey,
+      topLevelInputOnly: isSectionTopLevelInputOnly(rootSection, sectionInputLevels),
     });
     const isActive = Boolean(routeKey && entry.key === routeKey);
     const hasActiveDescendant = Boolean(
@@ -4443,12 +4504,13 @@ export function partitionSidebarThreads({
   function buildOrchestratorGroup(entry) {
     const rawChildren = [...(directChildrenByParentKey.get(entry.key) ?? [])]
       .sort((a, b) => threadTimestamp(b.thread) - threadTimestamp(a.thread));
-    const childNodes = rawChildren.map((child) => buildChildNode(child, 1));
+    const childNodes = rawChildren.map((child) => buildChildNode(child, 1, entry.section));
     const expanded = orchestratorExpanded[entry.key] === true;
     const vis = buildVisibilityForNode(entry.key, childNodes, {
       parentExpanded: expanded,
       subagentsExpandedMap: subagentsExpanded,
       routeKey,
+      topLevelInputOnly: isSectionTopLevelInputOnly(entry.section, sectionInputLevels),
     });
     const isPending = Boolean(rawPendingSet.has(entry.key));
     const hasPendingDescendant = childNodes.some((c) => c.isPending || c.hasPendingDescendant);
@@ -4630,6 +4692,7 @@ export function partitionSidebarThreads({
       getKey,
       rawPendingSet,
       draftKeySet,
+      sectionInputLevels,
     );
   } else {
     lastPartitionSnapshot = freshSnapshot;
@@ -5654,7 +5717,7 @@ function sectionSortMenuItems(jsx, id) {
   ];
 }
 
-function sectionMenuItems(jsx, id) {
+export function sectionMenuItems(jsx, id) {
   const pinned = isGroupPinned(id);
   const compact = isSectionCompact(id);
   const hideSuffix = shouldHideOrchestratorSuffix(id);
@@ -5715,6 +5778,34 @@ function sectionMenuItems(jsx, id) {
         }, "check"),
       ],
     }, "hide-orchestrator-suffix"),
+    (() => {
+      const inputLevel = getSectionInputLevel(id);
+      const topLevelOnly = inputLevel === "top-level";
+      return jsx("button", {
+        type: "button",
+        role: "menuitemcheckbox",
+        "aria-checked": topLevelOnly,
+        className: "t3-section-menu-item",
+        "data-t3-menu-action": "input-display-level",
+        "data-t3-input-level": inputLevel,
+        title: topLevelOnly
+          ? "Needs input shows top-level thread only. Click to show specific subthreads."
+          : "Needs input shows specific subthreads. Click to show top-level thread only.",
+        onClick: (event) => {
+          event.stopPropagation();
+          toggleSectionInputLevel(id);
+          closeSectionMenu();
+        },
+        children: [
+          jsx("span", { className: "t3-section-menu-item-label", children: "Needs input: Top-level only" }, "label"),
+          jsx("span", {
+            className: topLevelOnly ? "t3-section-menu-check t3-section-menu-check-on" : "t3-section-menu-check",
+            "aria-hidden": true,
+            children: topLevelOnly ? "✓" : "",
+          }, "check"),
+        ],
+      }, "input-display-level");
+    })(),
   ];
   if (isBuiltIn) {
     const hideEmpty = shouldHideSectionWhenEmpty(id);
@@ -5813,8 +5904,8 @@ function sectionMenuItems(jsx, id) {
 export function sectionMenuPopoverStyle(rect, viewport = null, kind = "options") {
   const vw = viewport?.width ?? (typeof window !== "undefined" ? window.innerWidth : 1280);
   const vh = viewport?.height ?? (typeof window !== "undefined" ? window.innerHeight : 800);
-  const menuWidth = kind === "sort" ? 168 : kind === "visibility" ? 228 : 220;
-  const menuHeight = kind === "sort" ? 124 : kind === "visibility" ? 216 : 260;
+  const menuWidth = kind === "sort" ? 168 : kind === "visibility" ? 228 : 228;
+  const menuHeight = kind === "sort" ? 124 : kind === "visibility" ? 216 : 296;
   const pad = 8;
   const rawLeft = (rect?.right ?? menuWidth) - menuWidth;
   const left = Math.max(pad, Math.min(rawLeft, vw - menuWidth - pad));
@@ -6429,13 +6520,62 @@ function threeDotMenuIcon(jsx) {
   }, "icon");
 }
 
+function inputLevelIcon(jsx, topLevelOnly) {
+  return jsx("svg", {
+    className: "t3-section-input-level-icon",
+    viewBox: "0 0 16 16",
+    width: 13,
+    height: 13,
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.5,
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": true,
+    children: topLevelOnly
+      ? [
+          jsx("rect", { x: 2.5, y: 3, width: 11, height: 4, rx: 1 }, "top"),
+          jsx("path", { d: "M4.5 11.5h7", opacity: 0.35 }, "dim"),
+        ]
+      : [
+          jsx("rect", { x: 2.5, y: 2.5, width: 11, height: 3.5, rx: 0.8 }, "parent"),
+          jsx("path", { d: "M5 6v6h2.5" }, "stem"),
+          jsx("rect", { x: 7.5, y: 9.5, width: 6, height: 3.5, rx: 0.8 }, "child"),
+        ],
+  }, "icon");
+}
+
 function sectionActionButtons(jsx, id) {
   const isOpen = state.openMenu?.id === id;
   const openKind = isOpen ? (state.openMenu?.kind ?? "options") : null;
+  const inputLevel = getSectionInputLevel(id);
+  const topLevelOnly = inputLevel === "top-level";
+  const inputLevelLabel = topLevelOnly
+    ? "Needs input: Top-level only (click for subthreads)"
+    : "Needs input: Subthreads (click for top-level only)";
   return jsx("span", {
     className: "t3-section-actions",
     "data-menu-open": isOpen ? "true" : "false",
+    "data-t3-input-level": inputLevel,
     children: [
+      jsx("button", {
+        type: "button",
+        className: topLevelOnly
+          ? "t3-section-action-btn t3-section-input-level-btn t3-section-input-level-top"
+          : "t3-section-action-btn t3-section-input-level-btn",
+        "data-t3-section-input-level-btn": id,
+        "data-t3-input-level": inputLevel,
+        "aria-pressed": topLevelOnly,
+        "aria-label": inputLevelLabel,
+        title: inputLevelLabel,
+        draggable: false,
+        onClick: (event) => {
+          event.stopPropagation();
+          event.currentTarget?.blur?.();
+          toggleSectionInputLevel(id);
+        },
+        children: inputLevelIcon(jsx, topLevelOnly),
+      }, "input-level"),
       jsx("button", {
         type: "button",
         className: "t3-section-action-btn t3-section-sort-btn",
@@ -6487,6 +6627,7 @@ export function sectionDragWrap(jsx, id, child) {
     "data-t3-section-pinned": isGroupPinned(id) ? "true" : "false",
     "data-t3-section-compact": isSectionCompact(id) ? "true" : "false",
     "data-t3-section-hide-orch-suffix": shouldHideOrchestratorSuffix(id) ? "true" : "false",
+    "data-t3-section-input-level": getSectionInputLevel(id),
     ...(customId ? { "data-t3-section-keep-pending": shouldKeepPendingInGroup(customId) ? "true" : "false" } : {}),
     ...(isBuiltIn ? { "data-t3-section-hide-when-empty": shouldHideSectionWhenEmpty(id) ? "true" : "false" } : {}),
     "data-menu-open": menuOpen ? "true" : "false",

@@ -251,7 +251,7 @@ def patch_pending(patch, add_module):
     'partitionSidebarThreads,customSectionId,customHeaderKey,customGroupThreadRow,'
     'customGroupEmptyRow,customGroupCreatorRow,isOrchestratorThread,isForkThread,isSubagentThread,isInboxThread,'
     'getEffectiveSectionOrder,'
-    'formatOrchestratorDisplayTitle,applyOrchestratorDisplayTitle,shouldHideOrchestratorSuffix,'
+    'formatOrchestratorDisplayTitle,applyOrchestratorDisplayTitle,shouldHideOrchestratorSuffix,isSectionTopLevelInputOnly,'
     'normaliseSectionId,applyPinnedAndManualThreadOrder,applySectionSortMode,inboxTopRow,isSectionCompact,'
     'orchestratorCardLayout,nestedChildCardLayout,isNestedChildShelf,orchestratorParentRow,'
     'orchestratorChildrenGroup,orchestratorChildRow,renderOrchestratorTree,shouldSuppressSubagentPending,shouldShowNeedsInputIndicator,'

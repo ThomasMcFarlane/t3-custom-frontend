@@ -149,6 +149,7 @@ def main(argv=None):
             threadOrder: trialSections.threadOrder,
             sectionSortModes: trialSections.sectionSortModes,
             hideOrchestratorSuffix: trialSections.hideOrchestratorSuffix,
+            sectionInputLevels: trialSections.sectionInputLevels,
             routeKey,
             draftKeys,
             getKey: RX,
@@ -222,7 +223,7 @@ def main(argv=None):
             'if(mr!==null&&trialEverythingExpanded&&e.section===`active`)continue;{const trialThread=wr.get(e.key)??qn.find(x=>RX(x)===e.key);e.hidden||!trialThread||a.push(t(trialThread,e.section))}',
         )
         replace_once('bo=yo.join(`\\0`)', 'bo=[yo[0],trialInboxKey??"",[...trialDraftKeys].sort().join(","),trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...trialVisibleChildKeys(g.visibleChildren)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.order),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),JSON.stringify(trialSections.sectionSortModes),...yo.slice(1)].join(`\\0`)')
-        replace_once('let Do=Eo.join(`:`)', 'let Do=[[...trialDraftKeys].sort().join(","),trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideWhenEmpty),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),JSON.stringify(trialSections.sectionSortModes),...Eo].join(`:`)')
+        replace_once('let Do=Eo.join(`:`)', 'let Do=[[...trialDraftKeys].sort().join(","),trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideWhenEmpty),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.sectionInputLevels),JSON.stringify(trialSections.customGroupIcons),JSON.stringify(trialSections.sectionSortModes),...Eo].join(`:`)')
         replace_once('s=r||!o?hY:gY,c;', 's=r==="all"?trialOrchestratorSortDisabled:r||!o?hY:gY,c;')
         # In xse, apply per-group "Hide 'Orchestrator' suffix" and widget_attention needs_input
         # pending indicator AFTER dg() resolves the live store thread so rows staying in a
@@ -255,7 +256,7 @@ def main(argv=None):
             'return t[339]!==e.section||t[340]!==Vt||t[341]!==gr||t[342]!==yr||t[343]!==xr||t[344]!==Vr||t[345]!==O?(Ur=(0,Q.jsx)(`li`,{"data-thread-item":O,"data-sidebar-section":hr,...Vt,...gr,className:yr,style:xr,children:Vr}),t[339]=e.section,t[340]=Vt,t[341]=gr,t[342]=yr,t[343]=xr,t[344]=Vr,t[345]=O,t[346]=Ur):Ur=t[346],Ur',
             'return (0,Q.jsx)(`li`,{"data-thread-item":O,"data-sidebar-section":hr,id:e.trialSearchOptionId,role:e.trialSearchOptionId?`option`:void 0,"aria-selected":e.trialSearchOptionId?Boolean(e.trialSearchHighlighted):void 0,"data-t3-search-highlighted":e.trialSearchHighlighted?`true`:void 0,...Vt,...gr,className:yr,style:xr,children:Vr})',
         )
-        replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 'trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0,trialHideSuffix=false,trialSuppressSubagentPending=false)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
+        replace_once('t=(t,n,r)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`', 'trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0,trialHideSuffix=false,trialSuppressSubagentPending=false,trialForceNeedsInput=false)=>{let i=lc(Nd(t.environmentId,t.id)),a=n===`active`')
         replace_once('isActive:nn===i,revealRef:nn===i?pn:void 0,isRouteThread:Vt===i,', 'isActive:trialActiveKey===i,revealRef:trialActiveKey===i?pn:void 0,isRouteThread:Vt===i,')
         replace_once('routeThreadKey:nn,', 'routeThreadKey:trialActiveKey,')
         # The thread context menu looks the thread up in the visible list (tr). Pending,
@@ -273,7 +274,7 @@ def main(argv=None):
                      'pinningSupported:!1,multiplePullRequestsSupported:d.has(t.environmentId),isPinned:!1,'
                      'trialRowIcon:inTrialShelf==="inbox"?inboxTrayIcon(Q.jsx):isNestedChildShelf(inTrialShelf)?null:void 0,trialHideOrchestratorSuffix:trialHideSuffix,'
                      'trialSuppressSubagentPending:Boolean(trialSuppressSubagentPending),'
-                     'trialNeedsInput:shouldShowNeedsInputIndicator(i,trialAllPendingKeys,{inTrialShelf}),'
+                     'trialNeedsInput:Boolean(trialForceNeedsInput)||shouldShowNeedsInputIndicator(i,trialAllPendingKeys,{inTrialShelf}),'
                      'trialSearchOptionId:trialSearchActive&&!isNestedChildShelf(inTrialShelf)&&trialSearchNav.keyToIndex.has(i)?GX(trialSearchNav.keyToIndex.get(i)):void 0,'
                      'trialSearchHighlighted:trialSearchActive&&!isNestedChildShelf(inTrialShelf)&&trialSearchNav.keyToIndex.get(i)===yi,')
         replace_once('onThreadClick:ea,onThreadActivate:Ii,onStartRename:Ji,',
@@ -299,7 +300,8 @@ def main(argv=None):
             'const effectiveLayout=trialLayout??(rowCompact?orchestratorCardLayout:void 0);'
             'const key=RX(thread),grp=trialOrchestratorGroupsByKey.get(key);'
             'const suppressParentPending=Boolean(trialSuppressSubagentPending||(!inTrialShelf&&isOrchestratorThread(thread)&&shouldSuppressSubagentPending(grp,trialAllPendingKeys)));'
-            'let el=trialBaseRow(thread,n,r,inTrialShelf,effectiveLayout,hideSuffix,suppressParentPending);'
+            'const forceTopLevelNeedsInput=Boolean(isSectionTopLevelInputOnly(effSec,trialSections.sectionInputLevels)&&grp?.hasPendingDescendant&&!shouldSuppressSubagentPending(grp,trialAllPendingKeys));'
+            'let el=trialBaseRow(thread,n,r,inTrialShelf,effectiveLayout,hideSuffix,suppressParentPending,forceTopLevelNeedsInput);'
             'if(!isOrchestratorThread(thread))return el;'
             'if(hideSuffix)el=applyOrchestratorDisplayTitle(Z,el,thread,true);'
             'if(inTrialShelf)return el;'
@@ -666,6 +668,7 @@ def main(argv=None):
         threadOrder: trialSections.threadOrder,
         sectionSortModes: trialSections.sectionSortModes,
         hideOrchestratorSuffix: trialSections.hideOrchestratorSuffix,
+        sectionInputLevels: trialSections.sectionInputLevels,
         routeKey,
         draftKeys,
         getKey: $Z,
@@ -739,7 +742,7 @@ def main(argv=None):
             'if(Dr!==null&&trialEverythingExpanded&&e.section===`active`)continue;{const trialThread=Fr.get(e.key)??rr.find(x=>$Z(x)===e.key);e.hidden||!trialThread||a.push(t(trialThread,e.section))}',
         )
         replace_once('let Fo=Po.join(`\\0`)', 'let Fo=[Po[0],trialInboxKey??"",[...trialDraftKeys].sort().join(","),trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),[...trialOrchestratorGroupsByKey.values()].flatMap(g=>[g.key+":"+g.children.length+":"+g.expanded+":"+g.subagentsExpanded,...trialVisibleChildKeys(g.visibleChildren)]).join("\\n"),JSON.stringify(trialSections.customGroups),JSON.stringify(trialSections.order),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.pinnedThreads),JSON.stringify(trialSections.threadOrder),JSON.stringify(trialSections.sectionSortModes),...Po.slice(1)].join(`\\0`)')
-        replace_once('let Vo=Bo.join(`:`)', 'let Vo=[[...trialDraftKeys].sort().join(","),trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideWhenEmpty),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.customGroupIcons),JSON.stringify(trialSections.sectionSortModes),...Bo].join(`:`)')
+        replace_once('let Vo=Bo.join(`:`)', 'let Vo=[[...trialDraftKeys].sort().join(","),trialSections.hoverFlushNonce??0,trialSections.multiSelectMode?1:0,JSON.stringify(trialSections.selectedThreadKeys??[]),JSON.stringify(trialSections.expanded),JSON.stringify(trialSections.pinnedGroups),JSON.stringify(trialSections.orchestratorExpanded),JSON.stringify(trialSections.subagentsExpanded),JSON.stringify(trialSections.compactSections),JSON.stringify(trialSections.hideWhenEmpty),JSON.stringify(trialSections.hideOrchestratorSuffix),JSON.stringify(trialSections.sectionInputLevels),JSON.stringify(trialSections.customGroupIcons),JSON.stringify(trialSections.sectionSortModes),...Bo].join(`:`)')
         replace_once('s=r||!o?qG:JG,c;', 's=r==="all"?trialOrchestratorSortDisabled:r||!o?qG:JG,c;')
         replace_once(
             't[9]!==y||t[10]!==a.thread?(b=y===null?a.thread:a.thread.runtime===null?y:to(y),t[9]=y,t[10]=a.thread,t[11]=b):b=t[11];let x=b,S;',
@@ -765,7 +768,7 @@ def main(argv=None):
             'return t[356]!==e.section||t[357]!==Ut||t[358]!==Er||t[359]!==kr||t[360]!==jr||t[361]!==Qr||t[362]!==O?($r=(0,Q.jsx)(`li`,{"data-thread-item":O,"data-sidebar-section":Tr,...Ut,...Er,className:kr,style:jr,children:Qr}),t[356]=e.section,t[357]=Ut,t[358]=Er,t[359]=kr,t[360]=jr,t[361]=Qr,t[362]=O,t[363]=$r):$r=t[363],$r',
             'return (0,Q.jsx)(`li`,{"data-thread-item":O,"data-sidebar-section":Tr,id:e.trialSearchOptionId,role:e.trialSearchOptionId?`option`:void 0,"aria-selected":e.trialSearchOptionId?Boolean(e.trialSearchHighlighted):void 0,"data-t3-search-highlighted":e.trialSearchHighlighted?`true`:void 0,...Ut,...Er,className:kr,style:jr,children:Qr})',
         )
-        replace_once('t=(t,n,r)=>{let i=Hn(C(t.environmentId,t.id)),a=n===`active`', 'trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0,trialHideSuffix=false,trialSuppressSubagentPending=false)=>{let i=Hn(C(t.environmentId,t.id)),a=n===`active`')
+        replace_once('t=(t,n,r)=>{let i=Hn(C(t.environmentId,t.id)),a=n===`active`', 'trialBaseRow=(t,n,r,inTrialShelf=false,trialLayout=void 0,trialHideSuffix=false,trialSuppressSubagentPending=false,trialForceNeedsInput=false)=>{let i=Hn(C(t.environmentId,t.id)),a=n===`active`')
         replace_once('isActive:ln===i,revealRef:ln===i?Sn:void 0,isRouteThread:Ht===i,', 'isActive:trialActiveKey===i,revealRef:trialActiveKey===i?Sn:void 0,isRouteThread:Ht===i,')
         replace_once('let l=Vi.current.get(s)??fr.find(e=>$Z(e)===s);if(!l)return;',
                      'let l=Vi.current.get(s)??fr.find(e=>$Z(e)===s)??an.find(e=>$Z(e)===s)??trialAllThreads.find(e=>$Z(e)===s);if(!l)return;')
@@ -777,7 +780,7 @@ def main(argv=None):
                      'pinningSupported:!1,multiplePullRequestsSupported:u.has(t.environmentId),isPinned:!1,'
                      'trialRowIcon:inTrialShelf==="inbox"?inboxTrayIcon(Q.jsx):isNestedChildShelf(inTrialShelf)?null:void 0,trialHideOrchestratorSuffix:trialHideSuffix,'
                      'trialSuppressSubagentPending:Boolean(trialSuppressSubagentPending),'
-                     'trialNeedsInput:shouldShowNeedsInputIndicator(i,trialAllPendingKeys,{inTrialShelf}),'
+                     'trialNeedsInput:Boolean(trialForceNeedsInput)||shouldShowNeedsInputIndicator(i,trialAllPendingKeys,{inTrialShelf}),'
                      'trialSearchOptionId:trialSearchActive&&!isNestedChildShelf(inTrialShelf)&&trialSearchNav.keyToIndex.has(i)?nZ(trialSearchNav.keyToIndex.get(i)):void 0,'
                      'trialSearchHighlighted:trialSearchActive&&!isNestedChildShelf(inTrialShelf)&&trialSearchNav.keyToIndex.get(i)===Ni(),')
         replace_once('onThreadClick:ya,onThreadActivate:ta,onStartRename:pa,',
@@ -803,7 +806,8 @@ def main(argv=None):
             'const effectiveLayout=trialLayout??(rowCompact?orchestratorCardLayout:void 0);'
             'const key=$Z(thread),grp=trialOrchestratorGroupsByKey.get(key);'
             'const suppressParentPending=Boolean(trialSuppressSubagentPending||(!inTrialShelf&&isOrchestratorThread(thread)&&shouldSuppressSubagentPending(grp,trialAllPendingKeys)));'
-            'let el=trialBaseRow(thread,n,r,inTrialShelf,effectiveLayout,hideSuffix,suppressParentPending);'
+            'const forceTopLevelNeedsInput=Boolean(isSectionTopLevelInputOnly(effSec,trialSections.sectionInputLevels)&&grp?.hasPendingDescendant&&!shouldSuppressSubagentPending(grp,trialAllPendingKeys));'
+            'let el=trialBaseRow(thread,n,r,inTrialShelf,effectiveLayout,hideSuffix,suppressParentPending,forceTopLevelNeedsInput);'
             'if(!isOrchestratorThread(thread))return el;'
             'if(hideSuffix)el=applyOrchestratorDisplayTitle(Z,el,thread,true);'
             'if(inTrialShelf)return el;'
