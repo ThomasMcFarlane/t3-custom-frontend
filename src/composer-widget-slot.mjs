@@ -43,6 +43,9 @@ import {
 import {
   NativeBottomPill,
 } from "./native-bottom-pill.mjs";
+import {
+  injectHtmlRenderThreadLinkBridge,
+} from "./html-render-thread-links.mjs";
 
 export {
   ALLOWED_WIDGET_SCOPES,
@@ -3559,7 +3562,7 @@ export function injectDefaultColorSchemeMeta(html) {
 
 function PinnedWidgetCard({ jsx, widget, theme = "dark", onToggle, onUnpin }) {
   const colorScheme = theme === "light" ? "light" : "dark";
-  const srcDoc = injectDefaultColorSchemeMeta(widget.html);
+  const srcDoc = injectHtmlRenderThreadLinkBridge(injectDefaultColorSchemeMeta(widget.html));
   return jsx("div", {
     className: "t3-composer-pinned-card",
     "data-t3-pinned-widget": widget.widgetId,
