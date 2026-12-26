@@ -552,7 +552,8 @@
   min-width: 0;
   max-width: 100%;
   flex: 0 1 auto;
-  overflow: hidden;
+  overflow-x: clip;
+  padding: 0 2px;
 }
 
 .t3-np-degraded-dot {
@@ -586,9 +587,19 @@
   border-radius: 9999px;
 }
 
-.t3-np-inline-retry:hover {
+.t3-np-inline-retry:hover:not(:disabled) {
   background: var(--muted);
   text-decoration: underline;
+}
+
+.t3-np-inline-retry:focus-visible {
+  outline-offset: -2px;
+}
+
+.t3-np-retry-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  text-decoration: none;
 }
 
 .t3-np-approval-details {

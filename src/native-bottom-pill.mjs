@@ -284,6 +284,7 @@ export function NativeBottomPill({
   const [submittingById, setSubmittingById] = useState(() => ({}));
   const [errorMessage, setErrorMessage] = useState(null);
   const [loadError, setLoadError] = useState(null);
+  const [retrying, setRetrying] = useState(false);
 
   // Synchronous in-flight submission guard so rapid double-clicks or Enter+click
   // can NEVER fire duplicate POST /api/v1/questions/{id}/answer requests.
@@ -301,6 +302,7 @@ export function NativeBottomPill({
   activeChatKeyRef.current = chatKey;
   const approvalFrameIdRef = useRef(`native-bottom-pill:${widgetId}:${chatKey ?? "global"}`);
   const prevChatKeyRef = useRef(chatKey);
+  const retryGenRef = useRef(0);
 
   const recordSettledQuestion = useCallback((questionId) => {
     if (!questionId) return;
@@ -335,11 +337,13 @@ export function NativeBottomPill({
     if (prevChatKeyRef.current !== chatKey) {
       prevChatKeyRef.current = chatKey;
       lastSettledSeqRef.current = ++refreshSeqRef.current;
+      retryGenRef.current += 1;
       setExpanded(false);
       setSelectedQuestionId(null);
       setPromptIndex(0);
       setErrorMessage(null);
       setLoadError(null);
+      setRetrying(false);
     }
   }, [chatKey]);
 
@@ -410,24 +414,23 @@ export function NativeBottomPill({
     }
     lastAppliedSeqRef.current = seq;
 
-    let anySuccess = false;
+    const qOk = qResult.status === "fulfilled" && Array.isArray(qResult.value);
+    const iOk = iResult.status === "fulfilled" && Array.isArray(iResult.value);
     let firstErr = null;
-    if (qResult.status === "fulfilled" && Array.isArray(qResult.value)) {
-      anySuccess = true;
+    if (qOk) {
       setRawQuestions(filterOutSettledQuestions(qResult.value));
     } else if (qResult.status === "rejected") {
       firstErr = qResult.reason;
     }
-    if (iResult.status === "fulfilled" && Array.isArray(iResult.value)) {
-      anySuccess = true;
+    if (iOk) {
       setRawIssues(iResult.value);
     } else if (iResult.status === "rejected" && !firstErr) {
       firstErr = iResult.reason;
     }
 
-    if (anySuccess && !firstErr) {
+    if (qOk) {
       setLoadError(null);
-    } else if (firstErr && (!anySuccess || qResult.status === "rejected")) {
+    } else if (firstErr) {
       const msg = firstErr instanceof Error && firstErr.message
         ? firstErr.message
         : "Unable to load Momento updates.";
@@ -488,6 +491,12 @@ export function NativeBottomPill({
   const isDegradedOnly = isMomentoUnavailable && hostApprovalCount === 0;
   const isVisible = totalCount > 0 || Boolean(voiceDockActive) || Boolean(loadError);
   const effectiveExpanded = isDegradedOnly ? false : expanded;
+
+  useEffect(() => {
+    if (isDegradedOnly && expanded) {
+      setExpanded(false);
+    }
+  }, [isDegradedOnly, expanded]);
 
   useEffect(() => {
     onVisibilityChange?.(widgetId, isVisible, chatKey);
@@ -785,12 +794,20 @@ export function NativeBottomPill({
     }
   }, [client, chatKey, approvalReasonsById, recordSettledQuestion]);
 
-  const handleRetryLoad = useCallback((event) => {
+  const handleRetryLoad = useCallback(async (event) => {
     stopEvent(event);
-    setLoadError(null);
-    client?.resetAuthBackoff?.();
-    void refreshData();
-  }, [client, refreshData]);
+    if (retrying || !client) return;
+    const gen = ++retryGenRef.current;
+    setRetrying(true);
+    client.resetAuthBackoff?.();
+    try {
+      await refreshData();
+    } finally {
+      if (retryGenRef.current === gen) {
+        setRetrying(false);
+      }
+    }
+  }, [retrying, client, refreshData]);
 
   const handleContainerKeyDown = useCallback((event) => {
     // Stop keyboard events inside the pill from bubbling to the T3 composer underneath.
@@ -1278,8 +1295,9 @@ export function NativeBottomPill({
             type: "button",
             className: "t3-np-link-btn t3-np-retry-btn t3-np-inline-retry",
             "data-t3-pill-retry": "true",
+            disabled: retrying,
             onClick: handleRetryLoad,
-            children: "Retry",
+            children: retrying ? "Retrying…" : "Retry",
           }, "retry"),
         ],
       }, "degraded-status"),
@@ -1351,9 +1369,10 @@ export function NativeBottomPill({
           className: "t3-np-link-btn t3-np-retry-btn t3-np-inline-retry",
           "data-t3-pill-load-error": "true",
           "data-t3-pill-retry": "true",
+          disabled: retrying,
           title: `Momento unavailable: ${loadError}`,
           onClick: handleRetryLoad,
-          children: "Retry Momento",
+          children: retrying ? "Retrying…" : "Retry Momento",
         }, "inline-retry-momento")]
         : []),
       // Inline compact native voice dock: ALWAYS directly right of the yellow Approvals button
@@ -1393,8 +1412,9 @@ export function NativeBottomPill({
               type: "button",
               className: "t3-np-link-btn t3-np-retry-btn",
               "data-t3-pill-retry": "true",
+              disabled: retrying,
               onClick: handleRetryLoad,
-              children: "Retry",
+              children: retrying ? "Retrying…" : "Retry",
             }, "err-retry"),
           ],
         }, "pill-load-error")]
