@@ -1581,7 +1581,11 @@ test("sectionDragWrap renders hover three-dot menu button with no star icon acro
       const wrap = sectionDragWrap(jsx, id, "hdr");
       const actions = wrap.props.children[1];
       assert.ok(actions, `expected action wrapper for section ${id}`);
-      const [sortBtn, menuBtn] = actions.props.children;
+      const [inputLevelBtn, sortBtn, menuBtn] = actions.props.children;
+      assert.equal(inputLevelBtn.type, "button");
+      assert.equal(inputLevelBtn.props["data-t3-section-input-level-btn"], id);
+      assert.equal(inputLevelBtn.props["aria-pressed"], false);
+      assert.match(inputLevelBtn.props.className, /\bt3-section-input-level-btn\b/);
       assert.equal(sortBtn.type, "button");
       assert.equal(sortBtn.props["data-t3-section-sort"], id);
       assert.equal(sortBtn.props["aria-haspopup"], "menu");
@@ -1640,7 +1644,7 @@ test("sectionDragWrap renders hover three-dot menu button with no star icon acro
 
     // Verify sort button click handler opens sort popover, sets aria-expanded, and re-click closes it.
     const wrap = sectionDragWrap(jsx, "everything", "hdr");
-    const [sortBtn] = wrap.props.children[1].props.children;
+    const [, sortBtn] = wrap.props.children[1].props.children;
     let sortStopped = false;
     let sortBlurred = false;
     sortBtn.props.onClick({
@@ -1655,7 +1659,7 @@ test("sectionDragWrap renders hover three-dot menu button with no star icon acro
     assert.equal(getSidebarState().openMenu?.id, "everything");
     assert.equal(getSidebarState().openMenu?.kind, "sort");
     const wrapOpen = sectionDragWrap(jsx, "everything", "hdr");
-    const [sortBtnOpen, menuBtnOpen] = wrapOpen.props.children[1].props.children;
+    const [, sortBtnOpen, menuBtnOpen] = wrapOpen.props.children[1].props.children;
     assert.equal(sortBtnOpen.props["aria-expanded"], true);
     assert.equal(menuBtnOpen.props["aria-expanded"], false);
     toggleSectionSortMenu("everything");
@@ -1703,14 +1707,14 @@ test("section three-dot menu popover renders Pin/Compact/Rename/Delete and Renam
     let popover = tree.props.children;
     assert.equal(popover.props["data-t3-section-menu-popover"], "pending");
     let menuActions = popover.props.children.map((el) => el.props["data-t3-menu-action"]).filter(Boolean);
-    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix", "hide-when-empty"]);
+    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix", "input-display-level", "hide-when-empty"]);
 
     // 2. Standard "Orchestrators" group ("custom:orchestrators") has the full custom group menu (with Keep pending in group, no Hide when empty).
     toggleSectionMenu("orchestrators", { top: 80, right: 220, bottom: 112, left: 198 });
     tree = render();
     popover = tree.props.children;
     menuActions = popover.props.children.map((el) => el.props["data-t3-menu-action"]).filter(Boolean);
-    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix", "keep-pending-in-group", "change-icon", "rename", "delete"]);
+    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix", "input-display-level", "keep-pending-in-group", "change-icon", "rename", "delete"]);
     // Clicking Compact toggles orchestrators compact off and closes menu.
     const orchCompactItem = popover.props.children.find((el) => el.props["data-t3-menu-action"] === "compact");
     assert.equal(orchCompactItem.props["aria-checked"], true);
@@ -1723,7 +1727,7 @@ test("section three-dot menu popover renders Pin/Compact/Rename/Delete and Renam
     tree = render();
     popover = tree.props.children;
     menuActions = popover.props.children.map((el) => el.props["data-t3-menu-action"]).filter(Boolean);
-    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix", "keep-pending-in-group", "change-icon", "rename", "delete"]);
+    assert.deepEqual(menuActions, ["pin", "compact", "hide-orchestrator-suffix", "input-display-level", "keep-pending-in-group", "change-icon", "rename", "delete"]);
     const deleteItem = popover.props.children.find((el) => el.props["data-t3-menu-action"] === "delete");
     assert.match(deleteItem.props.className, /\bt3-section-menu-item-danger\b/);
 
