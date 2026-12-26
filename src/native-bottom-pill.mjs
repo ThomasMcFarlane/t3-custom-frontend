@@ -571,6 +571,44 @@ function renderDownChevIcon(jsx, key = "chev-ico") {
   }, key);
 }
 
+function renderPaperclipIcon(jsx, key = "clip-ico") {
+  return jsx("svg", {
+    width: "13",
+    height: "13",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": "true",
+    focusable: "false",
+    children: jsx("path", {
+      d: "M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48",
+    }, "p"),
+  }, key);
+}
+
+function renderComposerMicIcon(jsx, key = "mic-ico") {
+  return jsx("svg", {
+    width: "18",
+    height: "18",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": "true",
+    focusable: "false",
+    children: [
+      jsx("path", { d: "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z" }, "p1"),
+      jsx("path", { d: "M19 10v2a7 7 0 0 1-14 0v-2" }, "p2"),
+      jsx("path", { d: "M12 19v3" }, "p3"),
+    ],
+  }, key);
+}
+
 function renderMomentoIcon(jsx, key = "mo-ico") {
   return jsx("svg", {
     className: "mo-link-svg",
@@ -668,30 +706,60 @@ function renderProjectIcon(jsx, { projectKey, iconUrl = null, size = "xs", class
   }, key);
 }
 
-function renderMetaProjectLine(jsx, { projectKey, iconUrl = null, threadTitle = null, extraMeta = null, className = "" } = {}, key = "meta-line") {
+function renderMetaProjectLine(jsx, {
+  projectKey,
+  projectName = null,
+  iconUrl = null,
+  threadTitle = null,
+  extraMeta = null,
+  className = "",
+  projectNameScan = null,
+  projectTooltipScan = null,
+  threadTitleScan = null,
+} = {}, key = "meta-line") {
   const cleanProject = typeof projectKey === "string" && projectKey.trim() ? projectKey.trim() : null;
+  const cleanProjectName = typeof projectName === "string" && projectName.trim() ? projectName.trim() : null;
+  const fullProjectLabel = cleanProjectName || cleanProject;
+  const displayProjectLabel = cleanProjectName && cleanProjectName !== cleanProject
+    ? cleanProjectName
+    : (cleanProject ? (formatShortProject(cleanProject) ?? cleanProject) : cleanProjectName);
   const cleanThread = typeof threadTitle === "string" && threadTitle.trim() ? threadTitle.trim() : null;
   const cleanExtra = typeof extraMeta === "string" && extraMeta.trim() ? extraMeta.trim() : null;
-  if (!cleanProject && !cleanThread && !cleanExtra) return null;
+  if (!fullProjectLabel && !cleanThread && !cleanExtra && !projectNameScan && !threadTitleScan) return null;
   const parts = [cleanThread, cleanExtra].filter(Boolean);
-  const shortProj = cleanProject ? (formatShortProject(cleanProject) ?? cleanProject) : null;
+  const hasProject = Boolean(fullProjectLabel || projectNameScan);
+  const hasRightText = Boolean(threadTitleScan || parts.length > 0);
+  const projectLabelContent = projectNameScan
+    ? renderScannedText(jsx, projectNameScan)
+    : displayProjectLabel;
+  const projectTooltip = projectTooltipScan
+    ? scannedTextToPlainString(projectTooltipScan)
+    : (projectNameScan ? scannedTextToPlainString(projectNameScan) : fullProjectLabel);
+  const threadContent = threadTitleScan
+    ? (cleanExtra ? [...(Array.isArray(renderScannedText(jsx, threadTitleScan)) ? renderScannedText(jsx, threadTitleScan) : [renderScannedText(jsx, threadTitleScan)]), ` · ${cleanExtra}`] : renderScannedText(jsx, threadTitleScan))
+    : parts.join(" · ");
+  const threadTooltip = threadTitleScan
+    ? (cleanExtra ? `${scannedTextToPlainString(threadTitleScan)} · ${cleanExtra}` : scannedTextToPlainString(threadTitleScan))
+    : parts.join(" · ");
   return jsx("span", {
     className: className ? `ast-meta-line ${className}` : "ast-meta-line",
     children: [
-      ...(cleanProject
+      ...(hasProject
         ? [jsx("span", {
           className: "ast-meta-project",
           children: [
-            renderProjectIcon(jsx, { projectKey: cleanProject, iconUrl }, "pico"),
-            jsx("span", { className: "ast-meta-project-name", title: cleanProject, children: shortProj }, "pname"),
+            renderProjectIcon(jsx, { projectKey: cleanProject ?? fullProjectLabel ?? "", iconUrl }, "pico"),
+            ...(projectLabelContent
+              ? [jsx("span", { className: "ast-meta-project-name", title: projectTooltip, children: projectLabelContent }, "pname")]
+              : []),
           ],
         }, "proj")]
         : []),
-      ...(cleanProject && parts.length > 0
+      ...(hasProject && hasRightText
         ? [jsx("span", { className: "ast-meta-sep", "aria-hidden": "true", children: "·" }, "sep")]
         : []),
-      ...(parts.length > 0
-        ? [jsx("span", { className: "ast-meta-thread", title: parts.join(" · "), children: parts.join(" · ") }, "thr")]
+      ...(hasRightText
+        ? [jsx("span", { className: `ast-meta-thread${threadTitleScan ? " mo-host-ap-thread" : ""}`, title: threadTooltip, children: threadContent }, "thr")]
         : []),
     ],
   }, key);
@@ -918,57 +986,100 @@ function formatApprovalFieldValue(val) {
   return null;
 }
 
-function extractApprovalDetails(approval) {
+function formatCpuLabel(milli) {
+  if (typeof milli !== "number" || !Number.isFinite(milli) || milli <= 0) return null;
+  if (milli >= 1000 && milli % 1000 === 0) return `${milli / 1000} ${milli === 1000 ? "core" : "cores"}`;
+  if (milli >= 1000) return `${(milli / 1000).toFixed(1)} cores`;
+  return `${Math.round(milli)}m`;
+}
+
+function isOpaqueThreadId(val) {
+  if (typeof val !== "string") return false;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)
+    || /^(?:hq\d*|eu\d*):[0-9a-f-]{16,}$/i.test(trimmed)
+    || /^mcp:launch:[0-9a-f]{16,}$/i.test(trimmed);
+}
+
+function formatDetailKey(key) {
+  const cleaned = String(key ?? "").replace(/[_-]+/g, " ").trim();
+  if (!cleaned) return "";
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+function summariseApprovalSubject(subject) {
+  if (!subject) return EMPTY_LIST;
+  if (typeof subject === "string") {
+    const trimmed = subject.trim();
+    return trimmed ? [{ label: "Subject", value: trimmed }] : EMPTY_LIST;
+  }
+  if (typeof subject !== "object") return EMPTY_LIST;
+  const rows = [];
+  const used = new Set(["kind"]);
+  const push = (key, label) => {
+    used.add(key);
+    const val = formatApprovalFieldValue(subject[key]);
+    if (val) rows.push({ label, value: val });
+  };
+  push("node", "Node");
+  push("host", "Host");
+  push("pod", "Pod");
+  push("namespace", "Namespace");
+  push("unit", "Unit");
+  push("session_id", "Session");
+  for (const [k, v] of Object.entries(subject)) {
+    if (used.has(k)) continue;
+    const formatted = formatApprovalFieldValue(v);
+    if (formatted) rows.push({ label: formatDetailKey(k), value: formatted });
+  }
+  return rows;
+}
+
+function summariseApprovalTarget(target) {
+  if (!target) return EMPTY_LIST;
+  if (typeof target === "string") {
+    const trimmed = target.trim();
+    return trimmed ? [{ label: "Target", value: trimmed }] : EMPTY_LIST;
+  }
+  if (typeof target !== "object") return EMPTY_LIST;
+  const rows = [];
+  const used = new Set();
+  const push = (key, label, formatter = formatApprovalFieldValue) => {
+    used.add(key);
+    const val = formatter(target[key]);
+    if (val) rows.push({ label, value: val });
+  };
+  push("host", "Host");
+  push("hosts", "Hosts");
+  push("node", "Node");
+  push("service", "Service");
+  push("resource", "Resource");
+  push("memory_bytes", "Memory", formatBytes);
+  push("cpu_milli", "CPU", formatCpuLabel);
+  push("secret_name", "Secret");
+  push("secret", "Secret");
+  push("scope", "Scope");
+  push("action", "Action");
+  for (const [k, v] of Object.entries(target)) {
+    if (used.has(k)) continue;
+    const formatted = formatApprovalFieldValue(v);
+    if (formatted) rows.push({ label: formatDetailKey(k), value: formatted });
+  }
+  return rows;
+}
+
+function extractApprovalDetails(approval, askedBy = null) {
   if (!approval || typeof approval !== "object") return EMPTY_LIST;
   const rows = [];
-  const pushRow = (label, value) => {
-    const formatted = formatApprovalFieldValue(value);
-    if (formatted) rows.push({ label, value: formatted });
-  };
-
-  pushRow("Action", approval.action);
-  pushRow("Target", approval.target);
-  const nodeVal = approval.node ?? approval.subject?.node ?? approval.subject?.host ?? null;
-  pushRow("Node", nodeVal);
-  if (approval.subject && typeof approval.subject === "object") {
-    const restSubject = {};
-    for (const [k, v] of Object.entries(approval.subject)) {
-      if ((k === "node" || k === "host") && v === nodeVal) continue;
-      restSubject[k] = v;
-    }
-    pushRow("Subject", restSubject);
-  } else if (typeof approval.subject === "string") {
-    pushRow("Subject", approval.subject);
+  const cleanAskedBy = typeof askedBy === "string" && askedBy.trim() && !isOpaqueThreadId(askedBy)
+    ? askedBy.trim()
+    : null;
+  if (cleanAskedBy) {
+    rows.push({ label: "Asked by", value: cleanAskedBy });
   }
-  pushRow("Scope", approval.grant_scope ?? approval.scope);
-
-  let durationShown = false;
-  if (approval.duration != null) {
-    pushRow("Duration", typeof approval.duration === "number" ? formatDurationSecs(approval.duration) : approval.duration);
-    durationShown = true;
-  } else if (typeof approval.duration_secs === "number") {
-    pushRow("Duration", formatDurationSecs(approval.duration_secs));
-    durationShown = true;
-  } else if (typeof approval.duration_seconds === "number") {
-    pushRow("Duration", formatDurationSecs(approval.duration_seconds));
-    durationShown = true;
-  }
-
-  if (Array.isArray(approval.controls)) {
-    for (const control of approval.controls) {
-      if (control?.type === "duration_select" && typeof control.requested_secs === "number" && !durationShown) {
-        pushRow("Duration", formatDurationSecs(control.requested_secs));
-        durationShown = true;
-      } else if (control?.type === "memory_slider" && typeof control.requested_bytes === "number") {
-        pushRow("Memory", formatBytes(control.requested_bytes));
-      } else if (control?.type === "cpu_slider" && typeof control.requested_milli === "number") {
-        pushRow("CPU", `${control.requested_milli}m`);
-      }
-    }
-  }
-
-  pushRow("Expires", approval.expires_at ?? approval.expiry);
-  pushRow("Reason", approval.reason);
+  rows.push(...summariseApprovalSubject(approval.subject));
+  rows.push(...summariseApprovalTarget(approval.target));
   return rows;
 }
 
@@ -1042,9 +1153,71 @@ function formatHostApprovalKindBadge(requestKind) {
   return labels[requestKind] ?? "Host approval";
 }
 
-function formatActionBadge(action) {
+const APPROVAL_ACTION_LABELS = Object.freeze({
+  pod_raise: "Pod raise",
+  host_raise: "Host raise",
+  ssh_lease: "SSH lease",
+  access_grant: "Access grant",
+  secret_request: "Secret request",
+});
+
+const GRANT_SCOPE_LABELS = Object.freeze({
+  one_shot: "One-shot",
+  same_thread: "Same thread",
+  thread_tree: "Thread tree",
+});
+
+export function formatActionBadge(action) {
   if (typeof action !== "string" || !action.trim()) return "Approval";
-  return action.trim().replace(/[._-]+/g, " ");
+  const key = action.trim();
+  if (APPROVAL_ACTION_LABELS[key]) return APPROVAL_ACTION_LABELS[key];
+  const cleaned = key.replace(/[._-]+/g, " ");
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+export function formatGrantScope(scope) {
+  if (typeof scope !== "string" || !scope.trim()) return null;
+  const key = scope.trim();
+  if (GRANT_SCOPE_LABELS[key]) return GRANT_SCOPE_LABELS[key];
+  const cleaned = key.replace(/[._-]+/g, " ");
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+export function formatExpiryCountdown(expiresAt, nowMs = Date.now()) {
+  if (!expiresAt) {
+    return { label: "No expiry", expired: false, urgent: false, remainingMs: null };
+  }
+  const expiresMs = typeof expiresAt === "number" ? expiresAt : Date.parse(String(expiresAt));
+  if (!Number.isFinite(expiresMs)) {
+    return { label: "No expiry", expired: false, urgent: false, remainingMs: null };
+  }
+  const remainingMs = expiresMs - nowMs;
+  if (remainingMs <= 0) {
+    return { label: "Expired", expired: true, urgent: false, remainingMs: 0 };
+  }
+  const totalSecs = Math.ceil(remainingMs / 1000);
+  const urgent = remainingMs <= 120_000;
+  if (totalSecs < 60) {
+    return { label: `Expires in ${totalSecs}s`, expired: false, urgent, remainingMs };
+  }
+  if (totalSecs < 3600) {
+    const mins = Math.floor(totalSecs / 60);
+    const secs = totalSecs % 60;
+    return {
+      label: secs > 0 ? `Expires in ${mins}m ${secs}s` : `Expires in ${mins}m`,
+      expired: false,
+      urgent,
+      remainingMs,
+    };
+  }
+  const hours = Math.floor(totalSecs / 3600);
+  const mins = Math.floor((totalSecs % 3600) / 60);
+  return {
+    label: mins > 0 ? `Expires in ${hours}h ${mins}m` : `Expires in ${hours}h`,
+    expired: false,
+    urgent: false,
+    remainingMs,
+  };
 }
 
 function buildPlanSegments(doneCount, totalCount, progressFallback) {
@@ -1069,16 +1242,51 @@ function waitingBarsForProgress(progress) {
   return Array.from({ length: total }, (_, idx) => idx < onCount);
 }
 
-function formatElapsedClock(startedAt) {
+const SECONDS_PER_MINUTE = 60;
+const SECONDS_PER_HOUR = 3600;
+const SECONDS_PER_DAY = 86_400;
+const SECONDS_PER_WEEK = 604_800;
+const SECONDS_PER_MONTH = 2_592_000;
+const SECONDS_PER_YEAR = 31_536_000;
+
+export function formatElapsedClock(startedAt, nowMs = Date.now()) {
   if (!startedAt) return null;
   const ms = typeof startedAt === "number" ? startedAt : Date.parse(String(startedAt));
   if (!Number.isFinite(ms)) return null;
-  const diffSecs = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSecs < 60) return `${diffSecs}s`;
-  const mins = Math.floor(diffSecs / 60);
-  if (mins < 60) return `${mins}m`;
-  const hrs = Math.floor(mins / 60);
-  return `${hrs}h ${mins % 60}m`;
+  const spanMs = Math.max(0, nowMs - ms);
+  const totalSeconds = Math.floor(spanMs / 1000);
+  if (totalSeconds < SECONDS_PER_MINUTE) {
+    return `${totalSeconds}s`;
+  }
+  if (totalSeconds < SECONDS_PER_HOUR) {
+    const minutes = Math.floor(totalSeconds / SECONDS_PER_MINUTE);
+    const seconds = totalSeconds % SECONDS_PER_MINUTE;
+    return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+  }
+  if (totalSeconds < SECONDS_PER_DAY) {
+    const hours = Math.floor(totalSeconds / SECONDS_PER_HOUR);
+    const minutes = Math.floor((totalSeconds % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE);
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  }
+  if (totalSeconds < SECONDS_PER_WEEK) {
+    const days = Math.floor(totalSeconds / SECONDS_PER_DAY);
+    const hours = Math.floor((totalSeconds % SECONDS_PER_DAY) / SECONDS_PER_HOUR);
+    return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  }
+  if (totalSeconds < SECONDS_PER_MONTH) {
+    const weeks = Math.floor(totalSeconds / SECONDS_PER_WEEK);
+    const days = Math.floor((totalSeconds % SECONDS_PER_WEEK) / SECONDS_PER_DAY);
+    return days > 0 ? `${weeks}w ${days}d` : `${weeks}w`;
+  }
+  if (totalSeconds < SECONDS_PER_YEAR) {
+    const rawMonths = Math.floor(totalSeconds / SECONDS_PER_MONTH);
+    if (rawMonths >= 12) return "11mo 4w";
+    const weeks = Math.floor((totalSeconds % SECONDS_PER_MONTH) / SECONDS_PER_WEEK);
+    return weeks > 0 ? `${rawMonths}mo ${weeks}w` : `${rawMonths}mo`;
+  }
+  const years = Math.floor(totalSeconds / SECONDS_PER_YEAR);
+  const months = Math.min(11, Math.floor((totalSeconds % SECONDS_PER_YEAR) / SECONDS_PER_MONTH));
+  return months > 0 ? `${years}y ${months}mo` : `${years}y`;
 }
 
 function shallowEqualArray(a, b) {
@@ -1163,14 +1371,77 @@ function buildCanonicalQuestionUrl(momentoOrigin, questionId) {
   }
 }
 
-function buildCanonicalIssueUrl(momentoOrigin, projectKey, issueId) {
+export function buildCanonicalIssueUrl(momentoOrigin, projectKey, issueId) {
   if (!momentoOrigin || !projectKey || !issueId) return null;
   try {
     const base = String(momentoOrigin).replace(/\/+$/, "");
-    const encodedProject = String(projectKey).split("/").map((part) => encodeURIComponent(part)).join("/");
-    return `${base}/projects/${encodedProject}/issues/${encodeURIComponent(issueId)}`;
+    const cleanProject = String(projectKey).trim();
+    const cleanIssue = String(issueId).trim();
+    if (!cleanProject || !cleanIssue) return null;
+    return `${base}/p/${encodeURIComponent(cleanProject)}/issues/${encodeURIComponent(cleanIssue)}`;
   } catch {
     return null;
+  }
+}
+
+function resolveIssueThreadTarget(issue, fallbackContext = null) {
+  const href = typeof issue?.lease_thread_link === "string" && issue.lease_thread_link.trim()
+    ? issue.lease_thread_link.trim()
+    : (typeof issue?.thread_link === "string" && issue.thread_link.trim()
+      ? issue.thread_link.trim()
+      : (typeof fallbackContext?.orchestratorThreadLink === "string" && fallbackContext.orchestratorThreadLink.trim()
+        ? fallbackContext.orchestratorThreadLink.trim()
+        : null));
+  const chatKey = typeof issue?.chat_key === "string" && issue.chat_key.trim()
+    ? issue.chat_key.trim()
+    : (typeof issue?.thread_key === "string" && issue.thread_key.trim()
+      ? issue.thread_key.trim()
+      : (typeof fallbackContext?.chatKey === "string" && fallbackContext.chatKey.trim()
+        ? fallbackContext.chatKey.trim()
+        : null));
+  const threadId = typeof issue?.thread_id === "string" && issue.thread_id.trim()
+    ? issue.thread_id.trim()
+    : (typeof fallbackContext?.threadId === "string" && fallbackContext.threadId.trim()
+      ? fallbackContext.threadId.trim()
+      : null);
+  if (!href && !chatKey && !threadId) return null;
+  return {
+    ...(href ? { href } : {}),
+    ...(chatKey ? { chatKey } : {}),
+    ...(threadId ? { threadId } : {}),
+  };
+}
+
+function resolveIssueThreadLabel(issue, threadTitles = {}, fallbackThreadTitle = null) {
+  const keys = [
+    issue?.chat_key,
+    issue?.thread_key,
+    issue?.thread_id,
+  ].filter((v) => typeof v === "string" && v.trim());
+  for (const k of keys) {
+    const found = threadTitles?.[k.trim()];
+    if (typeof found === "string" && found.trim() && !isOpaqueThreadId(found)) {
+      return found.trim();
+    }
+  }
+  if (typeof issue?.thread_title === "string" && issue.thread_title.trim() && !isOpaqueThreadId(issue.thread_title)) {
+    return issue.thread_title.trim();
+  }
+  if (typeof fallbackThreadTitle === "string" && fallbackThreadTitle.trim() && !isOpaqueThreadId(fallbackThreadTitle)) {
+    return fallbackThreadTitle.trim();
+  }
+  return null;
+}
+
+const HEIGHT_TRANSITION_FALLBACK_MS = 280;
+
+function prefersReducedMotion() {
+  try {
+    return typeof window !== "undefined"
+      && typeof window.matchMedia === "function"
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch {
+    return false;
   }
 }
 
@@ -1229,6 +1500,7 @@ export function NativeBottomPill({
 }) {
   const { useCallback, useEffect, useRef, useState, useSyncExternalStore } = React;
   const useMemoHook = typeof React.useMemo === "function" ? React.useMemo : (factory) => factory();
+  const useLayoutEffectHook = typeof React.useLayoutEffect === "function" ? React.useLayoutEffect : useEffect;
 
   const chatKey = context.chatKey ?? null;
   const scope = context.scope ?? "thread";
@@ -1273,6 +1545,9 @@ export function NativeBottomPill({
   const [errorMessage, setErrorMessage] = useState(null);
   const [loadError, setLoadError] = useState(null);
   const [retrying, setRetrying] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [isHeightAnim, setIsHeightAnim] = useState(false);
+  const [isCollapsing, setIsCollapsing] = useState(false);
 
   // Synchronous in-flight submission guard so rapid double-clicks or Enter+click
   // can NEVER fire duplicate POST /api/v1/questions/{id}/answer requests.
@@ -1287,6 +1562,47 @@ export function NativeBottomPill({
   const approvalFrameIdRef = useRef(`native-bottom-pill:${widgetId}:${chatKey ?? "global"}`);
   const prevChatKeyRef = useRef(chatKey);
   const retryGenRef = useRef(0);
+
+  // Height expand/collapse animation refs (ported verbatim from Momento task-feed-embed.tsx).
+  const shellRef = useRef(null);
+  const prevExpandedRef = useRef(null);
+  const skipNextTransitionRef = useRef(false);
+  const pendingFromHeightRef = useRef(null);
+  const lastRenderedShellHeightRef = useRef(0);
+  const lastCollapsedShellHeightRef = useRef(0);
+  const lastOpenTabRef = useRef(null);
+  const lastOpenIsWideRef = useRef(false);
+  const heightTransitionCleanupRef = useRef(null);
+  const animTimerRef = useRef(null);
+
+  const captureLiveShellHeight = useCallback(() => {
+    const shellNode = shellRef.current;
+    if (!shellNode || typeof shellNode.getBoundingClientRect !== "function") return;
+    const h = shellNode.getBoundingClientRect().height;
+    if (Number.isFinite(h) && h > 0) {
+      pendingFromHeightRef.current = h;
+    }
+  }, []);
+
+  const cancelHeightTransition = useCallback(() => {
+    if (heightTransitionCleanupRef.current) {
+      heightTransitionCleanupRef.current();
+      heightTransitionCleanupRef.current = null;
+    }
+    if (animTimerRef.current !== null && typeof clearTimeout === "function") {
+      clearTimeout(animTimerRef.current);
+      animTimerRef.current = null;
+    }
+    setIsCollapsing(false);
+    setIsHeightAnim(false);
+    const shellNode = shellRef.current;
+    if (shellNode) {
+      shellNode.classList?.remove?.("is-height-anim");
+      if (shellNode.style) {
+        shellNode.style.height = "";
+      }
+    }
+  }, []);
 
   const recordSettledQuestion = useCallback((questionId) => {
     if (!questionId) return;
@@ -1321,13 +1637,19 @@ export function NativeBottomPill({
       prevChatKeyRef.current = chatKey;
       lastSettledSeqRef.current = ++refreshSeqRef.current;
       retryGenRef.current += 1;
+      skipNextTransitionRef.current = true;
+      pendingFromHeightRef.current = null;
+      lastOpenTabRef.current = null;
+      lastOpenIsWideRef.current = false;
+      lastRenderedShellHeightRef.current = 0;
+      cancelHeightTransition();
       setExpanded(false);
       setErrorByQuestionId({});
       setErrorMessage(null);
       setLoadError(null);
       setRetrying(false);
     }
-  }, [chatKey]);
+  }, [chatKey, cancelHeightTransition]);
 
   // Register with hostApprovalsStore so T3's native approval drawer knows this
   // native pill handles host approvals for the current chatKey.
@@ -1492,6 +1814,177 @@ export function NativeBottomPill({
     waitingCount,
   });
 
+  // Live 1s clock for active elapsed seconds and approval expiry countdowns.
+  const needsLiveTick = isVisible
+    && !disableLiveUpdates
+    && (activeCount > 0 || waitingCount > 0 || momentoApprovals.length > 0);
+  useEffect(() => {
+    if (!needsLiveTick || typeof window === "undefined" || typeof window.setInterval !== "function") {
+      return undefined;
+    }
+    const timer = window.setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) {
+        setNowMs(Date.now());
+      }
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [needsLiveTick]);
+
+  // Animate .ast-shell height smoothly on expand and collapse (matching Momento task-feed-embed.tsx).
+  useLayoutEffectHook(() => {
+    const prevExpanded = prevExpandedRef.current;
+    prevExpandedRef.current = effectiveExpanded;
+
+    const shellNode = shellRef.current;
+    if (
+      skipNextTransitionRef.current
+      || !isVisible
+      || !shellNode
+      || typeof shellNode.getBoundingClientRect !== "function"
+      || prevExpanded === null
+    ) {
+      skipNextTransitionRef.current = false;
+      cancelHeightTransition();
+      if (shellNode && typeof shellNode.getBoundingClientRect === "function") {
+        const h = shellNode.getBoundingClientRect().height;
+        if (Number.isFinite(h) && h > 0) {
+          lastRenderedShellHeightRef.current = h;
+          if (!effectiveExpanded) lastCollapsedShellHeightRef.current = h;
+        }
+      }
+      return undefined;
+    }
+
+    if (prevExpanded === effectiveExpanded) {
+      if (!heightTransitionCleanupRef.current) {
+        const h = shellNode.getBoundingClientRect().height;
+        if (Number.isFinite(h) && h > 0) {
+          lastRenderedShellHeightRef.current = h;
+          if (!effectiveExpanded) lastCollapsedShellHeightRef.current = h;
+        }
+      }
+      return undefined;
+    }
+
+    const shellStyle = typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+      ? window.getComputedStyle(shellNode)
+      : null;
+    const borderVertical = shellStyle
+      ? (parseFloat(shellStyle.borderTopWidth) || 0) + (parseFloat(shellStyle.borderBottomWidth) || 0)
+      : 2;
+    const tabsWrap = shellNode.querySelector?.(".ast-tabs-wrap") ?? null;
+    const tabsHeight = tabsWrap
+      ? Math.max(tabsWrap.getBoundingClientRect?.().height ?? 0, tabsWrap.offsetHeight ?? 0, tabsWrap.scrollHeight ?? 0)
+      : 0;
+
+    const capturedFromHeight = pendingFromHeightRef.current;
+    pendingFromHeightRef.current = null;
+    const isInFlight = heightTransitionCleanupRef.current !== null;
+    const currentVisualHeight = shellNode.getBoundingClientRect().height;
+    const fromShellHeight = capturedFromHeight !== null && capturedFromHeight > 0
+      ? capturedFromHeight
+      : isInFlight && currentVisualHeight > 0
+        ? currentVisualHeight
+        : lastRenderedShellHeightRef.current > 0
+          ? lastRenderedShellHeightRef.current
+          : !prevExpanded
+            ? Math.max(tabsHeight + borderVertical, 36)
+            : 0;
+
+    cancelHeightTransition();
+
+    if (prefersReducedMotion()) {
+      const settledHeight = shellNode.getBoundingClientRect().height;
+      if (Number.isFinite(settledHeight) && settledHeight > 0) {
+        lastRenderedShellHeightRef.current = settledHeight;
+      }
+      return undefined;
+    }
+
+    const collapsingNow = !effectiveExpanded;
+    if (collapsingNow) {
+      const toShellHeight = tabsHeight > 0
+        ? Math.ceil(tabsHeight + borderVertical)
+        : lastCollapsedShellHeightRef.current > 0
+          ? Math.ceil(lastCollapsedShellHeightRef.current)
+          : 36;
+
+      if (fromShellHeight <= 0 || Math.abs(fromShellHeight - toShellHeight) < 2) {
+        lastRenderedShellHeightRef.current = toShellHeight;
+        return undefined;
+      }
+
+      setIsCollapsing(true);
+      setIsHeightAnim(true);
+      shellNode.classList?.remove?.("is-height-anim");
+      shellNode.style.height = `${Math.ceil(fromShellHeight)}px`;
+      void shellNode.getBoundingClientRect();
+      shellNode.classList?.add?.("is-height-anim");
+      shellNode.style.height = `${Math.ceil(toShellHeight)}px`;
+
+      let finished = false;
+      const finalize = () => {
+        if (finished) return;
+        finished = true;
+        cancelHeightTransition();
+        lastRenderedShellHeightRef.current = toShellHeight;
+        lastCollapsedShellHeightRef.current = toShellHeight;
+      };
+      const onTransitionEnd = (event) => {
+        if (event.target !== shellNode || event.propertyName !== "height") return;
+        finalize();
+      };
+      shellNode.addEventListener?.("transitionend", onTransitionEnd);
+      heightTransitionCleanupRef.current = () => {
+        shellNode.removeEventListener?.("transitionend", onTransitionEnd);
+      };
+      animTimerRef.current = setTimeout(finalize, HEIGHT_TRANSITION_FALLBACK_MS);
+      return undefined;
+    }
+
+    // Expanding: measure natural expanded height, then transition from collapsed height.
+    shellNode.style.height = "";
+    const toShellHeight = Math.ceil(shellNode.getBoundingClientRect().height);
+    if (fromShellHeight <= 0 || toShellHeight <= 0 || Math.abs(fromShellHeight - toShellHeight) < 2) {
+      if (toShellHeight > 0) {
+        lastRenderedShellHeightRef.current = toShellHeight;
+      }
+      return undefined;
+    }
+
+    setIsCollapsing(false);
+    setIsHeightAnim(true);
+    shellNode.classList?.remove?.("is-height-anim");
+    shellNode.style.height = `${Math.ceil(fromShellHeight)}px`;
+    void shellNode.getBoundingClientRect();
+    shellNode.classList?.add?.("is-height-anim");
+    shellNode.style.height = `${toShellHeight}px`;
+
+    let finished = false;
+    const finalize = () => {
+      if (finished) return;
+      finished = true;
+      cancelHeightTransition();
+      lastRenderedShellHeightRef.current = toShellHeight;
+    };
+    const onTransitionEnd = (event) => {
+      if (event.target !== shellNode || event.propertyName !== "height") return;
+      finalize();
+    };
+    shellNode.addEventListener?.("transitionend", onTransitionEnd);
+    heightTransitionCleanupRef.current = () => {
+      shellNode.removeEventListener?.("transitionend", onTransitionEnd);
+    };
+    animTimerRef.current = setTimeout(finalize, HEIGHT_TRANSITION_FALLBACK_MS);
+    return undefined;
+  }, [effectiveExpanded, isVisible, chatKey, cancelHeightTransition]);
+
+  useEffect(() => () => {
+    cancelHeightTransition();
+  }, [cancelHeightTransition]);
+
   const handleOpenThread = useCallback((target, event) => {
     stopEvent(event);
     if (!target) return;
@@ -1504,19 +1997,21 @@ export function NativeBottomPill({
   const handleSelectTab = useCallback((tab, event) => {
     stopEvent(event);
     setErrorMessage(null);
+    captureLiveShellHeight();
     if (effectiveExpanded && effectiveTab === tab) {
       setExpanded(false);
     } else {
       setActiveTab(tab);
       setExpanded(true);
     }
-  }, [effectiveExpanded, effectiveTab]);
+  }, [effectiveExpanded, effectiveTab, captureLiveShellHeight]);
 
   const handleToggleExpanded = useCallback((event) => {
     stopEvent(event);
     setErrorMessage(null);
+    captureLiveShellHeight();
     setExpanded((prev) => !prev);
-  }, []);
+  }, [captureLiveShellHeight]);
 
   const getDraftForQuestion = (question) => {
     if (!question?.id) return {};
@@ -1733,6 +2228,13 @@ export function NativeBottomPill({
         ? durationErrorById[question.id]
         : validateDurationValue(selectedDurationSecs, durationSpec))
       : null;
+    if (decision === "approved" && question.approval) {
+      const currentExpiry = formatExpiryCountdown(question.approval.expires_at ?? question.approval.expiry, Date.now());
+      if (currentExpiry.expired) {
+        setErrorMessage("This approval request has expired. You can still decline it.");
+        return;
+      }
+    }
     if (decision === "approved" && durationSpec && activeDurationError) {
       return;
     }
@@ -1808,9 +2310,10 @@ export function NativeBottomPill({
     event?.stopPropagation?.();
     if (event?.key === "Escape" && effectiveExpanded) {
       event?.preventDefault?.();
+      captureLiveShellHeight();
       setExpanded(false);
     }
-  }, [effectiveExpanded]);
+  }, [effectiveExpanded, captureLiveShellHeight]);
 
   const handleContainerStopPropagation = useCallback((event) => {
     event?.stopPropagation?.();
@@ -1820,18 +2323,32 @@ export function NativeBottomPill({
     return null;
   }
 
-  const showCrossThreadBadges = scope === "inbox" || scope === "project";
   const isWideTab = effectiveTab === "input" || effectiveTab === "approval";
+  const holdOpen = isCollapsing || (
+    !effectiveExpanded
+    && prevExpandedRef.current === true
+    && Boolean(shellRef.current)
+    && !skipNextTransitionRef.current
+    && !prefersReducedMotion()
+  );
+  const visuallyClosed = !effectiveExpanded && !holdOpen;
+  const renderTab = effectiveExpanded ? effectiveTab : (holdOpen ? lastOpenTabRef.current : null);
+  const renderIsWide = !effectiveExpanded && holdOpen ? lastOpenIsWideRef.current : isWideTab;
+  if (effectiveExpanded) {
+    lastOpenTabRef.current = effectiveTab;
+    lastOpenIsWideRef.current = isWideTab;
+  }
+
   const primaryTask = activeTasks[0] ?? null;
-  const primaryElapsed = primaryTask ? formatElapsedClock(primaryTask.started_at ?? primaryTask.updated_at) : null;
+  const primaryElapsed = primaryTask ? formatElapsedClock(primaryTask.started_at ?? primaryTask.updated_at, nowMs) : null;
   const ownLabel = primaryTask?.title || "Running";
   const headAgentLabel = primaryTask?.model || primaryTask?.provider || primaryTask?.title || "Running";
 
-  const panelAriaLabel = effectiveTab === "own"
+  const panelAriaLabel = renderTab === "own"
     ? "Active agent"
-    : effectiveTab === "waiting"
+    : renderTab === "waiting"
       ? "Waiting agents"
-      : effectiveTab === "approval"
+      : renderTab === "approval"
         ? "Approvals"
         : "Needs you";
 
@@ -1856,9 +2373,9 @@ export function NativeBottomPill({
 
   /* ---- Render Expanded Panel Content ---- */
   let panelChildren = null;
-  if (effectiveExpanded) {
+  if (!visuallyClosed) {
 
-    if (effectiveTab === "input") {
+    if (renderTab === "input") {
       /* FULL SCROLLABLE LIST OF ALL OPEN QUESTIONS (no one-at-a-time stepper) */
       if (regularQuestions.length === 0) {
         panelChildren = [
@@ -1903,7 +2420,7 @@ export function NativeBottomPill({
                             children: renderRowIconLinks(jsx, {
                               momentoHref: qMomentoHref,
                               momentoLabel: "Open question in Momento",
-                              threadTarget: showCrossThreadBadges ? threadTarget : null,
+                              threadTarget,
                               t3Label: "Open thread in T3",
                               onOpenThread: handleOpenThread,
                             }, "links"),
@@ -1937,40 +2454,50 @@ export function NativeBottomPill({
                               children: prompt.prompt || "",
                             }, "pt"),
                             ...(prompt.multi_select
-                              ? [jsx("div", { className: "ast-qsub", children: "Select all that apply" }, "psub")]
+                              ? [jsx("div", { className: "ast-qsub", children: "Select all that apply." }, "psub")]
                               : []),
                             ...(options.length > 0
                               ? [jsx("div", {
                                 className: "ast-qopts",
                                 role: prompt.multi_select ? "group" : "radiogroup",
+                                "aria-label": prompt.prompt || undefined,
                                 children: options.map((opt) => {
                                   const picked = promptDraft.selectedOptionIds.includes(opt.id);
                                   return jsx("button", {
                                     type: "button",
+                                    role: prompt.multi_select ? "checkbox" : "radio",
+                                    "aria-checked": picked ? "true" : "false",
                                     className: `ast-qopt${picked ? " is-picked" : ""}`,
                                     "data-t3-pill-option-id": opt.id,
-                                    "aria-pressed": picked ? "true" : "false",
                                     disabled: isSubmitting,
                                     onClick: (event) => handleOptionToggle(question, prompt, opt.id, event),
-                                    children: [
-                                      jsx("span", {
-                                        className: `ast-qind${prompt.multi_select ? " is-box" : ""}`,
-                                        "aria-hidden": "true",
-                                        children: picked ? renderCheckIcon(jsx, "chk") : null,
-                                      }, "ind"),
-                                      jsx("span", {
-                                        className: "ast-qopt-text",
-                                        children: [
-                                          jsx("span", { className: "ast-qopt-label", children: opt.label }, "lbl"),
-                                          ...(opt.recommended
-                                            ? [jsx("span", { className: "ast-qopt-rec", children: "Recommended" }, "rec")]
-                                            : []),
-                                          ...(opt.description
-                                            ? [jsx("span", { className: "ast-qopt-desc", children: opt.description }, "desc")]
-                                            : []),
-                                        ],
-                                      }, "txt"),
-                                    ],
+                                    children: jsx("span", {
+                                      className: "ast-qopt-main",
+                                      children: [
+                                        jsx("span", {
+                                          className: `ast-qind${prompt.multi_select ? " is-box" : ""}`,
+                                          "aria-hidden": "true",
+                                          children: picked ? renderCheckIcon(jsx, "chk") : null,
+                                        }, "ind"),
+                                        jsx("span", {
+                                          className: "ast-qopt-text",
+                                          children: [
+                                            jsx("span", {
+                                              className: "ast-qopt-label",
+                                              children: opt.description
+                                                ? [
+                                                  opt.label,
+                                                  jsx("span", { className: "ast-qopt-desc is-plain", children: opt.description }, "desc"),
+                                                ]
+                                                : opt.label,
+                                            }, "lbl"),
+                                            ...(opt.recommended
+                                              ? [jsx("span", { className: "ast-qopt-rec", children: "Recommended" }, "rec")]
+                                              : []),
+                                          ],
+                                        }, "txt"),
+                                      ],
+                                    }, "main"),
                                   }, opt.id);
                                 }),
                               }, "opts")]
@@ -1978,23 +2505,62 @@ export function NativeBottomPill({
                             ...(allowFreeText
                               ? [jsx("div", {
                                 className: "mo-composer",
-                                children: jsx("textarea", {
-                                  className: "mo-composer-input",
-                                  "data-t3-pill-free-text": "true",
-                                  rows: 2,
-                                  disabled: isSubmitting,
-                                  placeholder: options.length > 0
-                                    ? "Other… (Cmd/Ctrl+Enter to submit)"
-                                    : "Type your reply… (Cmd/Ctrl+Enter to submit)",
-                                  value: promptDraft.freeText,
-                                  onChange: (event) => handleFreeTextChange(question, prompt, event?.target?.value ?? ""),
-                                  onKeyDown: (event) => {
-                                    event?.stopPropagation?.();
-                                    if (event?.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                                      void handleSubmitQuestion(question, event);
-                                    }
-                                  },
-                                }, "ta"),
+                                children: [
+                                  jsx("textarea", {
+                                    className: "mo-composer-input",
+                                    "data-t3-pill-free-text": "true",
+                                    rows: 1,
+                                    disabled: isSubmitting,
+                                    "aria-label": prompt.prompt ? `Reply for ${prompt.prompt}` : "Reply",
+                                    placeholder: options.length === 0
+                                      ? "Type a reply... (Shift+Enter for new line)"
+                                      : prompt.multi_select
+                                        ? "Add another... (Shift+Enter for new line)"
+                                        : "Other... (Shift+Enter for new line)",
+                                    value: promptDraft.freeText,
+                                    onChange: (event) => handleFreeTextChange(question, prompt, event?.target?.value ?? ""),
+                                    onKeyDown: (event) => {
+                                      event?.stopPropagation?.();
+                                      if (event?.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                                        void handleSubmitQuestion(question, event);
+                                      }
+                                    },
+                                  }, "ta"),
+                                  jsx("div", {
+                                    className: "mo-composer-toolbar",
+                                    children: [
+                                      jsx("div", {
+                                        className: "mo-composer-tools-left",
+                                        children: jsx("button", {
+                                          type: "button",
+                                          className: "mo-composer-icon-btn mo-composer-attach-btn",
+                                          "data-t3-composer-attach": "true",
+                                          "aria-label": "Attach file",
+                                          title: "Attach file",
+                                          disabled: isSubmitting,
+                                          onClick: (event) => { stopEvent(event); },
+                                          children: renderPaperclipIcon(jsx, "clip"),
+                                        }, "attach"),
+                                      }, "left"),
+                                      jsx("div", {
+                                        className: "mo-composer-tools-right",
+                                        children: context.voiceSupported !== false
+                                          ? jsx("button", {
+                                            type: "button",
+                                            className: "mo-composer-icon-btn mo-composer-voice-btn",
+                                            "data-t3-composer-voice": "true",
+                                            "aria-label": "Voice input",
+                                            title: "Voice input",
+                                            disabled: isSubmitting,
+                                            onMouseDown: (event) => { event?.preventDefault?.(); },
+                                            onClick: (event) => { stopEvent(event); },
+                                            children: renderComposerMicIcon(jsx, "mic"),
+                                          }, "voice")
+                                          : null,
+                                      }, "right"),
+                                    ],
+                                  }, "toolbar"),
+                                ],
                               }, "composer")]
                               : []),
                           ],
@@ -2034,7 +2600,7 @@ export function NativeBottomPill({
           }, "qlist"),
         ];
       }
-    } else if (effectiveTab === "approval") {
+    } else if (renderTab === "approval") {
       const hostItems = Array.isArray(hostApprovals) ? hostApprovals : EMPTY_LIST;
       if (hostItems.length === 0 && momentoApprovals.length === 0) {
         panelChildren = [
@@ -2060,11 +2626,21 @@ export function NativeBottomPill({
                     const unavailable = item.canRespond === false;
                     const controlsDisabled = busy || unavailable;
                     const actions = resolveHostApprovalActions(item);
-                    const supportsDecline = actions.some((act) => act.decision === "decline");
+                    const showDenyReasonInput = Boolean(item.supportsFeedback) && !unavailable;
                     const reasonVal = approvalReasonsById[key] ?? "";
                     const details = extractHostApprovalDetails(item);
                     const itemProject = item.projectKey ?? projectKey ?? null;
-                    const itemThreadTitle = item.threadTitle ?? (item.chatKey ? threadTitles?.[item.chatKey] : null) ?? null;
+                    const rawProjectName = typeof item.projectName === "string" && item.projectName.trim()
+                      ? item.projectName.trim()
+                      : null;
+                    const fullProjectLabel = rawProjectName || itemProject || null;
+                    const displayProjectLabel = rawProjectName && rawProjectName !== itemProject
+                      ? rawProjectName
+                      : formatShortProject(itemProject ?? rawProjectName);
+                    const rawThreadTitle = item.threadTitle ?? (item.chatKey ? threadTitles?.[item.chatKey] : null) ?? null;
+                    const itemThreadTitle = typeof rawThreadTitle === "string" && rawThreadTitle.trim() && !isOpaqueThreadId(rawThreadTitle)
+                      ? rawThreadTitle.trim()
+                      : null;
                     const hostTarget = item.chatKey || item.threadId
                       ? { ...(item.chatKey ? { chatKey: item.chatKey } : {}), ...(item.threadId ? { threadId: item.threadId } : {}) }
                       : null;
@@ -2078,22 +2654,42 @@ export function NativeBottomPill({
                     const visibleTitleText = !isGenericTitle ? rawTitle : "";
                     const titleScan = visibleTitleText ? scanHiddenChars(visibleTitleText) : null;
                     const appNameScan = item.appName ? scanHiddenChars(item.appName) : null;
+                    const projectNameScan = displayProjectLabel ? scanHiddenChars(displayProjectLabel) : null;
+                    const projectTooltipScan = fullProjectLabel ? scanHiddenChars(fullProjectLabel) : null;
+                    const threadTitleScan = itemThreadTitle ? scanHiddenChars(itemThreadTitle) : null;
                     const detailScan = item.detail && !isDuplicateDetail ? scanHiddenChars(item.detail) : null;
                     const reasonScan = item.reason ? scanHiddenChars(item.reason) : null;
                     const commandScan = item.command ? scanHiddenChars(item.command) : null;
+                    const renderedActions = actions.map((act) => {
+                      const displayLabel = act.scope && !act.label.toLowerCase().includes(act.scope.toLowerCase())
+                        ? `${act.label} (${act.scope})`
+                        : act.label;
+                      const labelScan = scanHiddenChars(displayLabel);
+                      const rawBtnTitle = act.scope && act.warning
+                        ? `Scope: ${act.scope} - ${act.warning}`
+                        : act.scope
+                          ? `Scope: ${act.scope}`
+                          : act.warning ?? null;
+                      const btnTitleScan = rawBtnTitle ? scanHiddenChars(rawBtnTitle) : null;
+                      return { act, labelScan, btnTitleScan };
+                    });
                     const optionWarnings = actions
                       .filter((act) => act.warning)
                       .map((act) => ({
                         decision: act.decision,
-                        label: act.label,
+                        labelScan: scanHiddenChars(act.label),
                         scan: scanHiddenChars(act.warning),
                       }));
                     const hasHiddenChars = Boolean(titleScan?.hasHiddenChars)
                       || Boolean(appNameScan?.hasHiddenChars)
+                      || Boolean(projectNameScan?.hasHiddenChars)
+                      || Boolean(projectTooltipScan?.hasHiddenChars)
+                      || Boolean(threadTitleScan?.hasHiddenChars)
                       || Boolean(detailScan?.hasHiddenChars)
                       || Boolean(reasonScan?.hasHiddenChars)
                       || Boolean(commandScan?.hasHiddenChars)
-                      || optionWarnings.some((w) => w.scan.hasHiddenChars);
+                      || renderedActions.some((entry) => entry.labelScan.hasHiddenChars || Boolean(entry.btnTitleScan?.hasHiddenChars))
+                      || optionWarnings.some((w) => w.scan.hasHiddenChars || w.labelScan.hasHiddenChars);
 
                     return jsx("div", {
                       className: "ast-qview mo-ap-card mo-host-ap-card",
@@ -2124,7 +2720,7 @@ export function NativeBottomPill({
                                       : []),
                                   ],
                                 }, "title"),
-                                ...(showCrossThreadBadges && hostTarget
+                                ...(hostTarget
                                   ? [jsx("span", {
                                     className: "ast-qmeta-links",
                                     children: renderRowIconLinks(jsx, {
@@ -2138,8 +2734,12 @@ export function NativeBottomPill({
                             }, "row"),
                             renderMetaProjectLine(jsx, {
                               projectKey: itemProject,
+                              projectName: rawProjectName,
                               iconUrl: item.projectIconUrl ?? resolveProjectIconUrl(itemProject),
                               threadTitle: itemThreadTitle,
+                              projectNameScan,
+                              projectTooltipScan,
+                              threadTitleScan,
                               className: "mo-host-ap-meta-line",
                             }, "meta-line"),
                           ],
@@ -2199,15 +2799,24 @@ export function NativeBottomPill({
                                 children: "Contains hidden or control characters. Inspect carefully before approving.",
                               }, "hc-warn")]
                               : []),
-                            ...optionWarnings.map(({ decision, label, scan }) => jsx("div", {
-                              className: "mo-host-ap-warning",
-                              role: "note",
-                              "data-t3-approval-warning-for": decision,
-                              children: scan.hasHiddenChars
-                                ? [`${label}: `, ...renderScannedText(jsx, scan)]
-                                : `${label}: ${scannedTextToPlainString(scan)}`,
-                            }, `warn-${decision}`)),
-                            ...(supportsDecline && !unavailable
+                            ...optionWarnings.map(({ decision, labelScan, scan }) => {
+                              const labelNodes = renderScannedText(jsx, labelScan);
+                              const warnNodes = renderScannedText(jsx, scan);
+                              const children = labelScan.hasHiddenChars || scan.hasHiddenChars
+                                ? [
+                                  ...(Array.isArray(labelNodes) ? labelNodes : [labelNodes]),
+                                  ": ",
+                                  ...(Array.isArray(warnNodes) ? warnNodes : [warnNodes]),
+                                ]
+                                : `${scannedTextToPlainString(labelScan)}: ${scannedTextToPlainString(scan)}`;
+                              return jsx("div", {
+                                className: "mo-host-ap-warning",
+                                role: "note",
+                                "data-t3-approval-warning-for": decision,
+                                children,
+                              }, `warn-${decision}`);
+                            }),
+                            ...(showDenyReasonInput
                               ? [jsx("div", {
                                 className: "mo-ap-note-wrap",
                                 children: jsx("input", {
@@ -2239,29 +2848,21 @@ export function NativeBottomPill({
                               : []),
                             jsx("div", {
                               className: "ast-qfoot-btns",
-                              children: actions.map((act) => {
+                              children: renderedActions.map(({ act, labelScan, btnTitleScan }) => {
                                 const btnClass = act.variant === "primary"
                                   ? "ast-btn is-primary"
                                   : act.variant === "danger"
                                     ? "ast-btn is-danger"
                                     : "ast-btn";
-                                const displayLabel = act.scope && !act.label.toLowerCase().includes(act.scope.toLowerCase())
-                                  ? `${act.label} (${act.scope})`
-                                  : act.label;
-                                const btnTitle = act.scope && act.warning
-                                  ? `Scope: ${act.scope} - ${act.warning}`
-                                  : act.scope
-                                    ? `Scope: ${act.scope}`
-                                    : act.warning ?? undefined;
                                 return jsx("button", {
                                   type: "button",
                                   className: btnClass,
                                   "data-t3-approval-decision": act.decision,
                                   "data-t3-approval-scope": act.scope ?? undefined,
-                                  title: btnTitle,
+                                  title: btnTitleScan ? scannedTextToPlainString(btnTitleScan) : undefined,
                                   disabled: controlsDisabled,
                                   onClick: (event) => void handleHostApprovalClick(item, act.decision, event),
-                                  children: displayLabel,
+                                  children: renderScannedText(jsx, labelScan),
                                 }, act.decision);
                               }),
                             }, "btns"),
@@ -2279,8 +2880,8 @@ export function NativeBottomPill({
                 const approveOption = resolvedOptions?.approveOption ?? null;
                 const denyOption = resolvedOptions?.denyOption ?? null;
                 const approveLabel = approveOption?.label || "Approve";
-                const denyLabel = denyOption?.label || "Deny";
-                const details = extractApprovalDetails(q.approval);
+                const denyLabel = denyOption?.label || (q.approval ? "Decline" : "Deny");
+                const details = extractApprovalDetails(q.approval, q.asked_by);
                 const durationControl = getDurationControl(q.approval);
                 const durationSpec = durationControl ? resolveDurationControlSpec(durationControl) : null;
                 const selectedDurationSecs = durationSpec
@@ -2298,7 +2899,11 @@ export function NativeBottomPill({
                 const binaryPromptText = !q.approval && typeof q.prompts?.[0]?.prompt === "string" && q.prompts[0].prompt.trim()
                   ? q.prompts[0].prompt.trim()
                   : "";
+                const cardTitle = q.approval?.title || q.title || "Approval required";
                 const summaryText = q.approval?.summary || q.context || "";
+                const approvalReasonText = typeof q.approval?.reason === "string" && q.approval.reason.trim()
+                  ? q.approval.reason.trim()
+                  : "";
                 const optionDescriptions = !q.approval
                   ? [
                     ...(approveOption?.description ? [{ label: approveLabel, description: approveOption.description }] : []),
@@ -2310,6 +2915,12 @@ export function NativeBottomPill({
                 const qThreadTarget = resolveQuestionThreadTarget(q);
                 const qMomentoHref = buildCanonicalQuestionUrl(momentoOrigin, q.id);
                 const actionBadge = q.approval?.action ? formatActionBadge(q.approval.action) : "Approval";
+                const scopeLabel = q.approval
+                  ? formatGrantScope(q.approval.grant_scope ?? q.approval.scope)
+                  : null;
+                const expiry = q.approval
+                  ? formatExpiryCountdown(q.approval.expires_at ?? q.approval.expiry, nowMs)
+                  : null;
 
                 return jsx("div", {
                   className: "ast-qview mo-ap-card",
@@ -2324,15 +2935,15 @@ export function NativeBottomPill({
                           children: [
                             jsx("span", {
                               className: "ast-qmeta-title",
-                              title: q.title || "Approval required",
-                              children: jsx("span", { className: "mo-ap-badge is-action", children: actionBadge }, "badge"),
+                              title: cardTitle,
+                              children: cardTitle,
                             }, "title"),
                             jsx("span", {
                               className: "ast-qmeta-links",
                               children: renderRowIconLinks(jsx, {
                                 momentoHref: qMomentoHref,
                                 momentoLabel: "Open approval in Momento",
-                                threadTarget: showCrossThreadBadges ? qThreadTarget : null,
+                                threadTarget: qThreadTarget,
                                 t3Label: "Open thread in T3",
                                 onOpenThread: handleOpenThread,
                               }, "links"),
@@ -2350,12 +2961,33 @@ export function NativeBottomPill({
                     jsx("div", {
                       className: "ast-qbody mo-ap-body",
                       children: [
+                        ...(q.approval
+                          ? [jsx("div", {
+                            className: "mo-ap-badges",
+                            children: [
+                              jsx("span", { className: "mo-ap-badge is-action", children: actionBadge }, "action"),
+                              ...(scopeLabel
+                                ? [jsx("span", { className: "mo-ap-badge", "data-ap-scope": "1", children: scopeLabel }, "scope")]
+                                : []),
+                              ...(expiry
+                                ? [jsx("span", {
+                                  className: `mo-ap-expiry${expiry.expired ? " is-expired" : expiry.urgent ? " is-urgent" : ""}`,
+                                  "data-ap-expiry": "1",
+                                  children: expiry.label,
+                                }, "expiry")]
+                                : []),
+                            ],
+                          }, "badges")]
+                          : []),
                         jsx("div", {
                           className: "mo-ap-heading",
                           children: [
-                            jsx("div", { className: "mo-ap-title", children: q.title || "Approval required" }, "t"),
+                            jsx("div", { className: "mo-ap-title", children: cardTitle }, "t"),
                             ...(summaryText
                               ? [jsx("div", { className: "mo-ap-summary", children: summaryText }, "s")]
+                              : []),
+                            ...(approvalReasonText
+                              ? [jsx("div", { className: "mo-ap-reason", children: approvalReasonText }, "r")]
                               : []),
                             ...(binaryPromptText
                               ? [jsx("div", {
@@ -2498,7 +3130,7 @@ export function NativeBottomPill({
                             className: "mo-ap-input",
                             "data-t3-approval-reason": q.id,
                             disabled: busy,
-                            placeholder: "Optional reason…",
+                            placeholder: "Optional note or reason...",
                             value: reasonVal,
                             onChange: (event) => {
                               const val = event?.target?.value ?? "";
@@ -2526,7 +3158,7 @@ export function NativeBottomPill({
                             type: "button",
                             className: "ast-btn is-primary",
                             "data-t3-momento-decision": "approved",
-                            disabled: busy || Boolean(durationError),
+                            disabled: busy || Boolean(expiry?.expired) || Boolean(durationError),
                             onClick: (event) => void handleMomentoApprovalClick(q, "approved", event),
                             children: approveLabel,
                           }, "approve"),
@@ -2540,7 +3172,7 @@ export function NativeBottomPill({
           }, "approvals-list"),
         ];
       }
-    } else if (effectiveTab === "own") {
+    } else if (renderTab === "own") {
       if (activeTasks.length === 0) {
         panelChildren = [
           ...(staleBanner ? [staleBanner] : []),
@@ -2551,6 +3183,7 @@ export function NativeBottomPill({
         const segments = buildPlanSegments(doneCount, activeTasks.length, primaryTask?.progress);
         const primaryProj = primaryTask?.project_key ?? primaryTask?.project ?? projectKey ?? null;
         const headerMomentoHref = buildCanonicalIssueUrl(momentoOrigin, primaryProj, primaryTask?.id);
+        const headerThreadTarget = resolveIssueThreadTarget(primaryTask, context);
         panelChildren = [
           ...(staleBanner ? [staleBanner] : []),
           jsx("div", {
@@ -2559,12 +3192,14 @@ export function NativeBottomPill({
               renderModelIcon(jsx, { model: primaryTask?.model, provider: primaryTask?.provider, size: 14, className: "ast-head-ico" }, "ico"),
               jsx("span", { className: "ast-head-title", title: headAgentLabel, children: headAgentLabel }, "title"),
               jsx("span", { className: "n", children: `${activeTasks.length} active` }, "n"),
-              ...(headerMomentoHref
+              ...(headerMomentoHref || headerThreadTarget
                 ? [jsx("span", {
                   className: "ast-qmeta-links",
                   children: renderRowIconLinks(jsx, {
                     momentoHref: headerMomentoHref,
                     momentoLabel: "Open in Momento",
+                    threadTarget: headerThreadTarget,
+                    t3Label: "Open thread in T3",
                     onOpenThread: handleOpenThread,
                   }, "hlinks"),
                 }, "links")]
@@ -2585,8 +3220,10 @@ export function NativeBottomPill({
               const isFirst = idx === 0;
               const isLast = idx === activeTasks.length - 1;
               const issueProj = issue.project_key ?? issue.project ?? projectKey ?? null;
-              const elapsed = formatElapsedClock(issue.started_at ?? issue.updated_at);
+              const elapsed = formatElapsedClock(issue.started_at ?? issue.updated_at, nowMs);
               const issueHref = buildCanonicalIssueUrl(momentoOrigin, issueProj, issue.id);
+              const issueThreadTarget = resolveIssueThreadTarget(issue, context);
+              const issueThreadTitle = resolveIssueThreadLabel(issue, threadTitles, context.threadTitle);
               return jsx("li", {
                 className: "ast-step-item",
                 "data-t3-pill-issue-id": issue.id,
@@ -2616,21 +3253,21 @@ export function NativeBottomPill({
                           className: "ast-step-text",
                           children: [
                             jsx("span", { className: "lbl", title: issue.title || issue.id, children: issue.title || issue.id }, "lbl"),
-                            ...(showCrossThreadBadges && issueProj
-                              ? [renderMetaProjectLine(jsx, {
-                                projectKey: issueProj,
-                                iconUrl: resolveProjectIconUrl(issueProj),
-                                extraMeta: issue.id,
-                                className: "ast-step-meta-line",
-                              }, "meta")]
-                              : []),
+                            renderMetaProjectLine(jsx, {
+                              projectKey: issueProj,
+                              iconUrl: resolveProjectIconUrl(issueProj),
+                              threadTitle: issueThreadTitle,
+                              className: "ast-step-meta-line",
+                            }, "meta"),
                           ],
                         }, "txt"),
                         ...(elapsed ? [jsx("time", { children: elapsed }, "time")] : []),
-                        ...(issueHref
+                        ...(issueHref || issueThreadTarget
                           ? [renderRowIconLinks(jsx, {
                             momentoHref: issueHref,
                             momentoLabel: `Open ${issue.id} in Momento`,
+                            threadTarget: issueThreadTarget,
+                            t3Label: "Open thread in T3",
                             onOpenThread: handleOpenThread,
                           }, "ilinks")]
                           : []),
@@ -2698,8 +3335,9 @@ export function NativeBottomPill({
             children: waitingTasks.map((issue) => {
               const issueProj = issue.project_key ?? issue.project ?? projectKey ?? null;
               const bars = waitingBarsForProgress(issue.progress);
-              const elapsed = formatElapsedClock(issue.started_at ?? issue.updated_at);
               const issueHref = buildCanonicalIssueUrl(momentoOrigin, issueProj, issue.id);
+              const issueThreadTarget = resolveIssueThreadTarget(issue, context);
+              const issueThreadTitle = resolveIssueThreadLabel(issue, threadTitles, context.threadTitle);
               return jsx("div", {
                 className: "ast-row",
                 "data-t3-pill-issue-id": issue.id,
@@ -2716,7 +3354,7 @@ export function NativeBottomPill({
                       renderMetaProjectLine(jsx, {
                         projectKey: issueProj,
                         iconUrl: resolveProjectIconUrl(issueProj),
-                        extraMeta: issue.id,
+                        threadTitle: issueThreadTitle,
                       }, "meta"),
                     ],
                   }, "main"),
@@ -2725,11 +3363,12 @@ export function NativeBottomPill({
                     "aria-hidden": "true",
                     children: bars.map((on, idx) => jsx("i", { className: on ? "on" : undefined }, `b-${idx}`)),
                   }, "bars"),
-                  ...(elapsed ? [jsx("time", { children: elapsed }, "time")] : []),
-                  ...(issueHref
+                  ...(issueHref || issueThreadTarget
                     ? [renderRowIconLinks(jsx, {
                       momentoHref: issueHref,
                       momentoLabel: `Open ${issue.id} in Momento`,
+                      threadTarget: issueThreadTarget,
+                      t3Label: "Open thread in T3",
                       onOpenThread: handleOpenThread,
                     }, "links")]
                     : []),
@@ -2762,8 +3401,6 @@ export function NativeBottomPill({
   const hasInput = !isMomentoUnavailable && questionCount > 0;
   const hasApproval = approvalCount > 0;
   const hasExtra = hasWaiting || hasInput || hasApproval;
-  const visuallyClosed = !effectiveExpanded;
-  const renderTab = effectiveExpanded ? effectiveTab : null;
 
   const tabItems = [];
   if (hasRunning) {
@@ -2924,16 +3561,18 @@ export function NativeBottomPill({
     onKeyDown: handleContainerKeyDown,
     onKeyUp: handleContainerStopPropagation,
     children: jsx("div", {
-      className: `ast-shell${visuallyClosed ? " is-closed" : ""}${!visuallyClosed && isWideTab ? " is-wide" : ""}`,
+      ref: shellRef,
+      className: `ast-shell${visuallyClosed ? " is-closed" : ""}${isHeightAnim ? " is-height-anim" : ""}${!effectiveExpanded && holdOpen ? " is-collapsing" : ""}${!visuallyClosed && renderIsWide ? " is-wide" : ""}`,
       children: [
-        ...(!effectiveExpanded && staleBanner ? [staleBanner] : []),
-        ...(effectiveExpanded
+        ...(visuallyClosed && staleBanner ? [staleBanner] : []),
+        ...(!visuallyClosed
           ? [jsx("div", {
-            className: `ast-panel${isWideTab ? " is-qview" : " is-fixed-h"} is-fade`,
+            className: `ast-panel${renderIsWide ? " is-qview" : " is-fixed-h"} is-fade`,
             role: "region",
             "aria-label": panelAriaLabel,
+            "aria-hidden": !effectiveExpanded && holdOpen ? "true" : undefined,
             "data-t3-pill-popover": "true",
-            "data-t3-pill-active-tab": effectiveTab,
+            "data-t3-pill-active-tab": renderTab,
             children: panelChildren,
           }, "pill-panel")]
           : []),

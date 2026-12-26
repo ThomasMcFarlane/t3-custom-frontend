@@ -21,9 +21,14 @@ import {
 import {
   DEFAULT_DURATION_STOPS_SECS,
   NativeBottomPill,
+  buildCanonicalIssueUrl,
   clearSharedMomentoApiClients,
+  formatActionBadge,
   formatDurationInput,
   formatDurationLabel,
+  formatElapsedClock,
+  formatExpiryCountdown,
+  formatGrantScope,
   nearestStopIndex,
   parseCustomDurationInput,
   resolveDurationControlSpec,
@@ -1235,8 +1240,13 @@ test("mo-lsmwj9 R1 fixes: stale refresh cannot resurrect answered question, sele
   const detailsText = JSON.stringify(detailsNode);
   assert.match(detailsText, /prod-db/);
   assert.match(detailsText, /hq0/);
-  assert.match(detailsText, /thread_tree/);
-  assert.match(detailsText, /1d/);
+  assert.doesNotMatch(detailsText, /thread_tree/, "Scope belongs in .mo-ap-badges, not extra <dl> rows");
+  const scopeBadge = findOne(apprTree, (n) => n.props?.["data-ap-scope"] === "1");
+  assert.equal(scopeBadge?.props?.children, "Thread tree");
+  const expiryBadge = findOne(apprTree, (n) => n.props?.["data-ap-expiry"] === "1");
+  assert.ok(expiryBadge, "expiry countdown badge must render");
+  const durBadge = findOne(apprTree, (n) => n.props?.["data-t3-duration-badge"] === "qa-1");
+  assert.equal(durBadge?.props?.children, "24 hr");
   host3.cleanup();
 });
 
@@ -2597,4 +2607,276 @@ test("mo-h1d9zw: 1:1 Momento visual parity (inline SVG icons, zero innerHTML, co
   assert.ok(findOne(hcCard, (n) => n.props?.["data-hidden-char"] === "U+200B"), "hidden-char badge must highlight U+200B");
 
   host.cleanup();
+});
+
+test("mo-h1d9zw R2 fixes (findings 2-8): canonical /p/ URLs, hidden-char scan on labels/project/thread, --ast-fill & light-on-dark-OS CSS, height animation, layout parity, and supportsFeedback gating", async () => {
+  // Finding 2: canonical Momento issue URLs use /p/<owner>%2F<repo>/issues/<id> (never /projects/...)
+  assert.equal(
+    buildCanonicalIssueUrl("https://momento.dynacom.dev", "ThomasMcFarlane/t3-infinity", "mo-h1d9zw"),
+    "https://momento.dynacom.dev/p/ThomasMcFarlane%2Ft3-infinity/issues/mo-h1d9zw",
+  );
+  assert.equal(
+    buildCanonicalIssueUrl("https://momento.dynacom.dev/", "DynacomSolutions/Momento", "mo-123"),
+    "https://momento.dynacom.dev/p/DynacomSolutions%2FMomento/issues/mo-123",
+  );
+
+  // Helper formatters match original Momento verbatim
+  assert.equal(formatActionBadge("ssh_lease"), "SSH lease");
+  assert.equal(formatGrantScope("same_thread"), "Same thread");
+  assert.equal(formatGrantScope("one_shot"), "One-shot");
+  assert.equal(formatGrantScope("thread_tree"), "Thread tree");
+  const baseNow = Date.parse("2026-12-26T12:00:00Z");
+  assert.equal(formatElapsedClock("2026-12-26T11:56:48Z", baseNow), "3m 12s");
+  assert.equal(formatElapsedClock("2026-12-26T11:59:15Z", baseNow), "45s");
+  const expLive = formatExpiryCountdown("2026-12-26T12:01:30Z", baseNow);
+  assert.equal(expLive.label, "Expires in 1m 30s");
+  assert.equal(expLive.urgent, true);
+  assert.equal(expLive.expired, false);
+  const expPast = formatExpiryCountdown("2026-12-26T11:59:00Z", baseNow);
+  assert.equal(expPast.label, "Expired");
+  assert.equal(expPast.expired, true);
+
+  // Findings 4, 5, 6, 8: CSS checks (no prefers-color-scheme override, --ast-fill uses --accent not --popover, height animation, prompt weight 450)
+  const cssPath = path.join(__dirname, "..", "src", "native-bottom-pill.css");
+  const cssText = fs.readFileSync(cssPath, "utf8");
+  assert.doesNotMatch(cssText, /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)/, "CSS must NEVER override light T3 on dark OS via prefers-color-scheme");
+  assert.match(cssText, /--ast-fill:\s*var\(--bg-hover,\s*var\(--accent,/);
+  assert.doesNotMatch(cssText, /--ast-fill:[^\n;]*--popover/, "--ast-fill must NOT fall through to --popover");
+  assert.match(cssText, /\.ast-shell\.is-height-anim/);
+  assert.match(cssText, /\.ast-shell\.is-collapsing\s*>\s*\.ast-panel/);
+  assert.match(cssText, /\.ast-qtitle[\s\S]*?font-weight:\s*450;/);
+
+  // Findings 2, 3, 6, 7: Render NativeBottomPill in thread scope and verify every tab
+  const host = makeStatefulReact();
+  let answerCalls = 0;
+  const fakeClient = {
+    async listQuestions() { return []; },
+    async listIssues() { return []; },
+    startLiveUpdates() { return () => {}; },
+    async answerQuestion() { answerCalls += 1; return { ok: true }; },
+    async dismissQuestion() { return { ok: true }; },
+  };
+  const hostApprovalsStore = createHostApprovalsStore();
+  hostApprovalsStore.publishThreadApprovals(
+    "hq0:t-r2",
+    [
+      serialiseHostApproval(
+        {
+          requestId: "req-bidi",
+          requestKind: "command",
+          detail: "echo ok",
+          supportsFeedback: false,
+          options: [
+            { decision: "accept", label: "Allow" },
+            { decision: "decline", label: "De\u202Eny\u200B" },
+          ],
+          responseCapability: "live",
+        },
+        {
+          chatKey: "hq0:t-r2",
+          environmentId: "hq0",
+          threadId: "t-r2",
+          projectName: "Repo\u200BName",
+          threadTitle: "Thread\u202ETitle",
+          canOperate: true,
+        },
+      ),
+    ],
+    async () => ({ _tag: "Success" }),
+    "owner-r2",
+  );
+
+  const nowIsoMinus3m12s = new Date(Date.now() - (3 * 60 + 12) * 1000).toISOString();
+  const futureExpiry = new Date(Date.now() + 90_000).toISOString();
+  const expiredExpiry = new Date(Date.now() - 30_000).toISOString();
+
+  const initialIssues = [
+    {
+      id: "mo-act-r2",
+      title: "Implement parity",
+      status: "in_progress",
+      project: "ThomasMcFarlane/t3-infinity",
+      thread_key: "hq0:t-r2",
+      lease_thread_link: "t3-thread://v2/hq0/t-r2",
+      started_at: nowIsoMinus3m12s,
+      provider: "claude",
+      model: "claude-opus-4-6",
+    },
+    {
+      id: "mo-wait-r2",
+      title: "Await review",
+      status: "blocked_on_owner",
+      project: "ThomasMcFarlane/t3-infinity",
+      thread_key: "hq0:t-r2",
+      lease_thread_link: "t3-thread://v2/hq0/t-r2",
+      started_at: nowIsoMinus3m12s,
+      provider: "gemini",
+      model: "gemini-4-neon",
+    },
+  ];
+  const initialQuestions = [
+    {
+      id: "q-r2-1",
+      title: "Layout check",
+      status: "open",
+      project: "ThomasMcFarlane/t3-infinity",
+      thread_key: "hq0:t-r2",
+      prompts: [
+        {
+          id: "p-r2-1",
+          prompt: "Which strategy should we ship?",
+          options: [
+            { id: "opt-rec", label: "Direct port", description: "Matches Momento verbatim", recommended: true },
+            { id: "opt-alt", label: "Hybrid", description: "Partial reuse" },
+          ],
+          allow_free_text: true,
+        },
+      ],
+    },
+    {
+      id: "qa-live-r2",
+      title: "SSH lease on prod-db",
+      status: "open",
+      project: "ThomasMcFarlane/t3-infinity",
+      thread_key: "hq0:t-r2",
+      asked_by: "claude-opus-4-6",
+      approval: {
+        action: "ssh_lease",
+        title: "SSH lease on prod-db",
+        summary: "Inspect replication lag",
+        reason: "Read-only diagnostic session",
+        grant_scope: "same_thread",
+        expires_at: futureExpiry,
+        subject: { node: "hq0" },
+        target: { host: "prod-db" },
+        controls: [{ id: "dur", type: "duration_select", label: "Lease duration", requested_secs: 1800, min_secs: 300, max_secs: 7200, allow_custom: true }],
+      },
+    },
+    {
+      id: "qa-expired-r2",
+      title: "Expired SSH lease",
+      status: "open",
+      project: "ThomasMcFarlane/t3-infinity",
+      thread_key: "hq0:t-r2",
+      approval: {
+        action: "ssh_lease",
+        title: "Expired SSH lease",
+        grant_scope: "one_shot",
+        expires_at: expiredExpiry,
+        target: { host: "eu3" },
+        controls: [],
+      },
+    },
+  ];
+
+  const hosts = [host];
+  const renderPill = (overrides = {}) => {
+    const localHost = makeStatefulReact();
+    hosts.push(localHost);
+    localHost.reset();
+    const tree = NativeBottomPill({
+      React: localHost.React,
+      jsx,
+      momentoOrigin: "https://momento.dynacom.dev",
+      apiClient: fakeClient,
+      hostApprovalsStore,
+      context: {
+        chatKey: "hq0:t-r2",
+        threadId: "t-r2",
+        environmentId: "hq0",
+        scope: "thread",
+        projectKey: "ThomasMcFarlane/t3-infinity",
+        threadTitle: "Fix R2 parity",
+        threadTitles: { "hq0:t-r2": "Fix R2 parity" },
+      },
+      initialIssues,
+      initialQuestions,
+      disableLiveUpdates: true,
+      ...overrides,
+    });
+    localHost.flush();
+    return tree;
+  };
+
+  // A. Questions tab: description nested inside .ast-qopt-label, Recommended sibling in .ast-qopt-text, attach + mic buttons, T3 link in thread scope
+  const qTree = renderPill({ initialExpanded: true, initialTab: "input" });
+  const recOpt = findOne(qTree, (n) => n.props?.["data-t3-pill-option-id"] === "opt-rec");
+  assert.ok(recOpt);
+  assert.equal(recOpt.props.role, "radio");
+  const optText = findOne(recOpt, (n) => n.props?.className === "ast-qopt-text");
+  const optLabel = findOne(optText, (n) => n.props?.className === "ast-qopt-label");
+  assert.ok(findOne(optLabel, (n) => n.props?.className?.includes("ast-qopt-desc")), "option description MUST live inside .ast-qopt-label (under label)");
+  assert.ok(findOne(optText, (n) => n.props?.className === "ast-qopt-rec"), "Recommended badge MUST be sibling inside .ast-qopt-text");
+  assert.equal(findOne(optLabel, (n) => n.props?.className === "ast-qopt-rec"), null, "Recommended badge must not be inside .ast-qopt-label");
+  assert.ok(findOne(qTree, (n) => n.props?.["data-t3-composer-attach"] === "true"), "Question composer must include attach button");
+  assert.ok(findOne(qTree, (n) => n.props?.["data-t3-composer-voice"] === "true"), "Question composer must include mic button");
+  assert.ok(findOne(qTree, (n) => n.props?.["data-t3-pill-open-thread"] === "true"), "T3 thread link must render in thread scope");
+
+  // B. Approvals tab:
+  const apprTree = renderPill({ initialExpanded: true, initialTab: "approval" });
+  // Finding 3: hidden chars scanned on button label, projectName, and threadTitle
+  const bidiCard = findOne(apprTree, (n) => n.props?.["data-t3-host-approval-id"] === "req-bidi");
+  assert.ok(bidiCard);
+  assert.ok(findOne(bidiCard, (n) => n.props?.className?.includes("mo-host-ap-hidden-warning")), "hidden-char alert must fire for label/project/thread");
+  const declineBtn = findOne(bidiCard, (n) => n.props?.["data-t3-approval-decision"] === "decline");
+  assert.ok(findOne(declineBtn, (n) => n.props?.["data-hidden-char"] === "U+202E"), "button label must visibly flag U+202E");
+  assert.ok(findOne(declineBtn, (n) => n.props?.["data-hidden-char"] === "U+200B"), "button label must visibly flag U+200B");
+  const projectNameSpan = findOne(bidiCard, (n) => n.props?.className === "ast-meta-project-name");
+  assert.ok(findOne(projectNameSpan, (n) => n.props?.["data-hidden-char"] === "U+200B"), "projectName must be scanned for hidden chars");
+  const threadNameSpan = findOne(bidiCard, (n) => n.props?.className?.includes("mo-host-ap-thread"));
+  assert.ok(findOne(threadNameSpan, (n) => n.props?.["data-hidden-char"] === "U+202E"), "threadTitle must be scanned for hidden chars");
+  // Finding 7: supportsFeedback === false hides deny-reason box even with decline option present
+  assert.equal(findOne(bidiCard, (n) => n.props?.["data-t3-approval-reason"] === "req-bidi"), null, "deny-reason input must be gated on supportsFeedback");
+  // Finding 6: T3 thread link renders in thread scope on HostApprovalCard
+  assert.ok(findOne(bidiCard, (n) => n.props?.["data-t3-pill-open-thread"] === "true"), "HostApprovalCard must show T3 thread link in thread scope");
+
+  // Finding 6: Momento live SSH approval card
+  const liveCard = findOne(apprTree, (n) => n.props?.["data-t3-momento-approval-id"] === "qa-live-r2");
+  assert.ok(liveCard);
+  const metaTitle = findOne(liveCard, (n) => n.props?.className === "ast-qmeta-title");
+  assert.equal(metaTitle?.props?.children, "SSH lease on prod-db", "header title must show card title, not badge");
+  const actionBadge = findOne(liveCard, (n) => n.props?.className === "mo-ap-badge is-action");
+  assert.equal(actionBadge?.props?.children, "SSH lease");
+  const scopeBadge = findOne(liveCard, (n) => n.props?.["data-ap-scope"] === "1");
+  assert.equal(scopeBadge?.props?.children, "Same thread");
+  const expiryBadge = findOne(liveCard, (n) => n.props?.["data-ap-expiry"] === "1");
+  assert.match(String(expiryBadge?.props?.children ?? ""), /^Expires in /);
+  const dlNode = findOne(liveCard, (n) => n.props?.["data-t3-approval-details"] === "true");
+  const dlLabels = dlNode.props.children.map((row) => row.props.children[0].props.children);
+  assert.deepEqual(dlLabels, ["Asked by", "Node", "Host"], "metadata <dl> must NOT include extra Action/Scope/Duration/Expires rows");
+  assert.ok(findOne(liveCard, (n) => n.props?.["data-t3-duration-slider"] === "qa-live-r2"), "mo-2qrref slider preserved");
+  assert.ok(findOne(liveCard, (n) => n.props?.["data-t3-duration-input"] === "qa-live-r2"), "mo-2qrref custom input preserved");
+  assert.ok(findOne(liveCard, (n) => n.props?.["data-t3-pill-open-thread"] === "true"), "Momento approval shows T3 link in thread scope");
+
+  // Finding 6: Expired Momento approval disables Approve and blocks submission
+  const expCard = findOne(apprTree, (n) => n.props?.["data-t3-momento-approval-id"] === "qa-expired-r2");
+  assert.ok(expCard);
+  const expBadge = findOne(expCard, (n) => n.props?.["data-ap-expiry"] === "1");
+  assert.equal(expBadge?.props?.children, "Expired");
+  assert.match(expBadge?.props?.className ?? "", /\bis-expired\b/);
+  const expApproveBtn = findOne(expCard, (n) => n.props?.["data-t3-momento-decision"] === "approved");
+  assert.equal(expApproveBtn?.props?.disabled, true, "Approve button MUST be disabled when expired");
+  await expApproveBtn.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(answerCalls, 0, "expired approval must NOT call answerQuestion on approve");
+
+  // C. Active tab: /p/ URLs, project/thread line in thread scope, seconds in elapsed clock, T3 links
+  const ownTree = renderPill({ initialExpanded: true, initialTab: "own" });
+  const ownLinks = findNodes(ownTree, (n) => n.type === "a" && n.props?.className?.includes("mo-icon-link-momento"));
+  assert.ok(ownLinks.length >= 2, "Active header and row must link to Momento");
+  for (const link of ownLinks) {
+    assert.equal(link.props.href, "https://momento.dynacom.dev/p/ThomasMcFarlane%2Ft3-infinity/issues/mo-act-r2");
+  }
+  assert.ok(findOne(ownTree, (n) => n.props?.className?.includes("ast-step-meta-line")), "Active row must render project/thread meta line in thread scope");
+  const ownT3Links = findNodes(ownTree, (n) => n.props?.["data-t3-pill-open-thread"] === "true");
+  assert.ok(ownT3Links.length >= 2, "Active header and row must render T3 thread link in thread scope");
+  const ownTime = findOne(ownTree, (n) => n.type === "time");
+  assert.match(String(ownTime?.props?.children ?? ""), /^\d+m \d+s$|^\d+s$/, "elapsed time must include seconds");
+
+  // D. Waiting tab: /p/ URL + T3 link in thread scope
+  const waitTree = renderPill({ initialExpanded: true, initialTab: "waiting" });
+  const waitMomentoLink = findOne(waitTree, (n) => n.type === "a" && n.props?.className?.includes("mo-icon-link-momento"));
+  assert.equal(waitMomentoLink?.props?.href, "https://momento.dynacom.dev/p/ThomasMcFarlane%2Ft3-infinity/issues/mo-wait-r2");
+  assert.ok(findOne(waitTree, (n) => n.props?.["data-t3-pill-open-thread"] === "true"), "Waiting row must render T3 thread link in thread scope");
+
+  for (const h of hosts) h.cleanup();
 });

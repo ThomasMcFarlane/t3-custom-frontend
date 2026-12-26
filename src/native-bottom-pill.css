@@ -22,13 +22,13 @@
 
 .t3-native-bottom-pill {
   color-scheme: light;
-  /* T3 light colour system fallbacks; honours T3/shadcn and host CSS variables. */
-  --ast-card: var(--card, var(--background, var(--bg-elevated, #ffffff)));
-  --ast-text: var(--foreground, var(--text, #18181b));
+  /* T3 light colour system fallbacks; mirrors HOST_THEME_CSS_VAR_SOURCES priority. */
+  --ast-card: var(--bg-elevated, var(--card, var(--background, #ffffff)));
+  --ast-text: var(--text, var(--foreground, #18181b));
   --ast-sec: color-mix(in srgb, var(--ast-text) 78%, var(--ast-card));
-  --ast-muted: var(--muted-foreground, var(--text-muted, #71717a));
-  --ast-soft: var(--muted, var(--surface-2, color-mix(in srgb, var(--ast-card) 94%, var(--ast-text) 6%)));
-  --ast-fill: var(--bg-hover, var(--popover, var(--secondary, color-mix(in srgb, var(--ast-text) 6%, var(--ast-card)))));
+  --ast-muted: var(--text-muted, var(--muted-foreground, #71717a));
+  --ast-soft: var(--surface-2, var(--secondary, var(--muted, color-mix(in srgb, var(--ast-card) 94%, var(--ast-text) 6%))));
+  --ast-fill: var(--bg-hover, var(--accent, var(--muted, var(--secondary, color-mix(in srgb, var(--ast-text) 6%, var(--ast-card))))));
   --ast-fill-strong: color-mix(in srgb, var(--ast-text) 11%, var(--ast-card));
   --ast-hair: var(--border, #e4e4e7);
   --hairline: var(--ast-hair);
@@ -37,7 +37,7 @@
   --ast-blue: var(--info, #2563eb);
   --ast-amber: var(--warning, #d97706);
   --ast-amber-text: color-mix(in srgb, var(--ast-amber) 58%, var(--ast-text));
-  --ast-red: var(--destructive, var(--danger, #dc2626));
+  --ast-red: var(--danger, var(--destructive, var(--error, #dc2626)));
   --ast-shadow-open: var(--shadow-2, 0 12px 30px rgba(0, 0, 0, 0.12));
   --ast-shadow-closed: 0 6px 18px rgba(0, 0, 0, 0.10);
   --ast-rad-box: 14px;
@@ -70,40 +70,19 @@
   overflow-x: clip;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .t3-native-bottom-pill {
-    color-scheme: dark;
-    --ast-card: var(--card, var(--background, var(--bg-elevated, #18181b)));
-    --ast-text: var(--foreground, var(--text, #f4f4f5));
-    --ast-sec: color-mix(in srgb, var(--ast-text) 78%, var(--ast-card));
-    --ast-muted: var(--muted-foreground, var(--text-muted, #a1a1aa));
-    --ast-soft: var(--muted, var(--surface-2, color-mix(in srgb, var(--ast-card) 82%, #000000 18%)));
-    --ast-fill: var(--bg-hover, var(--popover, var(--secondary, color-mix(in srgb, var(--ast-text) 8%, var(--ast-card)))));
-    --ast-fill-strong: color-mix(in srgb, var(--ast-text) 14%, var(--ast-card));
-    --ast-hair: var(--border, #27272a);
-    --hairline: var(--ast-hair);
-    --ast-hair-strong: color-mix(in srgb, var(--ast-text) 22%, var(--ast-card));
-    --ast-green: var(--success, #5fb98c);
-    --ast-blue: var(--info, #6ea4f4);
-    --ast-amber: var(--warning, #d4b04a);
-    --ast-amber-text: var(--ast-amber);
-    --ast-red: var(--destructive, var(--danger, #e8747c));
-    --ast-shadow-open: var(--shadow-2, 0 12px 30px rgba(0, 0, 0, 0.42));
-    --ast-shadow-closed: 0 6px 18px rgba(0, 0, 0, 0.34);
-  }
-}
-
+/* T3 marks dark mode via .dark on html/ancestor (and light by absence of .dark).
+   Never apply prefers-color-scheme: dark so light T3 on a dark OS stays light. */
 :root.dark .t3-native-bottom-pill,
 :root[data-theme="dark"] .t3-native-bottom-pill,
 .dark .t3-native-bottom-pill,
 [data-theme="dark"] .t3-native-bottom-pill {
   color-scheme: dark;
-  --ast-card: var(--card, var(--background, var(--bg-elevated, #18181b)));
-  --ast-text: var(--foreground, var(--text, #f4f4f5));
+  --ast-card: var(--bg-elevated, var(--card, var(--background, #18181b)));
+  --ast-text: var(--text, var(--foreground, #f4f4f5));
   --ast-sec: color-mix(in srgb, var(--ast-text) 78%, var(--ast-card));
-  --ast-muted: var(--muted-foreground, var(--text-muted, #a1a1aa));
-  --ast-soft: var(--muted, var(--surface-2, color-mix(in srgb, var(--ast-card) 82%, #000000 18%)));
-  --ast-fill: var(--bg-hover, var(--popover, var(--secondary, color-mix(in srgb, var(--ast-text) 8%, var(--ast-card)))));
+  --ast-muted: var(--text-muted, var(--muted-foreground, #a1a1aa));
+  --ast-soft: var(--surface-2, var(--secondary, var(--muted, color-mix(in srgb, var(--ast-card) 82%, #000000 18%))));
+  --ast-fill: var(--bg-hover, var(--accent, var(--muted, var(--secondary, color-mix(in srgb, var(--ast-text) 8%, var(--ast-card))))));
   --ast-fill-strong: color-mix(in srgb, var(--ast-text) 14%, var(--ast-card));
   --ast-hair: var(--border, #27272a);
   --hairline: var(--ast-hair);
@@ -112,7 +91,7 @@
   --ast-blue: var(--info, #6ea4f4);
   --ast-amber: var(--warning, #d4b04a);
   --ast-amber-text: var(--ast-amber);
-  --ast-red: var(--destructive, var(--danger, #e8747c));
+  --ast-red: var(--danger, var(--destructive, var(--error, #e8747c)));
   --ast-shadow-open: var(--shadow-2, 0 12px 30px rgba(0, 0, 0, 0.42));
   --ast-shadow-closed: 0 6px 18px rgba(0, 0, 0, 0.34);
 }
@@ -148,6 +127,20 @@
     width 0.16s cubic-bezier(0.22, 1, 0.36, 1),
     border-radius 0.16s cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 0.16s ease;
+}
+
+.t3-native-bottom-pill .ast-shell.is-height-anim {
+  flex: 0 0 auto;
+  max-height: 100%;
+  justify-content: flex-end;
+  transition:
+    height 0.19s cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 0.19s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.19s ease;
+}
+
+.t3-native-bottom-pill .ast-shell.is-collapsing > .ast-panel {
+  pointer-events: none;
 }
 
 .t3-native-bottom-pill .ast-shell.is-wide {
@@ -530,13 +523,6 @@
   color: oklch(0.88 0.06 var(--badge-hue, 248));
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .t3-native-bottom-pill .entity-icon-project:not(.has-image) {
-    background: oklch(0.32 0.07 var(--badge-hue, 248));
-    color: oklch(0.88 0.06 var(--badge-hue, 248));
-  }
-}
-
 .t3-native-bottom-pill .entity-icon.has-image {
   background: transparent;
 }
@@ -835,9 +821,9 @@
 .t3-native-bottom-pill .ast-qtitle {
   flex: none;
   font-size: 13.5px;
-  font-weight: 550;
+  font-weight: 450;
   color: var(--ast-text);
-  line-height: 1.45;
+  line-height: 1.48;
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -921,6 +907,14 @@
   border-color: var(--ast-text);
   background: var(--ast-text);
   color: var(--ast-card);
+}
+
+.t3-native-bottom-pill .ast-qopt-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  width: 100%;
 }
 
 .t3-native-bottom-pill .ast-qopt-text {
@@ -1025,6 +1019,84 @@
 .t3-native-bottom-pill .mo-composer-input:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+.t3-native-bottom-pill .mo-composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.t3-native-bottom-pill .mo-composer-tools-left,
+.t3-native-bottom-pill .mo-composer-tools-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.t3-native-bottom-pill .mo-composer-icon-btn {
+  --mc-hover: var(--ast-fill);
+  --mc-text: var(--ast-text);
+  --mc-muted: var(--ast-muted);
+  --mc-focus: var(--ast-blue);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mc-muted);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.t3-native-bottom-pill .mo-composer-icon-btn:hover:not(:disabled) {
+  background: var(--mc-hover);
+  color: var(--mc-text);
+}
+
+.t3-native-bottom-pill .mo-composer-icon-btn:focus-visible {
+  outline: 2px solid var(--mc-focus);
+  outline-offset: 1px;
+}
+
+.t3-native-bottom-pill .mo-composer-icon-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.t3-native-bottom-pill .mo-composer-attach-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.t3-native-bottom-pill .ast-qfoot[data-composer="true"] {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.t3-native-bottom-pill .ast-qfoot-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+
+.t3-native-bottom-pill .ast-qfoot-meta-row .ast-qfoot-btns {
+  margin-left: auto;
 }
 
 /* ---- Code block, Error, Footer & Buttons ---- */
@@ -1165,6 +1237,23 @@
 .t3-native-bottom-pill .mo-ap-badge.is-action {
   color: var(--ast-text);
   border-color: var(--ast-hair-strong);
+}
+
+.t3-native-bottom-pill .mo-ap-expiry {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  color: var(--ast-muted);
+  white-space: nowrap;
+}
+
+.t3-native-bottom-pill .mo-ap-expiry.is-urgent {
+  color: var(--ast-amber);
+}
+
+.t3-native-bottom-pill .mo-ap-expiry.is-expired {
+  color: var(--ast-red);
 }
 
 .t3-native-bottom-pill .mo-ap-heading {
@@ -1849,6 +1938,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .t3-native-bottom-pill .ast-shell,
+  .t3-native-bottom-pill .ast-shell.is-height-anim,
   .t3-native-bottom-pill .ast-panel.is-fade,
   .t3-native-bottom-pill .ast-ring-arc,
   .t3-native-bottom-pill .ast-tab,
@@ -1856,7 +1946,8 @@
   .t3-native-bottom-pill .ast-qopt,
   .t3-native-bottom-pill .ast-btn,
   .t3-native-bottom-pill .ast-chev,
-  .t3-native-bottom-pill .mo-composer {
+  .t3-native-bottom-pill .mo-composer,
+  .t3-native-bottom-pill .mo-composer-icon-btn {
     animation: none;
     transition: none;
   }
