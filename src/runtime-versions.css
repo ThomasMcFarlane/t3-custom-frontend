@@ -202,3 +202,192 @@
 .t3-rt-row--outdated .t3-rt-row-code {
   color: var(--warning, #f59e0b);
 }
+
+/* Resource allowance + usage bars (mo-6eoiuk).
+ * Mirrors the compact rounded context bar style with theme-safe tokens
+ * and strict horizontal overflow clipping.
+ */
+
+.t3-rt-tooltip-resources {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
+  margin-top: 0.125rem;
+  padding-top: 0.25rem;
+  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.t3-rt-details-resources {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
+  margin-top: 0.125rem;
+  padding-top: 0.375rem;
+  border-top: 1px solid color-mix(in srgb, var(--border, currentColor) 65%, transparent);
+}
+
+.t3-rt-res-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+  overflow-x: clip;
+}
+
+.t3-rt-res-section-header--compact {
+  gap: 0.375rem;
+}
+
+.t3-rt-res-section-title {
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--muted-foreground, currentColor);
+  opacity: 0.82;
+  white-space: nowrap;
+}
+
+.t3-rt-raised-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0.0625rem 0.375rem;
+  border-radius: 9999px;
+  font-size: 0.625rem;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  color: var(--primary, var(--ring, #3b82f6));
+  background: color-mix(in srgb, var(--primary, var(--ring, #3b82f6)) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary, var(--ring, #3b82f6)) 28%, transparent);
+}
+
+.t3-rt-raised-badge--compact {
+  padding: 0 0.25rem;
+  font-size: 0.5625rem;
+  line-height: 1.3;
+}
+
+.t3-rt-res {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1875rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+.t3-rt-res--compact {
+  gap: 0.125rem;
+}
+
+.t3-rt-res-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+  overflow-x: clip;
+  line-height: 1.3;
+}
+
+.t3-rt-res-label {
+  flex-shrink: 0;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground, currentColor);
+  opacity: 0.8;
+  white-space: nowrap;
+}
+
+.t3-rt-res--compact .t3-rt-res-label {
+  font-size: 0.625rem;
+}
+
+.t3-rt-res-meta {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 0.3125rem;
+  min-width: 0;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+.t3-rt-res-usage {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.6875rem;
+}
+
+.t3-rt-res--compact .t3-rt-res-usage {
+  font-size: 0.625rem;
+  opacity: 0.9;
+}
+
+.t3-rt-res-pct {
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.625rem;
+  color: var(--muted-foreground, currentColor);
+  opacity: 0.85;
+  white-space: nowrap;
+}
+
+.t3-rt-res-pct--warning {
+  color: var(--warning, #f59e0b);
+  opacity: 1;
+}
+
+.t3-rt-res-pct--critical {
+  color: var(--error, var(--destructive, #ef4444));
+  opacity: 1;
+}
+
+.t3-rt-res-track {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  height: 0.375rem;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: var(--muted, color-mix(in srgb, currentColor 12%, transparent));
+}
+
+.t3-rt-res--compact .t3-rt-res-track {
+  height: 0.25rem;
+}
+
+.t3-rt-res-fill {
+  height: 100%;
+  border-radius: 9999px;
+  min-width: 0;
+  max-width: 100%;
+  transition: width 160ms ease;
+}
+
+.t3-rt-res-fill--normal {
+  background: var(--primary, var(--foreground, currentColor));
+}
+
+.t3-rt-res-fill--warning {
+  background: var(--warning, #f59e0b);
+}
+
+.t3-rt-res-fill--critical {
+  background: var(--error, var(--destructive, #ef4444));
+}
+
+.t3-rt-res-fill--unknown {
+  background: transparent;
+}

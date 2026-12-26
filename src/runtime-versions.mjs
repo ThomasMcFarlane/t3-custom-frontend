@@ -30,6 +30,141 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function toNonNegativeNumber(value) {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
+}
+
+function clampPercent(value) {
+  const clamped = Math.max(0, Math.min(100, value));
+  return Math.round(clamped * 100) / 100;
+}
+
+function resolvePercent(rawPercent, used, limit) {
+  const explicit = toNonNegativeNumber(rawPercent);
+  if (explicit !== null) return clampPercent(explicit);
+  if (used !== null && limit !== null && limit > 0) {
+    return clampPercent((used / limit) * 100);
+  }
+  return null;
+}
+
+function trimDecimal(value, maxDecimals) {
+  return value.toFixed(maxDecimals).replace(/\.?0+$/, "");
+}
+
+const BYTES_PER_MIB = 1024 * 1024;
+const BYTES_PER_GIB = 1024 * 1024 * 1024;
+
+function formatCpuCoresValue(millicores) {
+  const cores = millicores / 1000;
+  if (millicores > 0 && millicores < 10) {
+    return trimDecimal(cores, 3);
+  }
+  return trimDecimal(cores, 2);
+}
+
+/**
+ * Format CPU usage vs limit compactly (e.g. "0.42 / 4 vCPU").
+ */
+export function formatCpuUsage(usedMillicores, limitMillicores) {
+  const limit = toNonNegativeNumber(limitMillicores);
+  if (limit === null || limit <= 0) return null;
+  const used = toNonNegativeNumber(usedMillicores);
+  const limitText = formatCpuCoresValue(limit);
+  if (used === null) return `— / ${limitText} vCPU`;
+  return `${formatCpuCoresValue(used)} / ${limitText} vCPU`;
+}
+
+function formatMemoryValue(bytes) {
+  if (bytes >= BYTES_PER_GIB) {
+    const gib = bytes / BYTES_PER_GIB;
+    return `${trimDecimal(gib, gib >= 10 ? 1 : 2)} GiB`;
+  }
+  if (bytes > 0 && bytes < BYTES_PER_MIB) {
+    return "<1 MiB";
+  }
+  return `${Math.round(bytes / BYTES_PER_MIB)} MiB`;
+}
+
+/**
+ * Format memory usage vs limit compactly (e.g. "1.5 / 8 GiB", "512 / 768 MiB", "512 MiB / 8 GiB").
+ */
+export function formatMemoryUsage(usedBytes, limitBytes) {
+  const limit = toNonNegativeNumber(limitBytes);
+  if (limit === null || limit <= 0) return null;
+  const used = toNonNegativeNumber(usedBytes);
+  if (used === null) return `— / ${formatMemoryValue(limit)}`;
+  if (limit >= BYTES_PER_GIB && used >= BYTES_PER_GIB) {
+    const usedGib = trimDecimal(used / BYTES_PER_GIB, used / BYTES_PER_GIB >= 10 ? 1 : 2);
+    const limitGib = trimDecimal(limit / BYTES_PER_GIB, limit / BYTES_PER_GIB >= 10 ? 1 : 2);
+    return `${usedGib} / ${limitGib} GiB`;
+  }
+  if (limit < BYTES_PER_GIB && used < BYTES_PER_GIB) {
+    const usedMib = used > 0 && used < BYTES_PER_MIB ? "<1" : String(Math.round(used / BYTES_PER_MIB));
+    const limitMib = String(Math.round(limit / BYTES_PER_MIB));
+    return `${usedMib} / ${limitMib} MiB`;
+  }
+  return `${formatMemoryValue(used)} / ${formatMemoryValue(limit)}`;
+}
+
+/**
+ * Format a resource utilization percentage (0..100) compactly.
+ */
+export function formatResourcePercent(percent) {
+  const value = toNonNegativeNumber(percent);
+  if (value === null) return null;
+  const clamped = clampPercent(value);
+  if (clamped > 0 && clamped < 1) return "<1%";
+  return `${Math.round(clamped)}%`;
+}
+
+/**
+ * Return semantic threshold state for a resource progress bar.
+ */
+export function getResourceBarState(percent) {
+  const value = toNonNegativeNumber(percent);
+  if (value === null) return "unknown";
+  const clamped = clampPercent(value);
+  if (clamped >= 90) return "critical";
+  if (clamped >= 75) return "warning";
+  return "normal";
+}
+
+function normalizeResources(raw) {
+  if (!isPlainObject(raw)) return null;
+  const cpuUsedMillicores = toNonNegativeNumber(raw.cpuUsedMillicores);
+  const cpuLimitMillicores = toNonNegativeNumber(raw.cpuLimitMillicores);
+  const hasCpu = cpuLimitMillicores !== null && cpuLimitMillicores > 0;
+  const cpuPercent = hasCpu ? resolvePercent(raw.cpuPercent, cpuUsedMillicores, cpuLimitMillicores) : null;
+
+  const memoryUsedBytes = toNonNegativeNumber(raw.memoryUsedBytes);
+  const memoryLimitBytes = toNonNegativeNumber(raw.memoryLimitBytes);
+  const hasMemory = memoryLimitBytes !== null && memoryLimitBytes > 0;
+  const memoryPercent = hasMemory ? resolvePercent(raw.memoryPercent, memoryUsedBytes, memoryLimitBytes) : null;
+
+  if (!hasCpu && !hasMemory) return null;
+
+  return {
+    cpuUsedMillicores: hasCpu ? cpuUsedMillicores : null,
+    cpuLimitMillicores: hasCpu ? cpuLimitMillicores : null,
+    cpuPercent,
+    memoryUsedBytes: hasMemory ? memoryUsedBytes : null,
+    memoryLimitBytes: hasMemory ? memoryLimitBytes : null,
+    memoryPercent,
+    raised: raw.raised === true,
+    updatedAt: nonEmptyString(raw.updatedAt),
+  };
+}
+
 /**
  * Resolve the HTTP origin for /api/runtime-versions.
  * - On web origins (https://t3.dynacom.dev, https://t3.*.dynacom.dev, http://*): same-origin.
@@ -241,6 +376,7 @@ function normalizeThreadEntry(raw) {
     updateAvailable: raw.updateAvailable === true,
     restartRequired: raw.restartRequired === true,
     outdatedComponents,
+    resources: normalizeResources(raw.resources),
   };
 }
 
@@ -546,6 +682,90 @@ function deduplicateOutdatedLabels(outdatedComponents) {
   return labels;
 }
 
+function buildResourceItems(resources) {
+  if (!isPlainObject(resources)) return [];
+  const items = [];
+  const cpuUsage = formatCpuUsage(resources.cpuUsedMillicores, resources.cpuLimitMillicores);
+  if (cpuUsage) {
+    const pct = resolvePercent(resources.cpuPercent, resources.cpuUsedMillicores, resources.cpuLimitMillicores);
+    const pctExact = pct !== null ? `${trimDecimal(pct, 2)}%` : "unknown";
+    items.push({
+      id: "cpu",
+      label: "CPU",
+      usageText: cpuUsage,
+      percent: pct,
+      percentText: formatResourcePercent(pct),
+      state: getResourceBarState(pct),
+      title: `CPU: ${cpuUsage} (${pctExact})`,
+    });
+  }
+  const memUsage = formatMemoryUsage(resources.memoryUsedBytes, resources.memoryLimitBytes);
+  if (memUsage) {
+    const pct = resolvePercent(resources.memoryPercent, resources.memoryUsedBytes, resources.memoryLimitBytes);
+    const pctExact = pct !== null ? `${trimDecimal(pct, 2)}%` : "unknown";
+    items.push({
+      id: "memory",
+      label: "Memory",
+      usageText: memUsage,
+      percent: pct,
+      percentText: formatResourcePercent(pct),
+      state: getResourceBarState(pct),
+      title: `Memory: ${memUsage} (${pctExact})`,
+    });
+  }
+  return items;
+}
+
+function renderRaisedBadge(jsx, compact = false, key = undefined) {
+  return jsx("span", {
+    className: compact ? "t3-rt-raised-badge t3-rt-raised-badge--compact" : "t3-rt-raised-badge",
+    "data-t3-runtime-raised": "true",
+    title: "Resource allowance raised via agent-resource",
+    children: "raised",
+  }, key);
+}
+
+function renderResourceBar(jsx, item, { compact = false } = {}) {
+  const widthPct = item.percent !== null ? `${item.percent}%` : "0%";
+  const a11yProps = {
+    role: "progressbar",
+    "aria-label": item.label,
+    "aria-valuemin": 0,
+    "aria-valuemax": 100,
+    ...(item.percent !== null ? { "aria-valuenow": Math.round(item.percent) } : {}),
+  };
+  return jsx("div", {
+    className: compact ? "t3-rt-res t3-rt-res--compact" : "t3-rt-res",
+    "data-t3-resource-kind": item.id,
+    title: item.title,
+    children: [
+      jsx("div", {
+        className: "t3-rt-res-header",
+        children: [
+          jsx("span", { className: "t3-rt-res-label", children: item.label }, "lbl"),
+          jsx("span", {
+            className: "t3-rt-res-meta",
+            children: [
+              jsx("span", { className: "t3-rt-res-usage", children: item.usageText }, "usage"),
+              !compact && item.percentText
+                ? jsx("span", { className: `t3-rt-res-pct t3-rt-res-pct--${item.state}`, children: item.percentText }, "pct")
+                : null,
+            ],
+          }, "meta"),
+        ],
+      }, "hdr"),
+      jsx("div", {
+        className: "t3-rt-res-track",
+        ...a11yProps,
+        children: jsx("div", {
+          className: `t3-rt-res-fill t3-rt-res-fill--${item.state}`,
+          style: { width: widthPct },
+        }, "fill"),
+      }, "track"),
+    ],
+  }, item.id);
+}
+
 function renderTooltipSummary(React, jsx, threadId) {
   const info = useThreadRuntimeVersion(React, threadId);
   if (!info) return null;
@@ -554,7 +774,9 @@ function renderTooltipSummary(React, jsx, threadId) {
   const shortGuard = formatShortVersion(thread.agentGuard);
   const cliText = formatCliVersion(thread.cli);
   const shortAis = formatShortVersion(thread.ais);
-  if (!shortDigest && !shortGuard && !cliText && !shortAis) return null;
+  const resourceItems = buildResourceItems(thread.resources);
+  const hasVersions = Boolean(shortDigest || shortGuard || cliText || shortAis);
+  if (!hasVersions && resourceItems.length === 0) return null;
 
   const chips = [];
   if (shortDigest) {
@@ -586,22 +808,46 @@ function renderTooltipSummary(React, jsx, threadId) {
     }, "ais"));
   }
 
+  const children = [
+    jsx("div", {
+      className: "t3-rt-tooltip-header",
+      children: [
+        jsx("span", { className: "t3-rt-tooltip-title", children: hasVersions ? "Runtime" : "Resources" }, "title"),
+        hasVersions
+          ? renderStatusBadge(jsx, status, true, "badge")
+          : (thread.resources?.raised ? renderRaisedBadge(jsx, true, "raised") : null),
+      ],
+    }, "hdr"),
+  ];
+  if (chips.length > 0) {
+    children.push(jsx("div", {
+      className: "t3-rt-tooltip-chips",
+      children: chips,
+    }, "chips"));
+  }
+  if (resourceItems.length > 0) {
+    children.push(jsx("div", {
+      className: "t3-rt-tooltip-resources",
+      "data-t3-runtime-resources": threadId,
+      children: [
+        hasVersions && thread.resources?.raised
+          ? jsx("div", {
+            className: "t3-rt-res-section-header t3-rt-res-section-header--compact",
+            children: [
+              jsx("span", { className: "t3-rt-res-section-title", children: "Resources" }, "rtitle"),
+              renderRaisedBadge(jsx, true, "raised"),
+            ],
+          }, "rhdr")
+          : null,
+        ...resourceItems.map((item) => renderResourceBar(jsx, item, { compact: true })),
+      ],
+    }, "resources"));
+  }
+
   return jsx("div", {
     className: "t3-rt-tooltip",
     "data-t3-runtime-tooltip": threadId,
-    children: [
-      jsx("div", {
-        className: "t3-rt-tooltip-header",
-        children: [
-          jsx("span", { className: "t3-rt-tooltip-title", children: "Runtime" }, "title"),
-          renderStatusBadge(jsx, status, true, "badge"),
-        ],
-      }, "hdr"),
-      jsx("div", {
-        className: "t3-rt-tooltip-chips",
-        children: chips,
-      }, "chips"),
-    ],
+    children,
   });
 }
 
@@ -676,12 +922,13 @@ function renderDetailsSection(React, jsx, jsxs, SectionComp, threadId) {
     renderVersionRow(jsx, jsxs, "started", "Started", startedLabel, { title: thread.podStartedAt }),
   ].filter(Boolean);
 
-  if (rows.length === 0) return null;
+  const resourceItems = buildResourceItems(thread.resources);
 
-  const body = jsxs("div", {
-    className: "t3-rt-details",
-    "data-t3-runtime-details": threadId,
-    children: [
+  if (rows.length === 0 && resourceItems.length === 0) return null;
+
+  const detailsChildren = [];
+  if (rows.length > 0) {
+    detailsChildren.push(
       jsxs("div", {
         className: "t3-rt-details-status",
         children: [
@@ -691,8 +938,32 @@ function renderDetailsSection(React, jsx, jsxs, SectionComp, threadId) {
             : null,
         ],
       }, "status"),
-      jsx("div", { className: "t3-rt-rows", children: rows }, "rows"),
-    ],
+    );
+    detailsChildren.push(jsx("div", { className: "t3-rt-rows", children: rows }, "rows"));
+  }
+  if (resourceItems.length > 0) {
+    detailsChildren.push(
+      jsx("div", {
+        className: "t3-rt-details-resources",
+        "data-t3-runtime-resources": threadId,
+        children: [
+          jsx("div", {
+            className: "t3-rt-res-section-header",
+            children: [
+              jsx("span", { className: "t3-rt-res-section-title", children: "Resources" }, "rtitle"),
+              thread.resources?.raised ? renderRaisedBadge(jsx, false, "raised") : null,
+            ],
+          }, "rhdr"),
+          ...resourceItems.map((item) => renderResourceBar(jsx, item, { compact: false })),
+        ],
+      }, "resources"),
+    );
+  }
+
+  const body = jsxs("div", {
+    className: "t3-rt-details",
+    "data-t3-runtime-details": threadId,
+    children: detailsChildren,
   });
 
   if (SectionComp) {
