@@ -1720,6 +1720,46 @@ store.reset();
         self.assertIn("min-width: 0", css)
         self.assertIn("overflow-wrap: anywhere", css)
 
+    def test_mo_en2spx_patch_routes_and_chat_draft_split_both_versions(self):
+        chat_splits = load_module(SRC / "chat_splits.py", "chat_splits_draft_panes")
+
+        # 0.1.17 patch_routes keeps draft targets inside SplitWorkspace
+        routes_0117 = (
+            'import{dw as v,hw as y}from"./PierreEntryIcon-D4B9lXOK.js";'
+            'var E=e(r());function D(){'
+            'i=t?(0,E.jsx)(g,{target:t,background:n}):n?(0,E.jsx)(d,{className:`h-dvh`}):(0,E.jsx)(u,{})}'
+        )
+        patched_0117 = chat_splits.patch_routes(routes_0117)
+        self.assertIn(
+            'fallback:t?.kind===`server`||t?.kind===`draft`?null:t?(0,E.jsx)(g,{target:t,background:n}):',
+            patched_0117,
+        )
+
+        # 0.1.19 patch_routes keeps draft targets inside SplitWorkspace
+        routes_0119 = (
+            'import{dw as x}from"./editorLabels-abc123.js";'
+            'var E=e(r());function D(){'
+            'i=t?(0,E.jsx)(g,{target:t,background:n}):n?(0,E.jsx)(d,{className:`h-dvh`}):(0,E.jsx)(m,{})}'
+        )
+        patched_0119 = chat_splits.patch_routes(routes_0119)
+        self.assertIn(
+            'fallback:t?.kind===`server`||t?.kind===`draft`?null:t?(0,E.jsx)(g,{target:t,background:n}):',
+            patched_0119,
+        )
+
+        # Verify patch_chat wires handleSplitNavigate, SplitPaneContext, resolveSplitEventKey, and draft breadcrumb (both versions)
+        chat_splits_src = (SRC / "chat_splits.py").read_text()
+        self.assertIn('n.kind!=="draft"&&(W==="missing"||re!==null)', chat_splits_src)
+        self.assertIn('n.kind!=="draft"&&(G==="missing"||oe!==null)', chat_splits_src)
+        self.assertNotIn('n.kind!=="draft"&&(G==="missing"||te!==null)', chat_splits_src)
+        self.assertIn('handleSplitNavigate(Z,$.jsx,re,', chat_splits_src)
+        self.assertIn('handleSplitNavigate(Z,$.jsx,oe,', chat_splits_src)
+        self.assertIn('getSplitPaneContext(Z)', chat_splits_src)
+        self.assertIn('resolveSplitEventKey(d,splitPane,trialSplitCtx,O)', chat_splits_src)
+        self.assertIn('resolveSplitEventKey(d,splitPane,trialSplitCtx,na)', chat_splits_src)
+        self.assertIn('splitBreadcrumb(Z,$.jsx,we,o?n+":"+r:null)', chat_splits_src)
+        self.assertIn('splitBreadcrumb(Z,$.jsx,Ve,o?n+":"+r:null)', chat_splits_src)
+
     def test_mo_k019ne_composer_widget_slot_mounted_above_composer_shell(self):
         """Regression test for mo-k019ne: ComposerWidgetSlot must be mounted
         strictly above and outside the composer shell/border (inside the outer
@@ -1807,6 +1847,66 @@ store.reset();
         self.assertIn("margin-bottom: 0.55rem;", slot_css)
         self.assertIn("overflow-x: clip;", slot_css)
         self.assertNotIn("margin-bottom: -", slot_css)
+
+    def test_mo_en2spx_0119_hidden_server_pane_renders_unavailable_fallback(self):
+        """Regression test for mo-en2spx PR #112 R3 blocker: on 0.1.19, a hidden
+        server pane where oe (the <Navigate> element) is non-null and te (load
+        error) is null must render the u$ ('Thread unavailable') fallback instead
+        of blank."""
+        chat_splits_src = (SRC / "chat_splits.py").read_text()
+        marker = "ae??(n.kind!==\"draft\"&&(G===\"missing\"||oe!==null)?(0,$.jsx)(u$,{}):null)"
+        self.assertIn(marker, chat_splits_src)
+        # Extract the exact JSX return line injected into 0.1.19 iO.
+        start = chat_splits_src.index("children:(0,$.jsxs)($.Fragment,{children:[handleSplitNavigate(Z,$.jsx,oe,")
+        end = chat_splits_src.index("]})})})});", start) + len("]})})})});")
+        expr_line = chat_splits_src[start:end]
+        # Strip outer `children:` and trailing outer wrapper `})})});` to isolate the Fragment expression.
+        fragment_expr = expr_line[len("children:") : -len("})})});")]
+
+        harness = f"""
+import assert from "node:assert/strict";
+const jsx = (type, props) => ({{ type, props }});
+const $ = {{ jsx, jsxs: jsx, Fragment: "Fragment" }};
+const Z = {{}};
+const u$ = () => "Thread unavailable";
+const handleSplitNavigate = (_Z, _jsx, nav, key, inactive) => ({{ type: "handleSplitNavigate", nav, key, inactive }});
+
+function renderFallback({{ n, G, te, oe, ae, i = false, split = {{ inactive: false, hidden: true }} }}) {{
+  const tree = {fragment_expr};
+  return tree.props.children[1];
+}}
+
+const serverTarget = {{ kind: "server", threadRef: {{ environmentId: "env1", threadId: "thr1" }} }};
+const draftTarget = {{ kind: "draft", draftId: "draft1" }};
+const navigateEl = {{ type: "Navigate" }};
+
+// Hidden/redirected server pane: G !== "missing", te === null, oe !== null -> must render u$
+const hiddenRes = renderFallback({{ n: serverTarget, G: "ready", te: null, oe: navigateEl, ae: null }});
+assert.ok(hiddenRes !== null, "expected Thread unavailable fallback, got null");
+assert.equal(hiddenRes.type, u$);
+assert.equal(hiddenRes.type(), "Thread unavailable");
+
+// Server pane with no redirect and G ready -> null
+const okRes = renderFallback({{ n: serverTarget, G: "ready", te: null, oe: null, ae: null }});
+assert.equal(okRes, null);
+
+// Server pane with te (error) set but oe === null and G ready -> must NOT match te!==null
+const errOnlyRes = renderFallback({{ n: serverTarget, G: "ready", te: new Error("load"), oe: null, ae: null }});
+assert.equal(errOnlyRes, null);
+
+// Draft pane never renders Thread unavailable even when oe !== null and G === "missing"
+const draftRes = renderFallback({{ n: draftTarget, G: "missing", te: null, oe: navigateEl, ae: null }});
+assert.equal(draftRes, null);
+
+console.log("ok");
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", harness],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"node failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertEqual(proc.stdout.strip(), "ok")
 
 
 if __name__ == "__main__":

@@ -454,6 +454,7 @@ export function parseT3ThreadHref(href) {
 const BARE_THREAD_ID_PREFIXES = new Set([
   "mcp",
   "thread",
+  "draft",
 ]);
 
 export function parseChatKey(key) {
@@ -670,7 +671,10 @@ export function registerHostDraftChatKey(chatKey) {
 
 export function isHostDraftChatKey(chatKey) {
   if (typeof chatKey !== "string" || !chatKey.trim()) return false;
-  return (registeredDraftChatKeys.get(chatKey.trim()) ?? 0) > 0;
+  const trimmed = chatKey.trim();
+  if (trimmed.length > 1024) return false;
+  if (/^draft:/i.test(trimmed) && trimmed.length > 6) return true;
+  return (registeredDraftChatKeys.get(trimmed) ?? 0) > 0;
 }
 
 let generatedIdCounter = 0;
