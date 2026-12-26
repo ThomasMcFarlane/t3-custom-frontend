@@ -9,10 +9,14 @@ import {
   formatCliVersion,
   formatComponentLabel,
   formatCpuUsage,
+  formatGrantKind,
+  formatGrantRemaining,
   formatMemoryUsage,
   formatResourcePercent,
   formatShortDigest,
   formatShortVersion,
+  getGrantBarState,
+  getGrantRemaining,
   getResourceBarState,
   getRuntimeStatus,
   getRuntimeVersionsStore,
@@ -942,5 +946,290 @@ describe("resource formatting and normalization (mo-6eoiuk)", () => {
 
     assert.equal(payload.threads["t-invalid-limits"].resources, null);
     assert.equal(payload.threads["t-non-object"].resources, null);
+  });
+});
+
+describe("activeGrants formatting, normalization, and UI (mo-z29pxn)", () => {
+  test("formatGrantKind formats known kinds, short unknowns, and guards prototype keys", () => {
+    assert.equal(formatGrantKind("ssh"), "SSH");
+    assert.equal(formatGrantKind("db"), "DB");
+    assert.equal(formatGrantKind("lan-egress"), "LAN");
+    assert.equal(formatGrantKind("postgres"), "DB");
+    assert.equal(formatGrantKind("secret"), "Secret");
+    assert.equal(formatGrantKind("k8s"), "K8s");
+    assert.equal(formatGrantKind("nfs"), "NFS");
+    assert.equal(formatGrantKind("custom-grant"), "custom-grant");
+    assert.equal(formatGrantKind("constructor"), "constructor");
+    assert.equal(formatGrantKind("toString"), "toString");
+    assert.equal(formatGrantKind(""), "Grant");
+    assert.equal(formatGrantKind(null), "Grant");
+  });
+
+  test("formatGrantRemaining formats seconds, minutes, hours, days, and expired cleanly", () => {
+    assert.equal(formatGrantRemaining(0), "Expired");
+    assert.equal(formatGrantRemaining(-12), "Expired");
+    assert.equal(formatGrantRemaining(45), "45s");
+    assert.equal(formatGrantRemaining(0.5), "1s");
+    assert.equal(formatGrantRemaining(2580), "43m");
+    assert.equal(formatGrantRemaining(3600), "1h");
+    assert.equal(formatGrantRemaining(3720), "1h 2m");
+    assert.equal(formatGrantRemaining(86400), "1d");
+    assert.equal(formatGrantRemaining(90000), "1d 1h");
+    assert.equal(formatGrantRemaining(null), null);
+    assert.equal(formatGrantRemaining(Number.NaN), null);
+  });
+
+  test("getGrantBarState applies remaining-time thresholds (<=20% warning, <=10% critical)", () => {
+    assert.equal(getGrantBarState(null), "unknown");
+    assert.equal(getGrantBarState(100), "normal");
+    assert.equal(getGrantBarState(20.1), "normal");
+    assert.equal(getGrantBarState(20), "warning");
+    assert.equal(getGrantBarState(10.1), "warning");
+    assert.equal(getGrantBarState(10), "critical");
+    assert.equal(getGrantBarState(0), "critical");
+  });
+
+  test("getGrantRemaining prefers live expiresAt and falls back to remainingSeconds", () => {
+    const nowMs = Date.parse("2026-12-26T13:17:00Z");
+    const live = getGrantRemaining({
+      grantedAt: "2026-12-26T13:00:00Z",
+      expiresAt: "2026-12-26T14:00:00Z",
+      durationSeconds: 3600,
+      remainingSeconds: 9999,
+    }, nowMs);
+    assert.equal(live.remainingSeconds, 2580);
+    assert.equal(live.totalSeconds, 3600);
+    assert.equal(live.percent, 71.67);
+    assert.equal(live.expired, false);
+    assert.equal(live.state, "normal");
+
+    // Derives total duration from grantedAt -> expiresAt when durationSeconds absent
+    const derived = getGrantRemaining({
+      grantedAt: "2026-12-26T13:00:00Z",
+      expiresAt: "2026-12-26T14:00:00Z",
+    }, Date.parse("2026-12-26T13:51:00Z"));
+    assert.equal(derived.remainingSeconds, 540);
+    assert.equal(derived.totalSeconds, 3600);
+    assert.equal(derived.percent, 15);
+    assert.equal(derived.state, "warning");
+
+    // Critical at <= 10%
+    const critical = getGrantRemaining({
+      grantedAt: "2026-12-26T13:00:00Z",
+      expiresAt: "2026-12-26T14:00:00Z",
+      durationSeconds: 3600,
+    }, Date.parse("2026-12-26T13:55:00Z"));
+    assert.equal(critical.remainingSeconds, 300);
+    assert.equal(critical.percent, 8.33);
+    assert.equal(critical.state, "critical");
+
+    // Expired when expiresAt <= nowMs
+    const expired = getGrantRemaining({
+      expiresAt: "2026-12-26T13:00:00Z",
+      durationSeconds: 3600,
+    }, nowMs);
+    assert.equal(expired.remainingSeconds, 0);
+    assert.equal(expired.percent, 0);
+    assert.equal(expired.expired, true);
+    assert.equal(expired.state, "critical");
+
+    // Falls back to remainingSeconds when expiresAt is absent
+    const fallback = getGrantRemaining({
+      durationSeconds: 1000,
+      remainingSeconds: 500,
+    }, nowMs);
+    assert.equal(fallback.remainingSeconds, 500);
+    assert.equal(fallback.percent, 50);
+    assert.equal(fallback.expired, false);
+    assert.equal(fallback.state, "normal");
+  });
+
+  test("normalizeRuntimeVersionsPayload filters malformed grants and guards non-strings", () => {
+    const payload = normalizeRuntimeVersionsPayload({
+      threads: {
+        "t-valid": {
+          activeGrants: [
+            {
+              id: "grant-1",
+              kind: "ssh",
+              target: "hq0",
+              scope: "host-ssh",
+              grantedAt: "2026-12-26T13:00:00Z",
+              expiresAt: "2026-12-26T14:00:00Z",
+              durationSeconds: 3600,
+              remainingSeconds: 2580,
+            },
+            {
+              // Missing both id and kind -> filtered out
+              target: "hq1",
+            },
+            "not-an-object",
+            null,
+            {
+              id: "grant-2",
+              kind: { bad: true },
+              target: 123,
+              scope: ["bad"],
+              grantedAt: "not-a-date",
+              expiresAt: 456,
+              durationSeconds: -10,
+              remainingSeconds: "300",
+            },
+          ],
+        },
+        "t-non-array": {
+          activeGrants: { id: "bad" },
+        },
+        "t-null": {
+          activeGrants: null,
+        },
+      },
+    });
+
+    assert.equal(payload.threads["t-valid"].activeGrants.length, 2);
+    assert.deepEqual(payload.threads["t-valid"].activeGrants[0], {
+      id: "grant-1",
+      kind: "ssh",
+      target: "hq0",
+      scope: "host-ssh",
+      grantedAt: "2026-12-26T13:00:00Z",
+      expiresAt: "2026-12-26T14:00:00Z",
+      durationSeconds: 3600,
+      remainingSeconds: 2580,
+    });
+    assert.deepEqual(payload.threads["t-valid"].activeGrants[1], {
+      id: "grant-2",
+      kind: null,
+      target: null,
+      scope: null,
+      grantedAt: null,
+      expiresAt: null,
+      durationSeconds: null,
+      remainingSeconds: 300,
+    });
+    assert.deepEqual(payload.threads["t-non-array"].activeGrants, []);
+    assert.deepEqual(payload.threads["t-null"].activeGrants, []);
+  });
+
+  test("renders nothing extra when activeGrants is absent, null, empty, or all expired", () => {
+    const nowMs = Date.parse("2026-12-26T15:00:00Z");
+    const fixture = normalizeRuntimeVersionsPayload({
+      latest: { agentGuard: "g1" },
+      threads: {
+        "t-absent": { agentGuard: "g1" },
+        "t-null": { agentGuard: "g1", activeGrants: null },
+        "t-empty": { agentGuard: "g1", activeGrants: [] },
+        "t-expired": {
+          agentGuard: "g1",
+          activeGrants: [
+            {
+              id: "g-old",
+              kind: "ssh",
+              target: "hq0",
+              expiresAt: "2026-12-26T14:00:00Z",
+              durationSeconds: 3600,
+            },
+          ],
+        },
+        "t-expired-only": {
+          activeGrants: [
+            {
+              id: "g-old-only",
+              kind: "ssh",
+              target: "hq0",
+              expiresAt: "2026-12-26T14:00:00Z",
+              durationSeconds: 3600,
+            },
+          ],
+        },
+      },
+    });
+    const React = { useSyncExternalStore: () => fixture };
+    const Details = createRuntimeDetailsComponent(React, fakeJsx, fakeJsx, null);
+
+    for (const id of ["t-absent", "t-null", "t-empty", "t-expired"]) {
+      const out = Details({ threadId: id, now: nowMs });
+      assert.ok(out);
+      assert.equal(collectNodes(out, (n) => n.props?.["data-t3-runtime-grants"]).length, 0);
+      assert.equal(collectNodes(out, (n) => n.props?.role === "progressbar").length, 0);
+    }
+    assert.equal(Details({ threadId: "t-expired-only", now: nowMs }), null);
+  });
+
+  test("renders multiple active grants with hover/focus details and remaining-time bars (even without version fields)", () => {
+    const nowMs = Date.parse("2026-12-26T13:17:00Z");
+    const fixture = normalizeRuntimeVersionsPayload({
+      threads: {
+        "t-grants-only": {
+          activeGrants: [
+            {
+              id: "grant-ssh-1",
+              kind: "ssh",
+              target: "hq0",
+              scope: "host-ssh",
+              grantedAt: "2026-12-26T13:00:00Z",
+              expiresAt: "2026-12-26T14:00:00Z",
+              durationSeconds: 3600,
+              remainingSeconds: 2580,
+            },
+            {
+              id: "grant-db-2",
+              kind: "db",
+              target: "pg-read",
+              scope: "postgres:readonly",
+              grantedAt: "2026-12-26T12:22:00Z",
+              expiresAt: "2026-12-26T13:22:00Z",
+              durationSeconds: 3600,
+            },
+            {
+              id: "grant-expired",
+              kind: "lan-egress",
+              target: "10.0.0.5",
+              expiresAt: "2026-12-26T13:10:00Z",
+              durationSeconds: 1800,
+            },
+          ],
+        },
+      },
+    });
+    const React = { useSyncExternalStore: () => fixture };
+    const Details = createRuntimeDetailsComponent(React, fakeJsx, fakeJsx, null);
+    const out = Details({ threadId: "t-grants-only", now: nowMs });
+    assert.ok(out);
+
+    const section = collectNodes(out, (n) => n.props?.["data-t3-runtime-grants"] === "t-grants-only");
+    assert.equal(section.length, 1);
+
+    const grantCount = collectNodes(out, (n) => n.props?.className === "t3-rt-grant-count");
+    assert.equal(grantCount[0].props.children, "2");
+
+    const chipLabels = collectNodes(out, (n) => n.props?.className === "t3-rt-grant-chip-label").map((n) => n.props.children);
+    assert.deepEqual(chipLabels, ["SSH · hq0", "DB · pg-read"]);
+
+    const chipTimes = collectNodes(out, (n) => String(n.props?.className ?? "").startsWith("t3-rt-grant-chip-time")).map((n) => n.props.children);
+    assert.deepEqual(chipTimes, ["43m", "5m"]);
+
+    const buttons = collectNodes(out, (n) => n.type === "button" && String(n.props?.className ?? "").includes("t3-rt-grant-chip"));
+    assert.equal(buttons.length, 2);
+    assert.ok(buttons[0].props["aria-describedby"]);
+    assert.ok(buttons[1].props["aria-describedby"]);
+
+    const popovers = collectNodes(out, (n) => n.props?.className === "t3-rt-grant-popover");
+    assert.equal(popovers.length, 2);
+    assert.equal(popovers[0].props.id, buttons[0].props["aria-describedby"]);
+    assert.equal(popovers[1].props.id, buttons[1].props["aria-describedby"]);
+
+    const bars = collectNodes(out, (n) => n.props?.role === "progressbar");
+    assert.equal(bars.length, 2);
+    assert.equal(bars[0].props["aria-label"], "SSH · hq0 remaining time");
+    assert.equal(bars[0].props["aria-valuenow"], 72);
+    assert.equal(bars[1].props["aria-label"], "DB · pg-read remaining time");
+    assert.equal(bars[1].props["aria-valuenow"], 8);
+
+    const fills = collectNodes(out, (n) => String(n.props?.className ?? "").includes("t3-rt-res-fill"));
+    assert.ok(fills[0].props.className.includes("t3-rt-res-fill--normal"));
+    assert.equal(fills[0].props.style.width, "max(71.67%, 6px)");
+    assert.ok(fills[1].props.className.includes("t3-rt-res-fill--critical"));
+    assert.equal(fills[1].props.style.width, "max(8.33%, 6px)");
   });
 });
