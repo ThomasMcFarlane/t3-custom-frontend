@@ -1618,3 +1618,102 @@ test("mo-1qcpsl R1: mixed-state Approve/Deny works while Momento is unavailable,
   assert.equal(findOne(partialTree, (n) => n.props?.["data-t3-pill-load-error"] === "true"), null, "stale loadError must clear when questions succeed");
   host.cleanup();
 });
+
+test("mo-004jkk: native T3 approvals stay collapsed in pill bar and render unified structured approval card when expanded", async () => {
+  const host = makeStatefulReact();
+  const hostApprovalsStore = createHostApprovalsStore();
+  const calls = [];
+  const cmdApproval = serialiseHostApproval(
+    {
+      requestId: "req-cmd-1",
+      requestKind: "command",
+      detail: "rm -rf /home/Storage/Projects/repositories/.data/tmp/cache",
+      reason: "Clean build cache before running tests",
+      appName: "Bash",
+      fullAccessOverride: true,
+      supportsFeedback: true,
+      options: [
+        { decision: "accept", label: "Allow once" },
+        { decision: "acceptForSession", label: "Allow for session" },
+        { decision: "decline", label: "Deny" },
+      ],
+      responseCapability: "live",
+    },
+    { chatKey: "hq0:t-1", environmentId: "hq0", threadId: "t-1", canOperate: true },
+  );
+  hostApprovalsStore.publishThreadApprovals(
+    "hq0:t-1",
+    [cmdApproval],
+    async (requestId, decision, feedback) => {
+      calls.push({ requestId, decision, feedback });
+      return { _tag: "Success" };
+    },
+    "owner-cmd",
+  );
+
+  const renderPill = (extra = {}) => {
+    host.reset();
+    const t = NativeBottomPill({
+      React: host.React,
+      jsx,
+      momentoOrigin: "https://momento.dynacom.dev",
+      hostApprovalsStore,
+      context: { chatKey: "hq0:t-1", threadId: "t-1", environmentId: "hq0", scope: "thread" },
+      voiceDockActive: true,
+      disableLiveUpdates: true,
+      ...extra,
+    });
+    host.flush();
+    return t;
+  };
+
+  // Collapsed pill bar must NOT render inline approval cards or decision buttons.
+  const collapsedTree = renderPill({ initialExpanded: false });
+  assert.equal(collapsedTree.props["data-expanded"], "false");
+  assert.equal(findOne(collapsedTree, (n) => n.props?.["data-t3-host-approval-id"] === "req-cmd-1"), null);
+  assert.equal(findOne(collapsedTree, (n) => n.props?.["data-t3-approval-decision"]), null);
+  const approvalChip = findOne(collapsedTree, (n) => n.props?.["data-t3-pill-tab"] === "approval");
+  assert.ok(approvalChip);
+  assert.equal(approvalChip.props["data-t3-pill-approval-amber"], "true");
+
+  // Expand via clicking the yellow Approvals chip (real user flow).
+  approvalChip.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  let expandedTree = renderPill();
+  const card = findOne(expandedTree, (n) => n.props?.["data-t3-host-approval-id"] === "req-cmd-1");
+  assert.ok(card);
+  // Kind badge uses clean label without circular dot icon.
+  const kindBadge = findOne(card, (n) => n.props?.className === "t3-np-badge t3-np-badge-approval");
+  assert.equal(kindBadge?.props?.children, "Command Approval");
+  // Structured <dl class="t3-np-approval-details"> shows Command (mono), App, Type, Access, Reason.
+  const detailsList = findOne(card, (n) => n.props?.["data-t3-approval-details"] === "true");
+  assert.ok(detailsList);
+  const detailLabels = detailsList.props.children.map((row) => row.props.children[0].props.children);
+  assert.deepEqual(detailLabels, ["Command", "App", "Type", "Access", "Reason"]);
+  const cmdValue = detailsList.props.children[0].props.children[1];
+  assert.match(cmdValue.props.className, /\bis-mono\b/);
+  assert.equal(cmdValue.props.children, "rm -rf /home/Storage/Projects/repositories/.data/tmp/cache");
+  // Raw detail is NOT duplicated outside the <dl> when identical to command.
+  assert.equal(findOne(card, (n) => n.props?.className === "t3-np-card-detail"), null);
+
+  // Action buttons preserve item.options labels and Momento button variants.
+  const acceptBtn = findOne(card, (n) => n.props?.["data-t3-approval-decision"] === "accept");
+  const sessionBtn = findOne(card, (n) => n.props?.["data-t3-approval-decision"] === "acceptForSession");
+  const declineBtn = findOne(card, (n) => n.props?.["data-t3-approval-decision"] === "decline");
+  assert.equal(acceptBtn?.props?.children, "Allow once");
+  assert.match(acceptBtn?.props?.className ?? "", /t3-np-btn-primary/);
+  assert.equal(sessionBtn?.props?.children, "Allow for session");
+  assert.match(sessionBtn?.props?.className ?? "", /t3-np-btn-secondary/);
+  assert.equal(declineBtn?.props?.children, "Deny");
+  assert.match(declineBtn?.props?.className ?? "", /t3-np-btn-danger/);
+
+  // Optional feedback input forwards custom response to submitApprovalDecision.
+  const feedbackInput = findOne(card, (n) => n.props?.["data-t3-approval-reason"] === "req-cmd-1");
+  assert.ok(feedbackInput);
+  feedbackInput.props.onChange({ target: { value: "only clean target/" } });
+  expandedTree = renderPill({ initialExpanded: true, initialTab: "approval" });
+  const updatedAccept = findOne(expandedTree, (n) => n.props?.["data-t3-approval-decision"] === "accept");
+  await updatedAccept.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(calls, [{ requestId: "req-cmd-1", decision: "accept", feedback: "only clean target/" }]);
+
+  host.cleanup();
+});

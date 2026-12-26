@@ -130,6 +130,87 @@ function extractApprovalDetails(approval) {
   return rows;
 }
 
+function extractHostApprovalDetails(approval) {
+  if (!approval || typeof approval !== "object") return EMPTY_LIST;
+  const rows = [];
+  const pushRow = (label, value, mono = false) => {
+    const formatted = formatApprovalFieldValue(value);
+    if (formatted) rows.push({ label, value: formatted, ...(mono ? { mono: true } : {}) });
+  };
+
+  pushRow("Command", approval.command, true);
+  if (approval.appName && approval.appName !== approval.title) {
+    pushRow("App", approval.appName);
+  }
+  if (approval.requestKind) {
+    const kindLabels = {
+      command: "Command",
+      "file-change": "File change",
+      "file-read": "File read",
+      permission: "Permission",
+      "mcp-elicitation": "App access",
+    };
+    pushRow("Type", kindLabels[approval.requestKind] ?? approval.requestKind);
+  }
+  if (approval.fullAccessOverride) {
+    pushRow("Access", "Full-access override");
+  }
+  pushRow("Reason", approval.reason);
+  return rows;
+}
+
+const DEFAULT_HOST_DECISION_META = Object.freeze({
+  accept: { label: "Approve", variant: "primary", order: 0 },
+  acceptForSession: { label: "This session", variant: "secondary", order: 1 },
+  acceptAlways: { label: "Always", variant: "secondary", order: 2 },
+  decline: { label: "Deny", variant: "danger", order: 3 },
+  cancel: { label: "Cancel", variant: "danger", order: 4 },
+});
+
+function resolveHostApprovalActions(item) {
+  const fromOptions = Array.isArray(item?.options) && item.options.length > 0
+    ? item.options
+      .filter((opt) => opt && typeof opt.decision === "string" && opt.decision.trim())
+      .map((opt) => {
+        const decision = opt.decision.trim();
+        const meta = DEFAULT_HOST_DECISION_META[decision] ?? { label: decision, variant: "secondary", order: 9 };
+        const label = typeof opt.label === "string" && opt.label.trim() ? opt.label.trim() : meta.label;
+        return { decision, label, variant: meta.variant, order: meta.order };
+      })
+    : [];
+
+  if (fromOptions.length > 0) {
+    return fromOptions.sort((a, b) => a.order - b.order);
+  }
+
+  const rawDecisions = Array.isArray(item?.decisions) && item.decisions.length > 0
+    ? item.decisions
+    : ["accept", ...(item?.allowSession ? ["acceptForSession"] : []), "decline"];
+
+  const seen = new Set();
+  const resolved = [];
+  for (const raw of rawDecisions) {
+    if (typeof raw !== "string") continue;
+    const decision = raw.trim();
+    if (!decision || seen.has(decision)) continue;
+    seen.add(decision);
+    const meta = DEFAULT_HOST_DECISION_META[decision] ?? { label: decision, variant: "secondary", order: 9 };
+    resolved.push({ decision, label: meta.label, variant: meta.variant, order: meta.order });
+  }
+  return resolved.sort((a, b) => a.order - b.order);
+}
+
+function formatHostApprovalKindBadge(requestKind) {
+  const labels = {
+    command: "Command Approval",
+    "file-change": "File Approval",
+    "file-read": "Read Approval",
+    permission: "Permission Approval",
+    "mcp-elicitation": "App Approval",
+  };
+  return labels[requestKind] ?? "Approval";
+}
+
 function shallowEqualArray(a, b) {
   if (a === b) return true;
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
@@ -725,6 +806,8 @@ export function NativeBottomPill({
     setErrorMessage(null);
     try {
       const targetChatKey = approval.chatKey ?? chatKey;
+      const rawFeedback = approvalReasonsById[key] ?? "";
+      const trimmedFeedback = typeof rawFeedback === "string" ? rawFeedback.trim() : "";
       const payload = {
         owningChatKey: chatKey,
         owningScope: scope,
@@ -732,6 +815,7 @@ export function NativeBottomPill({
         requestId: approval.requestId,
         decision,
         chatKey: targetChatKey,
+        ...(trimmedFeedback ? { feedback: trimmedFeedback } : {}),
       };
       if (typeof onApprovalDecision === "function") {
         await onApprovalDecision(payload);
@@ -742,9 +826,16 @@ export function NativeBottomPill({
           targetChatKey,
           requestId: approval.requestId,
           decision,
+          ...(trimmedFeedback ? { feedback: trimmedFeedback } : {}),
         });
         if (result && result.ok === false && result.error && activeChatKeyRef.current === opChatKey) {
           setErrorMessage(result.error);
+        } else if (trimmedFeedback) {
+          setApprovalReasonsById((prev) => {
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
         }
       }
     } catch (err) {
@@ -759,7 +850,7 @@ export function NativeBottomPill({
         return next;
       });
     }
-  }, [chatKey, scope, onApprovalDecision, hostApprovalsStore]);
+  }, [chatKey, scope, onApprovalDecision, hostApprovalsStore, approvalReasonsById]);
 
   const handleMomentoApprovalClick = useCallback(async (question, decision, event) => {
     stopEvent(event);
@@ -1024,11 +1115,14 @@ export function NativeBottomPill({
               ? [jsx("div", { className: "t3-np-error", role: "alert", children: errorMessage }, "a-err")]
               : []),
             ...hostItems.map((item) => {
-              const busy = Boolean(item.isResponding || submittingById[`host:${item.requestId}`]);
-              const decisions = Array.isArray(item.decisions) ? item.decisions : ["accept", "decline"];
-              const alwaysDecision = decisions.includes("acceptAlways")
-                ? "acceptAlways"
-                : (decisions.includes("acceptForSession") ? "acceptForSession" : null);
+              const hostKey = `host:${item.requestId}`;
+              const busy = Boolean(item.isResponding || submittingById[hostKey]);
+              const actions = resolveHostApprovalActions(item);
+              const detailRows = extractHostApprovalDetails(item);
+              const rawDetail = typeof item.detail === "string" ? item.detail.trim() : "";
+              const rawCommand = typeof item.command === "string" ? item.command.trim() : "";
+              const summaryText = rawDetail && rawDetail !== rawCommand ? rawDetail : "";
+              const feedbackVal = approvalReasonsById[hostKey] ?? "";
               const projLabel = formatShortProject(item.projectKey ?? item.projectName);
               const threadLabel = item.threadTitle ?? (item.chatKey ? threadTitles?.[item.chatKey] : null);
               return jsx("div", {
@@ -1038,7 +1132,10 @@ export function NativeBottomPill({
                   jsx("div", {
                     className: "t3-np-card-meta",
                     children: [
-                      jsx("span", { className: "t3-np-badge t3-np-badge-approval", children: "T3 Approval" }, "kind"),
+                      jsx("span", {
+                        className: "t3-np-badge t3-np-badge-approval",
+                        children: formatHostApprovalKindBadge(item.requestKind),
+                      }, "kind"),
                       ...(showCrossThreadBadges && projLabel
                         ? [jsx("span", { className: "t3-np-badge t3-np-badge-project", children: projLabel }, "proj")]
                         : []),
@@ -1057,42 +1154,55 @@ export function NativeBottomPill({
                     ],
                   }, "meta"),
                   jsx("div", { className: "t3-np-card-title", children: item.title || "Approval required" }, "title"),
-                  ...(item.detail || item.command
-                    ? [jsx("div", { className: "t3-np-card-detail", children: String(item.detail || item.command) }, "detail")]
+                  ...(summaryText
+                    ? [jsx("div", { className: "t3-np-card-detail", children: summaryText }, "detail")]
+                    : []),
+                  ...(detailRows.length > 0
+                    ? [jsx("dl", {
+                      className: "t3-np-approval-details",
+                      "data-t3-approval-details": "true",
+                      children: detailRows.map((row) => jsx("div", {
+                        className: "t3-np-approval-detail-row",
+                        children: [
+                          jsx("dt", { className: "t3-np-approval-detail-label", children: row.label }, "dt"),
+                          jsx("dd", {
+                            className: `t3-np-approval-detail-value${row.mono ? " is-mono" : ""}`,
+                            children: row.value,
+                          }, "dd"),
+                        ],
+                      }, row.label)),
+                    }, "approval-details")]
+                    : []),
+                  ...(item.supportsFeedback
+                    ? [jsx("input", {
+                      type: "text",
+                      className: "t3-np-reason-input",
+                      "data-t3-approval-reason": item.requestId,
+                      disabled: busy || item.canRespond === false,
+                      placeholder: "Optional feedback…",
+                      value: feedbackVal,
+                      onChange: (event) => {
+                        const val = event?.target?.value ?? "";
+                        setApprovalReasonsById((prev) => ({ ...prev, [hostKey]: val }));
+                      },
+                      onKeyDown: (event) => {
+                        event?.stopPropagation?.();
+                      },
+                    }, "feedback")]
                     : []),
                   jsx("div", {
                     className: "t3-np-approval-actions",
-                    children: [
-                      jsx("button", {
-                        type: "button",
-                        className: "t3-np-btn t3-np-btn-primary",
-                        "data-t3-approval-decision": "accept",
-                        disabled: busy || item.canRespond === false,
-                        onClick: (event) => void handleHostApprovalClick(item, "accept", event),
-                        children: "Approve",
-                      }, "approve"),
-                      ...(alwaysDecision
-                        ? [jsx("button", {
-                          type: "button",
-                          className: "t3-np-btn t3-np-btn-secondary",
-                          "data-t3-approval-decision": alwaysDecision,
-                          disabled: busy || item.canRespond === false,
-                          onClick: (event) => void handleHostApprovalClick(item, alwaysDecision, event),
-                          children: alwaysDecision === "acceptForSession" ? "This session" : "Always",
-                        }, "always")]
-                        : []),
-                      jsx("button", {
-                        type: "button",
-                        className: "t3-np-btn t3-np-btn-danger",
-                        "data-t3-approval-decision": "decline",
-                        disabled: busy || item.canRespond === false,
-                        onClick: (event) => void handleHostApprovalClick(item, "decline", event),
-                        children: "Deny",
-                      }, "deny"),
-                    ],
+                    children: actions.map((action) => jsx("button", {
+                      type: "button",
+                      className: `t3-np-btn t3-np-btn-${action.variant}`,
+                      "data-t3-approval-decision": action.decision,
+                      disabled: busy || item.canRespond === false,
+                      onClick: (event) => void handleHostApprovalClick(item, action.decision, event),
+                      children: action.label,
+                    }, action.decision)),
                   }, "actions"),
                 ],
-              }, `host:${item.requestId}`);
+              }, hostKey);
             }),
             ...momentoApprovals.map((q) => {
               const busy = Boolean(submittingById[q.id]);
