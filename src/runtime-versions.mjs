@@ -407,12 +407,12 @@ export function formatGrantRemaining(seconds) {
   if (seconds <= 0) return "Expired";
   const totalSeconds = Math.ceil(seconds);
   if (totalSeconds < 60) {
-    return `${Math.max(1, Math.floor(seconds))}s`;
+    return `${totalSeconds}s`;
   }
+  const totalMinutes = Math.floor(totalSeconds / 60);
   if (totalSeconds < 3600) {
-    return `${Math.floor(seconds / 60)}m`;
+    return `${totalMinutes}m`;
   }
-  const totalMinutes = Math.floor(seconds / 60);
   if (totalSeconds < 86400) {
     const hours = Math.floor(totalMinutes / 60);
     const minutes = totalMinutes % 60;
@@ -435,11 +435,20 @@ export function getGrantBarState(percent) {
   return "normal";
 }
 
+function toFiniteNumber(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
 /**
  * Compute live remaining seconds, total duration, clamped percentage (0..100),
  * expiry state, and progress bar threshold state for a normalized grant.
  */
-export function getGrantRemaining(grant, nowMs = Date.now()) {
+export function getGrantRemaining(grant, nowMs = Date.now(), receivedAtMs = null) {
   if (!isPlainObject(grant)) {
     return {
       remainingSeconds: null,
@@ -456,9 +465,21 @@ export function getGrantRemaining(grant, nowMs = Date.now()) {
   if (expiresParsed !== null) {
     remainingSeconds = Math.max(0, (expiresParsed.ms - nowMs) / 1000);
   } else {
-    const fallbackRemaining = toNonNegativeNumber(grant.remainingSeconds);
+    const fallbackRemaining = toFiniteNumber(grant.remainingSeconds);
     if (fallbackRemaining !== null) {
-      remainingSeconds = fallbackRemaining;
+      if (fallbackRemaining <= 0) {
+        remainingSeconds = 0;
+      } else if (
+        typeof receivedAtMs === "number"
+        && Number.isFinite(receivedAtMs)
+        && typeof nowMs === "number"
+        && Number.isFinite(nowMs)
+        && nowMs > receivedAtMs
+      ) {
+        remainingSeconds = Math.max(0, fallbackRemaining - (nowMs - receivedAtMs) / 1000);
+      } else {
+        remainingSeconds = fallbackRemaining;
+      }
     }
   }
 
@@ -499,6 +520,7 @@ function normalizeActiveGrant(raw) {
   const grantedParsed = parseIsoTimestamp(raw.grantedAt);
   const expiresParsed = parseIsoTimestamp(raw.expiresAt);
 
+  const rawRemaining = toFiniteNumber(raw.remainingSeconds);
   return {
     id,
     kind,
@@ -507,7 +529,7 @@ function normalizeActiveGrant(raw) {
     grantedAt: grantedParsed ? grantedParsed.iso : null,
     expiresAt: expiresParsed ? expiresParsed.iso : null,
     durationSeconds: toNonNegativeNumber(raw.durationSeconds),
-    remainingSeconds: toNonNegativeNumber(raw.remainingSeconds),
+    remainingSeconds: rawRemaining === null ? null : Math.max(0, rawRemaining),
   };
 }
 
@@ -689,7 +711,7 @@ export function createRuntimeVersionsStore({
         }
         consecutiveFailures = 0;
         lastSuccessAt = nowImpl();
-        snapshot = normalized;
+        snapshot = { ...normalized, receivedAtMs: lastSuccessAt };
         notify();
         return snapshot;
       } catch {
@@ -808,6 +830,9 @@ export function useThreadRuntimeVersion(React, threadId) {
     thread: entry,
     latest: snapshot.latest,
     status: getRuntimeStatus(entry, snapshot.latest),
+    receivedAtMs: typeof snapshot.receivedAtMs === "number" && Number.isFinite(snapshot.receivedAtMs)
+      ? snapshot.receivedAtMs
+      : null,
   };
 }
 
@@ -1055,11 +1080,11 @@ function useGrantClock(React, enabled) {
   if (!hasHooks) {
     return Date.now();
   }
-  const [nowMs, setNowMs] = React.useState(() => Date.now());
+  const [, setTick] = React.useState(0);
   React.useEffect(() => {
     if (!enabled) return undefined;
     const id = globalThis.setInterval(() => {
-      setNowMs(Date.now());
+      setTick((count) => count + 1);
     }, GRANT_TICK_INTERVAL_MS);
     if (id && typeof id.unref === "function") {
       id.unref();
@@ -1068,22 +1093,22 @@ function useGrantClock(React, enabled) {
       globalThis.clearInterval(id);
     };
   }, [enabled]);
-  return nowMs;
+  return Date.now();
 }
 
-function buildActiveGrantItems(activeGrants, nowMs) {
+function buildActiveGrantItems(activeGrants, nowMs, receivedAtMs = null) {
   if (!Array.isArray(activeGrants) || activeGrants.length === 0) return [];
   const items = [];
   for (let i = 0; i < activeGrants.length; i += 1) {
     const grant = activeGrants[i];
-    const timing = getGrantRemaining(grant, nowMs);
+    const timing = getGrantRemaining(grant, nowMs, receivedAtMs);
     if (timing.expired) continue;
     const kindLabel = formatGrantKind(grant.kind);
     const chipLabel = grant.target ? `${kindLabel} · ${grant.target}` : kindLabel;
     const remainingText = formatGrantRemaining(timing.remainingSeconds);
     const safeId = (grant.id || grant.kind || `grant-${i}`).replace(/[^a-zA-Z0-9_-]/g, "-");
     items.push({
-      key: grant.id || `${grant.kind || "grant"}-${grant.target || i}-${i}`,
+      key: `${grant.id || grant.kind || "grant"}-${i}`,
       domId: `t3-rt-grant-detail-${safeId}-${i}`,
       grant,
       timing,
@@ -1114,7 +1139,32 @@ function renderGrantDetailRow(jsx, jsxs, key, label, value, title) {
   }, key);
 }
 
-function renderGrantItem(jsx, jsxs, item) {
+function renderGrantChip(jsx, jsxs, item, { isActive, onHover, onFocus, onBlur, onToggle }) {
+  const { grant, timing, chipLabel, remainingText } = item;
+  return jsxs("button", {
+    type: "button",
+    className: `t3-rt-grant-chip t3-rt-grant-chip--${timing.state}${isActive ? " t3-rt-grant-chip--active" : ""}`,
+    "data-t3-grant-id": grant.id || undefined,
+    "data-t3-grant-kind": grant.kind || undefined,
+    "data-t3-grant-state": timing.state,
+    "aria-expanded": isActive ? "true" : "false",
+    "aria-controls": isActive ? item.domId : undefined,
+    onMouseEnter: onHover,
+    onFocus,
+    onBlur,
+    onClick: onToggle,
+    children: [
+      jsx("span", { className: "t3-rt-grant-dot", "aria-hidden": true }, "dot"),
+      jsx("span", { className: "t3-rt-grant-chip-label", children: chipLabel }, "label"),
+      remainingText
+        ? jsx("span", { className: `t3-rt-grant-chip-time t3-rt-grant-chip-time--${timing.state}`, children: remainingText }, "time")
+        : null,
+    ],
+  }, item.key);
+}
+
+function renderGrantDetailCard(jsx, jsxs, item) {
+  if (!item) return null;
   const { grant, timing, kindLabel, chipLabel, remainingText, grantedLabel, expiresLabel } = item;
   const pct = timing.percent;
   const widthPct = pct !== null && pct > 0 ? `max(${pct}%, 6px)` : "0%";
@@ -1135,75 +1185,62 @@ function renderGrantItem(jsx, jsxs, item) {
   ].filter(Boolean);
 
   return jsxs("div", {
-    className: `t3-rt-grant-item t3-rt-grant-item--${timing.state}`,
-    "data-t3-grant-id": grant.id || undefined,
-    "data-t3-grant-kind": grant.kind || undefined,
-    "data-t3-grant-state": timing.state,
+    id: item.domId,
+    role: "region",
+    "aria-label": `${chipLabel} details`,
+    className: "t3-rt-grant-popover",
+    "data-t3-grant-detail": grant.id || item.key,
     children: [
-      jsxs("button", {
-        type: "button",
-        className: `t3-rt-grant-chip t3-rt-grant-chip--${timing.state}`,
-        "aria-describedby": item.domId,
-        children: [
-          jsx("span", { className: "t3-rt-grant-dot", "aria-hidden": true }, "dot"),
-          jsx("span", { className: "t3-rt-grant-chip-label", children: chipLabel }, "label"),
-          remainingText
-            ? jsx("span", { className: `t3-rt-grant-chip-time t3-rt-grant-chip-time--${timing.state}`, children: remainingText }, "time")
-            : null,
-        ],
-      }, "chip"),
-      jsxs("div", {
-        id: item.domId,
-        role: "region",
-        "aria-label": `${chipLabel} details`,
-        className: "t3-rt-grant-popover",
-        children: [
-          jsx("div", { className: "t3-rt-rows", children: detailRows }, "rows"),
-          timing.remainingSeconds !== null || pct !== null
-            ? jsxs("div", {
-              className: "t3-rt-res t3-rt-grant-progress",
+      jsx("div", { className: "t3-rt-rows", children: detailRows }, "rows"),
+      timing.remainingSeconds !== null || pct !== null
+        ? jsxs("div", {
+          className: "t3-rt-res t3-rt-grant-progress",
+          children: [
+            jsxs("div", {
+              className: "t3-rt-res-header",
               children: [
-                jsxs("div", {
-                  className: "t3-rt-res-header",
+                jsx("span", { className: "t3-rt-res-label", children: "Remaining" }, "rlbl"),
+                jsxs("span", {
+                  className: "t3-rt-res-meta",
                   children: [
-                    jsx("span", { className: "t3-rt-res-label", children: "Remaining" }, "rlbl"),
-                    jsxs("span", {
-                      className: "t3-rt-res-meta",
-                      children: [
-                        remainingText
-                          ? jsx("span", { className: "t3-rt-res-usage", children: remainingText }, "rtime")
-                          : null,
-                        pctLabel
-                          ? jsx("span", { className: `t3-rt-res-pct t3-rt-res-pct--${timing.state}`, children: pctLabel }, "rpct")
-                          : null,
-                      ],
-                    }, "rmeta"),
+                    remainingText
+                      ? jsx("span", { className: "t3-rt-res-usage", children: remainingText }, "rtime")
+                      : null,
+                    pctLabel
+                      ? jsx("span", { className: `t3-rt-res-pct t3-rt-res-pct--${timing.state}`, children: pctLabel }, "rpct")
+                      : null,
                   ],
-                }, "rhdr"),
-                jsx("div", {
-                  className: "t3-rt-res-track",
-                  ...a11yProgressProps,
-                  children: jsx("div", {
-                    className: `t3-rt-res-fill t3-rt-res-fill--${timing.state}`,
-                    style: { width: widthPct },
-                  }, "rfill"),
-                }, "rtrack"),
+                }, "rmeta"),
               ],
-            }, "progress")
-            : null,
-        ],
-      }, "popover"),
+            }, "rhdr"),
+            jsx("div", {
+              className: "t3-rt-res-track",
+              ...a11yProgressProps,
+              children: jsx("div", {
+                className: `t3-rt-res-fill t3-rt-res-fill--${timing.state}`,
+                style: { width: widthPct },
+              }, "rfill"),
+            }, "rtrack"),
+          ],
+        }, "progress")
+        : null,
     ],
-  }, item.key);
+  }, `detail-${item.key}`);
 }
 
 function renderDetailsSection(React, jsx, jsxs, SectionComp, threadId, nowOverride = null) {
   const info = useThreadRuntimeVersion(React, threadId);
   const rawGrants = info?.thread?.activeGrants ?? [];
-  const hasExpiringGrant = rawGrants.some((grant) => Boolean(grant.expiresAt));
+  const hasExpiringGrant = rawGrants.some(
+    (grant) => Boolean(grant.expiresAt) || typeof grant.remainingSeconds === "number",
+  );
   const clockNow = useGrantClock(React, hasExpiringGrant);
+  const hasStateHook = Boolean(React && typeof React.useState === "function");
+  const [hoveredKey, setHoveredKey] = hasStateHook ? React.useState(null) : [null, () => {}];
+  const [focusedKey, setFocusedKey] = hasStateHook ? React.useState(null) : [null, () => {}];
+  const [pinnedKey, setPinnedKey] = hasStateHook ? React.useState(null) : [null, () => {}];
   if (!info) return null;
-  const { thread, latest, status } = info;
+  const { thread, latest, status, receivedAtMs = null } = info;
   const nowMs = typeof nowOverride === "number" && Number.isFinite(nowOverride) ? nowOverride : clockNow;
   const outdatedSet = new Set(status?.outdatedComponents ?? []);
 
@@ -1252,7 +1289,11 @@ function renderDetailsSection(React, jsx, jsxs, SectionComp, threadId, nowOverri
   ].filter(Boolean);
 
   const resourceItems = buildResourceItems(thread.resources);
-  const grantItems = buildActiveGrantItems(rawGrants, nowMs);
+  const grantItems = buildActiveGrantItems(rawGrants, nowMs, receivedAtMs);
+  const activeGrantKey = hoveredKey ?? focusedKey ?? pinnedKey;
+  const activeGrantItem = activeGrantKey
+    ? grantItems.find((item) => item.key === activeGrantKey) ?? null
+    : null;
 
   if (rows.length === 0 && resourceItems.length === 0 && grantItems.length === 0) return null;
 
@@ -1294,6 +1335,7 @@ function renderDetailsSection(React, jsx, jsxs, SectionComp, threadId, nowOverri
       jsxs("div", {
         className: "t3-rt-details-grants",
         "data-t3-runtime-grants": threadId,
+        onMouseLeave: () => setHoveredKey(null),
         children: [
           jsxs("div", {
             className: "t3-rt-res-section-header",
@@ -1304,8 +1346,17 @@ function renderDetailsSection(React, jsx, jsxs, SectionComp, threadId, nowOverri
           }, "ghdr"),
           jsx("div", {
             className: "t3-rt-grant-list",
-            children: grantItems.map((item) => renderGrantItem(jsx, jsxs, item)),
+            children: grantItems.map((item) =>
+              renderGrantChip(jsx, jsxs, item, {
+                isActive: activeGrantItem?.key === item.key,
+                onHover: () => setHoveredKey(item.key),
+                onFocus: () => setFocusedKey(item.key),
+                onBlur: () => setFocusedKey((cur) => (cur === item.key ? null : cur)),
+                onToggle: () => setPinnedKey((cur) => (cur === item.key ? null : item.key)),
+              }),
+            ),
           }, "glist"),
+          activeGrantItem ? renderGrantDetailCard(jsx, jsxs, activeGrantItem) : null,
         ],
       }, "grants"),
     );

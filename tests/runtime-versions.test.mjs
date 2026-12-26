@@ -970,9 +970,12 @@ describe("activeGrants formatting, normalization, and UI (mo-z29pxn)", () => {
     assert.equal(formatGrantRemaining(-12), "Expired");
     assert.equal(formatGrantRemaining(45), "45s");
     assert.equal(formatGrantRemaining(0.5), "1s");
+    assert.equal(formatGrantRemaining(59.5), "1m");
     assert.equal(formatGrantRemaining(2580), "43m");
+    assert.equal(formatGrantRemaining(3599.5), "1h");
     assert.equal(formatGrantRemaining(3600), "1h");
     assert.equal(formatGrantRemaining(3720), "1h 2m");
+    assert.equal(formatGrantRemaining(86399.5), "1d");
     assert.equal(formatGrantRemaining(86400), "1d");
     assert.equal(formatGrantRemaining(90000), "1d 1h");
     assert.equal(formatGrantRemaining(null), null);
@@ -1042,6 +1045,33 @@ describe("activeGrants formatting, normalization, and UI (mo-z29pxn)", () => {
     assert.equal(fallback.percent, 50);
     assert.equal(fallback.expired, false);
     assert.equal(fallback.state, "normal");
+
+    // Counts down remainingSeconds-only grants using receivedAtMs
+    const countdown = getGrantRemaining({
+      durationSeconds: 100,
+      remainingSeconds: 30,
+    }, nowMs + 20_000, nowMs);
+    assert.equal(countdown.remainingSeconds, 10);
+    assert.equal(countdown.percent, 10);
+    assert.equal(countdown.expired, false);
+    assert.equal(countdown.state, "critical");
+
+    const countdownExpired = getGrantRemaining({
+      durationSeconds: 100,
+      remainingSeconds: 30,
+    }, nowMs + 45_000, nowMs);
+    assert.equal(countdownExpired.remainingSeconds, 0);
+    assert.equal(countdownExpired.expired, true);
+
+    // Negative remainingSeconds without expiresAt is treated as expired
+    const negExpired = getGrantRemaining({
+      durationSeconds: 600,
+      remainingSeconds: -5,
+    }, nowMs);
+    assert.equal(negExpired.remainingSeconds, 0);
+    assert.equal(negExpired.percent, 0);
+    assert.equal(negExpired.expired, true);
+    assert.equal(negExpired.state, "critical");
   });
 
   test("normalizeRuntimeVersionsPayload filters malformed grants and guards non-strings", () => {
@@ -1075,6 +1105,12 @@ describe("activeGrants formatting, normalization, and UI (mo-z29pxn)", () => {
               durationSeconds: -10,
               remainingSeconds: "300",
             },
+            {
+              id: "grant-neg",
+              kind: "ssh",
+              target: "hq1",
+              remainingSeconds: -5,
+            },
           ],
         },
         "t-non-array": {
@@ -1086,7 +1122,7 @@ describe("activeGrants formatting, normalization, and UI (mo-z29pxn)", () => {
       },
     });
 
-    assert.equal(payload.threads["t-valid"].activeGrants.length, 2);
+    assert.equal(payload.threads["t-valid"].activeGrants.length, 3);
     assert.deepEqual(payload.threads["t-valid"].activeGrants[0], {
       id: "grant-1",
       kind: "ssh",
@@ -1107,6 +1143,7 @@ describe("activeGrants formatting, normalization, and UI (mo-z29pxn)", () => {
       durationSeconds: null,
       remainingSeconds: 300,
     });
+    assert.equal(payload.threads["t-valid"].activeGrants[2].remainingSeconds, 0);
     assert.deepEqual(payload.threads["t-non-array"].activeGrants, []);
     assert.deepEqual(payload.threads["t-null"].activeGrants, []);
   });
@@ -1192,9 +1229,31 @@ describe("activeGrants formatting, normalization, and UI (mo-z29pxn)", () => {
         },
       },
     });
-    const React = { useSyncExternalStore: () => fixture };
+    const states = [];
+    let stateIdx = 0;
+    const React = {
+      useSyncExternalStore: () => fixture,
+      useState: (initial) => {
+        const idx = stateIdx++;
+        if (idx >= states.length) {
+          states.push(typeof initial === "function" ? initial() : initial);
+        }
+        return [
+          states[idx],
+          (next) => {
+            states[idx] = typeof next === "function" ? next(states[idx]) : next;
+          },
+        ];
+      },
+      useEffect: () => {},
+    };
     const Details = createRuntimeDetailsComponent(React, fakeJsx, fakeJsx, null);
-    const out = Details({ threadId: "t-grants-only", now: nowMs });
+    const render = () => {
+      stateIdx = 0;
+      return Details({ threadId: "t-grants-only", now: nowMs });
+    };
+
+    const out = render();
     assert.ok(out);
 
     const section = collectNodes(out, (n) => n.props?.["data-t3-runtime-grants"] === "t-grants-only");
@@ -1211,25 +1270,99 @@ describe("activeGrants formatting, normalization, and UI (mo-z29pxn)", () => {
 
     const buttons = collectNodes(out, (n) => n.type === "button" && String(n.props?.className ?? "").includes("t3-rt-grant-chip"));
     assert.equal(buttons.length, 2);
-    assert.ok(buttons[0].props["aria-describedby"]);
-    assert.ok(buttons[1].props["aria-describedby"]);
+    assert.equal(buttons[0].props["aria-expanded"], "false");
+    assert.equal(buttons[1].props["aria-expanded"], "false");
+    // No detail card rendered before hover/focus/click
+    assert.equal(collectNodes(out, (n) => n.props?.className === "t3-rt-grant-popover").length, 0);
 
-    const popovers = collectNodes(out, (n) => n.props?.className === "t3-rt-grant-popover");
-    assert.equal(popovers.length, 2);
-    assert.equal(popovers[0].props.id, buttons[0].props["aria-describedby"]);
-    assert.equal(popovers[1].props.id, buttons[1].props["aria-describedby"]);
+    // Hovering chip 1 opens its shared detail card below the list
+    buttons[0].props.onMouseEnter();
+    const hovered0 = render();
+    const popover0 = collectNodes(hovered0, (n) => n.props?.className === "t3-rt-grant-popover");
+    assert.equal(popover0.length, 1);
+    const bar0 = collectNodes(hovered0, (n) => n.props?.role === "progressbar");
+    assert.equal(bar0.length, 1);
+    assert.equal(bar0[0].props["aria-label"], "SSH · hq0 remaining time");
+    assert.equal(bar0[0].props["aria-valuenow"], 72);
+    const fill0 = collectNodes(hovered0, (n) => String(n.props?.className ?? "").includes("t3-rt-res-fill"));
+    assert.ok(fill0[0].props.className.includes("t3-rt-res-fill--normal"));
+    assert.equal(fill0[0].props.style.width, "max(71.67%, 6px)");
 
-    const bars = collectNodes(out, (n) => n.props?.role === "progressbar");
-    assert.equal(bars.length, 2);
-    assert.equal(bars[0].props["aria-label"], "SSH · hq0 remaining time");
-    assert.equal(bars[0].props["aria-valuenow"], 72);
-    assert.equal(bars[1].props["aria-label"], "DB · pg-read remaining time");
-    assert.equal(bars[1].props["aria-valuenow"], 8);
+    // Hovering chip 2 switches the shared detail card cleanly without moving chip 2
+    buttons[1].props.onMouseEnter();
+    const hovered1 = render();
+    const buttons1 = collectNodes(hovered1, (n) => n.type === "button" && String(n.props?.className ?? "").includes("t3-rt-grant-chip"));
+    assert.equal(buttons1[1].props["aria-expanded"], "true");
+    const popover1 = collectNodes(hovered1, (n) => n.props?.className === "t3-rt-grant-popover");
+    assert.equal(popover1.length, 1);
+    assert.equal(popover1[0].props.id, buttons1[1].props["aria-controls"]);
+    const bar1 = collectNodes(hovered1, (n) => n.props?.role === "progressbar");
+    assert.equal(bar1.length, 1);
+    assert.equal(bar1[0].props["aria-label"], "DB · pg-read remaining time");
+    assert.equal(bar1[0].props["aria-valuenow"], 8);
+    const fill1 = collectNodes(hovered1, (n) => String(n.props?.className ?? "").includes("t3-rt-res-fill"));
+    assert.ok(fill1[0].props.className.includes("t3-rt-res-fill--critical"));
+    assert.equal(fill1[0].props.style.width, "max(8.33%, 6px)");
 
-    const fills = collectNodes(out, (n) => String(n.props?.className ?? "").includes("t3-rt-res-fill"));
-    assert.ok(fills[0].props.className.includes("t3-rt-res-fill--normal"));
-    assert.equal(fills[0].props.style.width, "max(71.67%, 6px)");
-    assert.ok(fills[1].props.className.includes("t3-rt-res-fill--critical"));
-    assert.equal(fills[1].props.style.width, "max(8.33%, 6px)");
+    // Leaving the grants section closes the hover card
+    const section1 = collectNodes(hovered1, (n) => n.props?.["data-t3-runtime-grants"] === "t-grants-only")[0];
+    section1.props.onMouseLeave();
+    const closed = render();
+    assert.equal(collectNodes(closed, (n) => n.props?.className === "t3-rt-grant-popover").length, 0);
+  });
+
+  test("newly arriving grant uses fresh Date.now() immediately (no stale mount clock)", () => {
+    let fakeNow = Date.parse("2026-12-26T12:00:00Z");
+    const origDateNow = Date.now;
+    Date.now = () => fakeNow;
+    try {
+      let currentSnapshot = normalizeRuntimeVersionsPayload({
+        threads: { "t-late": { agentGuard: "g1", activeGrants: [] } },
+      });
+      const states = [];
+      let stateIdx = 0;
+      const React = {
+        useSyncExternalStore: () => currentSnapshot,
+        useState: (initial) => {
+          const idx = stateIdx++;
+          if (idx >= states.length) {
+            states.push(typeof initial === "function" ? initial() : initial);
+          }
+          return [states[idx], (v) => { states[idx] = typeof v === "function" ? v(states[idx]) : v; }];
+        },
+        useEffect: () => {},
+      };
+      const Details = createRuntimeDetailsComponent(React, fakeJsx, fakeJsx, null);
+
+      // Initial mount at 12:00 with no grants
+      stateIdx = 0;
+      Details({ threadId: "t-late" });
+
+      // 2 hours later (14:00), a 30-minute grant arrives (expires 14:29)
+      fakeNow = Date.parse("2026-12-26T14:00:00Z");
+      currentSnapshot = normalizeRuntimeVersionsPayload({
+        threads: {
+          "t-late": {
+            agentGuard: "g1",
+            activeGrants: [
+              {
+                id: "g-late",
+                kind: "ssh",
+                target: "hq0",
+                grantedAt: "2026-12-26T13:59:00Z",
+                expiresAt: "2026-12-26T14:29:00Z",
+                durationSeconds: 1800,
+              },
+            ],
+          },
+        },
+      });
+      stateIdx = 0;
+      const out = Details({ threadId: "t-late" });
+      const chipTimes = collectNodes(out, (n) => String(n.props?.className ?? "").startsWith("t3-rt-grant-chip-time")).map((n) => n.props.children);
+      assert.deepEqual(chipTimes, ["29m"]);
+    } finally {
+      Date.now = origDateNow;
+    }
   });
 });
