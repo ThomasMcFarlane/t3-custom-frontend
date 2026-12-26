@@ -2928,9 +2928,13 @@ export function EmbedWidgetFrame({
     });
   }
 
+  const isLegacyMomentoPill = isMomentoBottomPillWidget(widget);
+
   return jsx("div", {
     className: "t3-composer-embed-item",
     "data-t3-composer-embed-id": widget.widgetId,
+    "data-pill-kind": isLegacyMomentoPill ? "legacy-iframe" : undefined,
+    "data-t3-pill-container": isLegacyMomentoPill ? `legacy-iframe:${widget.widgetId}` : undefined,
     "data-pinned": !widget.isDefault ? "true" : undefined,
     "data-visible": effectiveVisible ? "true" : "false",
     "aria-hidden": !effectiveVisible || undefined,
@@ -3282,9 +3286,13 @@ function WarmEmbedOverlayItem({
         pointerEvents: "none",
       };
 
+  const isLegacyMomentoPill = isMomentoBottomPillWidget(widget);
+
   return jsx("div", {
     className: "t3-warm-embed-item",
     "data-t3-warm-embed-widget": widget.widgetId,
+    "data-pill-kind": isLegacyMomentoPill ? "legacy-iframe" : undefined,
+    "data-t3-pill-container": isLegacyMomentoPill ? `legacy-iframe:${widget.widgetId}` : undefined,
     "data-visible": effectiveVisible ? "true" : "false",
     "data-expanded": effectiveVisible && cachedState?.expanded ? "true" : "false",
     "aria-hidden": !effectiveVisible || undefined,
@@ -4561,6 +4569,14 @@ export function ComposerWidgetSlot({
       return { ...prev, [visKey]: next };
     });
   }, [chatKey]);
+  const handleNativeVisibilityChange = useCallback((widgetId, visible, targetChatKey = chatKey) => {
+    const visKey = `${targetChatKey ?? ""}\0native:${widgetId}`;
+    setEmbedVisibility((prev) => {
+      const next = Boolean(visible);
+      if (prev[visKey] === next) return prev;
+      return { ...prev, [visKey]: next };
+    });
+  }, [chatKey]);
 
   const placeholderRefs = useRef(new Map());
   const subscribePaneId = useCallback(
@@ -4696,7 +4712,13 @@ export function ComposerWidgetSlot({
     if (widget.kind === "html") return true;
     const visKey = `${chatKey ?? ""}\0${widget.widgetId}`;
     if (isMomentoBottomPillWidget(widget)) {
-      return embedVisibility[visKey] === true || Boolean(voiceDockActive);
+      const nativeVisKey = `${chatKey ?? ""}\0native:${widget.widgetId}`;
+      const nativeVisible = embedVisibility[nativeVisKey] === true || Boolean(voiceDockActive);
+      const cached = widget.isDefault ? embedStateCache?.get?.(chatKey, widget.widgetId) : null;
+      const legacyVisible = cached
+        ? cached.visible === true
+        : (widget.isDefault ? embedVisibility[visKey] === true : embedVisibility[visKey] !== false);
+      return nativeVisible || legacyVisible;
     }
     if (widget.isDefault) {
       const cached = embedStateCache?.get?.(chatKey, widget.widgetId);
@@ -4710,7 +4732,7 @@ export function ComposerWidgetSlot({
   const hasVisible = hasVisibleWidgets || voiceDockActive;
   let hasExpandedWidget = false;
   for (const widget of visibleWidgets) {
-    if (widget.kind === "url" && widget.isDefault && !isMomentoBottomPillWidget(widget)) {
+    if (widget.kind === "url" && widget.isDefault) {
       const cached = embedStateCache?.get?.(chatKey, widget.widgetId) ?? null;
       if (cached?.visible && cached?.expanded) {
         hasExpandedWidget = true;
@@ -4748,7 +4770,7 @@ export function ComposerWidgetSlot({
   };
 
   const hostedDefaultWidgets = hostedPaneId
-    ? slotWidgets.filter((widget) => widget.kind === "url" && widget.isDefault && !isMomentoBottomPillWidget(widget))
+    ? slotWidgets.filter((widget) => widget.kind === "url" && widget.isDefault)
     : EMPTY_LIST;
   const hostedWidgetSignature = hostedDefaultWidgets
     .map((widget) => `${widget.widgetId}:${widget.urlTemplate ?? widget.url}`)
@@ -4840,24 +4862,9 @@ export function ComposerWidgetSlot({
       : (voiceJoinMode === "side" && joinedPillWidth ? "side" : "none");
   const voiceJoined = domVoiceJoinMode !== "none";
 
-  const widgetChildren = slotWidgets.map((widget) => {
-    if (isMomentoBottomPillWidget(widget)) {
-      const isPrimaryNative = widget === nativeBottomPillWidget;
-      return jsx(NativeBottomPill, {
-        React,
-        jsx,
-        widgetId: widget.widgetId,
-        momentoOrigin: extractMomentoOriginFromWidget(widget),
-        context,
-        hostApprovalsStore,
-        openThread,
-        voiceDockActive: isPrimaryNative ? voiceDockActive : false,
-        voiceDockRef: isPrimaryNative ? voiceDockRef : null,
-        transcriptOpen: isPrimaryNative ? transcriptOpen : false,
-        onVoiceDockKeyDown: isPrimaryNative ? handleVoiceDockKeyDown : null,
-        onVisibilityChange: handleVisibilityChange,
-      }, `native-pill:${widget.widgetId}`);
-    }
+  const widgetChildren = slotWidgets.flatMap((widget) => {
+    const isMomentoPill = isMomentoBottomPillWidget(widget);
+    let legacyNode = null;
     if (widget.kind === "url" && widget.isDefault && hostedPaneId) {
       const cached = embedStateCache?.get?.(chatKey, widget.widgetId) ?? null;
       const isVisible = Boolean(cached?.visible);
@@ -4865,7 +4872,7 @@ export function ComposerWidgetSlot({
         ? Math.min(360, cached.collapsedHeight)
         : DEFAULT_EMBED_HEIGHT;
       const reservedHeight = isVisible ? Math.min(360, Math.max(MIN_WIDGET_HEIGHT, collapsedHeight)) : 0;
-      return jsx("div", {
+      legacyNode = jsx("div", {
         ref: (el) => {
           if (el) {
             placeholderRefs.current.set(widget.widgetId, el);
@@ -4877,15 +4884,16 @@ export function ComposerWidgetSlot({
         className: "t3-composer-embed-placeholder",
         "data-t3-composer-embed-placeholder": widget.widgetId,
         "data-t3-composer-embed-id": widget.widgetId,
+        "data-pill-kind": isMomentoPill ? "legacy-iframe" : undefined,
+        "data-t3-pill-container": isMomentoPill ? `legacy-iframe:${widget.widgetId}` : undefined,
         "data-visible": isVisible ? "true" : "false",
         "aria-hidden": true,
         style: {
           height: `${reservedHeight}px`,
         },
       }, `embed-placeholder:${widget.widgetId}`);
-    }
-    if (widget.kind === "url") {
-      return jsx(EmbedWidgetFrame, {
+    } else if (widget.kind === "url") {
+      legacyNode = jsx(EmbedWidgetFrame, {
         React,
         jsx,
         widget,
@@ -4901,13 +4909,39 @@ export function ComposerWidgetSlot({
         untaggedStateGraceMs,
       }, widget.isDefault ? `embed:default:${widget.widgetId}` : `embed:${chatKey}:${widget.widgetId}`);
     }
-    return jsx(PinnedWidgetCard, {
+
+    if (isMomentoPill) {
+      const isPrimaryNative = widget === nativeBottomPillWidget;
+      const nativeNode = jsx(NativeBottomPill, {
+        React,
+        jsx,
+        widgetId: widget.widgetId,
+        momentoOrigin: extractMomentoOriginFromWidget(widget),
+        context,
+        hostApprovalsStore,
+        openThread,
+        voiceDockActive: isPrimaryNative ? voiceDockActive : false,
+        voiceDockRef: isPrimaryNative ? voiceDockRef : null,
+        transcriptOpen: isPrimaryNative ? transcriptOpen : false,
+        onVoiceDockKeyDown: isPrimaryNative ? handleVoiceDockKeyDown : null,
+        onVisibilityChange: handleNativeVisibilityChange,
+      }, `native-pill:${widget.widgetId}`);
+      // Stack original Momento iframe pill ABOVE NativeBottomPill so the iframe's
+      // upward-growing warm overlay never covers the native pill below it.
+      return legacyNode ? [legacyNode, nativeNode] : [nativeNode];
+    }
+
+    if (legacyNode) {
+      return [legacyNode];
+    }
+
+    return [jsx(PinnedWidgetCard, {
       jsx,
       widget,
       theme,
       onToggle: () => pinnedStore.toggleCollapsed(chatKey, widget.widgetId),
       onUnpin: () => pinnedStore.unpin(chatKey, widget.widgetId),
-    }, `pinned:${widget.widgetId}`);
+    }, `pinned:${widget.widgetId}`)];
   });
 
   return jsx("div", {

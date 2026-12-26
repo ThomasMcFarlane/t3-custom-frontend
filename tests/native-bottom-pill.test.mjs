@@ -719,7 +719,7 @@ test("mo-lsmwj9 critical double-submit guard (05:05 ICT repro): Back/Next/Submit
   host.cleanup();
 });
 
-test("mo-lsmwj9: ComposerWidgetSlot renders NativeBottomPill for Momento (zero iframe) while keeping generic non-Momento pinned widgets", () => {
+test("mo-lsmwj9 + stack-both-pills: ComposerWidgetSlot stacks original Momento iframe pill above NativeBottomPill while keeping generic non-Momento pinned widgets", () => {
   clearSharedMomentoApiClients();
   const host = makeStatefulReact();
   const themeStore = createThemeStore({ documentObj: null });
@@ -746,6 +746,7 @@ test("mo-lsmwj9: ComposerWidgetSlot renders NativeBottomPill for Momento (zero i
     }],
   };
   const embedStateCache = createEmbedWidgetStateCache();
+  embedStateCache.set("hq0:t-1", "momento-dock", { visible: true, height: 40, expanded: false });
   const warmEmbedRegistry = createWarmEmbedHostRegistry();
   warmEmbedRegistry.syncPanes([{ paneId: "pane-1", chatKeys: ["hq0:t-1"] }]);
   const voiceDockStore = createVoiceDockStore();
@@ -771,22 +772,160 @@ test("mo-lsmwj9: ComposerWidgetSlot renders NativeBottomPill for Momento (zero i
   });
   host.flush();
 
+  assert.equal(tree.props.className, "t3-composer-widget-slot");
   assert.equal(tree.props["data-voice-join-mode"], "inline");
   // No separate external voice-dock div outside NativeBottomPill
   const externalVoiceDock = tree.props.children.find((c) => c?.key === "voice-dock");
   assert.equal(externalVoiceDock, undefined);
-  // Warm embed registry receives ZERO Momento iframes and transcriptOpen=false (no duplicate popover)
+  // Warm embed registry receives the original Momento iframe widget while keeping transcriptOpen=false
   const registeredSlot = warmEmbedRegistry.getSlot("pane-1");
-  assert.equal(registeredSlot.widgets.length, 0);
+  assert.equal(registeredSlot.widgets.length, 1);
+  assert.equal(registeredSlot.widgets[0].widgetId, "momento-dock");
   assert.equal(registeredSlot.transcriptOpen, false);
 
   const widgetChildren = tree.props.children[0].props.children;
-  assert.equal(widgetChildren.length, 3);
-  assert.equal(widgetChildren[0].type, NativeBottomPill);
-  assert.equal(widgetChildren[0].props.voiceDockActive, true);
-  assert.equal(widgetChildren[1].key, "pinned:custom-html-card");
-  assert.equal(widgetChildren[2].key, "embed:hq0:t-1:custom-url-card");
+  assert.equal(widgetChildren.length, 4);
+  // Legacy Momento iframe placeholder stacked ABOVE NativeBottomPill
+  assert.equal(widgetChildren[0].key, "embed-placeholder:momento-dock");
+  assert.equal(widgetChildren[0].props.className, "t3-composer-embed-placeholder");
+  assert.equal(widgetChildren[0].props["data-pill-kind"], "legacy-iframe");
+  assert.equal(widgetChildren[0].props["data-t3-pill-container"], "legacy-iframe:momento-dock");
+  assert.equal(widgetChildren[0].props["data-visible"], "true");
 
+  assert.equal(widgetChildren[1].key, "native-pill:momento-dock");
+  assert.equal(widgetChildren[1].type, NativeBottomPill);
+  assert.equal(widgetChildren[1].props.voiceDockActive, true);
+
+  assert.equal(widgetChildren[2].key, "pinned:custom-html-card");
+  assert.equal(widgetChildren[3].key, "embed:hq0:t-1:custom-url-card");
+
+  host.cleanup();
+});
+
+test("stack-both-pills: non-hosted ComposerWidgetSlot renders both legacy EmbedWidgetFrame and NativeBottomPill with distinct containers and independent visibility/expand state", () => {
+  clearSharedMomentoApiClients();
+  const host = makeStatefulReact();
+  const themeStore = createThemeStore({ documentObj: null });
+  const pinnedStore = createPinnedWidgetStore({ storage: null });
+  const runtimeConfigStore = {
+    subscribe: () => () => {},
+    getSnapshot: () => [{
+      widgetId: "momento-dock",
+      kind: "url",
+      title: "Momento",
+      url: "https://momento.dynacom.dev/embed/pinned-feed?scope={scope}",
+    }],
+  };
+  const embedStateCache = createEmbedWidgetStateCache();
+  const warmEmbedRegistry = createWarmEmbedHostRegistry();
+  const voiceDockStore = createVoiceDockStore();
+  const hostApprovalsStore = createHostApprovalsStore();
+
+  const renderSlot = () => {
+    host.reset();
+    const tree = ComposerWidgetSlot({
+      React: host.React,
+      jsx,
+      chatKey: "hq0:t-stack",
+      environmentId: "hq0",
+      threadId: "t-stack",
+      projectKey: "ThomasMcFarlane/t3-infinity",
+      threadTitle: "Stacked pills test",
+      themeStore,
+      pinnedStore,
+      runtimeConfigStore,
+      embedStateCache,
+      warmEmbedRegistry,
+      voiceDockStore,
+      hostApprovalsStore,
+    });
+    host.flush();
+    return tree;
+  };
+
+  let tree = renderSlot();
+  let widgetChildren = tree.props.children[0].props.children;
+  assert.equal(widgetChildren.length, 2);
+  assert.equal(widgetChildren[0].key, "embed:default:momento-dock");
+  assert.equal(widgetChildren[1].key, "native-pill:momento-dock");
+  assert.equal(widgetChildren[1].type, NativeBottomPill);
+  assert.notEqual(widgetChildren[0].props.onVisibilityChange, widgetChildren[1].props.onVisibilityChange);
+
+  // Toggling native visibility does not clobber legacy visibility and vice versa
+  widgetChildren[1].props.onVisibilityChange("momento-dock", true, "hq0:t-stack");
+  tree = renderSlot();
+  assert.equal(tree.props["data-has-visible"], "true");
+
+  // Legacy iframe reports visible=false while native stays visible=true
+  widgetChildren = tree.props.children[0].props.children;
+  widgetChildren[0].props.onVisibilityChange("momento-dock", false, "hq0:t-stack");
+  tree = renderSlot();
+  assert.equal(tree.props["data-has-visible"], "true");
+
+  // Render both pills independently and verify distinct data-pill-kind & independent expand state
+  const nativeHost = makeStatefulReact();
+  const initialQuestions = [
+    {
+      id: "moq-stack-1",
+      title: "Compare stacked pills?",
+      status: "open",
+      thread_key: "hq0:t-stack",
+      prompts: [
+        {
+          id: "p-stack-1",
+          prompt: "Compare stacked pills?",
+          options: [{ id: "yes", label: "Yes" }],
+        },
+      ],
+    },
+  ];
+  const renderNative = () => {
+    nativeHost.reset();
+    const out = NativeBottomPill({
+      React: nativeHost.React,
+      jsx,
+      widgetId: "momento-dock",
+      momentoOrigin: "https://momento.dynacom.dev",
+      context: {
+        chatKey: "hq0:t-stack",
+        environmentId: "hq0",
+        threadId: "t-stack",
+        projectKey: "ThomasMcFarlane/t3-infinity",
+        scope: "thread",
+      },
+      initialQuestions,
+      disableLiveUpdates: true,
+      hostApprovalsStore,
+    });
+    nativeHost.flush();
+    return out;
+  };
+  let nativeTree = renderNative();
+
+  assert.equal(nativeTree.props.className.includes("t3-native-bottom-pill"), true);
+  assert.equal(nativeTree.props["data-pill-kind"], "native");
+  assert.equal(nativeTree.props["data-t3-pill-container"], "native:momento-dock");
+  assert.equal(nativeTree.props["data-expanded"], "false");
+
+  // Expanding legacy iframe in embedStateCache does NOT expand NativeBottomPill
+  embedStateCache.set("hq0:t-stack", "momento-dock", { visible: true, height: 320, expanded: true });
+  nativeTree = renderNative();
+  assert.equal(nativeTree.props["data-expanded"], "false");
+
+  // Expanding NativeBottomPill does NOT alter embedStateCache for the legacy iframe
+  const toggleBtn = findOne(nativeTree, (n) => n?.props?.["data-t3-pill-toggle"] === "true");
+  assert.ok(toggleBtn);
+  toggleBtn.props.onClick({ stopPropagation() {} });
+  nativeTree = renderNative();
+  assert.equal(nativeTree.props["data-expanded"], "true");
+  assert.equal(embedStateCache.get("hq0:t-stack", "momento-dock")?.expanded, true);
+
+  // Collapsing legacy iframe in embedStateCache does NOT collapse NativeBottomPill
+  embedStateCache.set("hq0:t-stack", "momento-dock", { visible: true, height: 40, expanded: false });
+  nativeTree = renderNative();
+  assert.equal(nativeTree.props["data-expanded"], "true");
+
+  nativeHost.cleanup();
   host.cleanup();
 });
 
