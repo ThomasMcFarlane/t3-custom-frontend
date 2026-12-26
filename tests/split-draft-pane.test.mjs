@@ -3,14 +3,25 @@ import test from "node:test";
 
 import {
   createSplitWorkspace,
+  handleSplitNavigate,
   isDraftKey,
   parseDraftKey,
   parsePaneKey,
   parseThreadKey,
   placeChat,
+  resolveSplitEventKey,
   routeKeyForTarget,
   sanitizeLayoutForStorage,
+  splitBreadcrumb,
 } from "../src/chat-splits.mjs";
+import {
+  isHostDraftChatKey,
+  parseChatKey,
+  parseThreadTarget,
+} from "../src/t3-composer-bridge.mjs";
+import {
+  resolveHostThreadId,
+} from "../src/momento-bridge.mjs";
 
 const STORAGE_KEY = "t3code:hosted-chat-splits:v1";
 
@@ -479,12 +490,17 @@ test("mo-en2spx: opening a draft in a 2-pane split keeps sibling pane mounted an
       ],
     );
 
-    // Persisted layout must NOT contain the ephemeral draft key.
+    // S2: opening a draft in B must keep the last saved server layout [A, B] intact.
     const persisted = JSON.parse(harness.localStorage.getItem(STORAGE_KEY));
     assert.equal(JSON.stringify(persisted).includes("draft:"), false);
     assert.deepEqual(persisted, {
-      tree: { tabs: ["hq0:A"], selected: "hq0:A" },
-      active: "hq0:A",
+      tree: {
+        axis: "x",
+        ratio: 0.5,
+        first: { tabs: ["hq0:A"], selected: "hq0:A" },
+        second: { tabs: ["hq0:B"], selected: "hq0:B" },
+      },
+      active: "hq0:B",
       maximised: false,
     });
   } finally {
@@ -682,6 +698,145 @@ test("mo-en2spx: single-pane draft renders inside SplitWorkspace and preserves p
 
     // Must not overwrite saved server layout with an empty tree when only a draft is open.
     assert.deepEqual(JSON.parse(harness.localStorage.getItem(STORAGE_KEY)), prior);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("mo-en2spx R1 B1: handleSplitNavigate renders promoted Navigate, suppresses inactive, and closes unknown draft pane", () => {
+  const harness = createTestHarness();
+  try {
+    const promotedNav = harness.jsx("Navigate", { to: "/$environmentId/$threadId", replace: true });
+    const homeNav = harness.jsx("Navigate", { to: "/", replace: true });
+
+    // Promoted draft renders Navigate when active, suppressed when inactive
+    assert.equal(
+      handleSplitNavigate(harness.React, harness.jsx, promotedNav, "draft:d1", false),
+      promotedNav,
+    );
+    assert.equal(
+      handleSplitNavigate(harness.React, harness.jsx, promotedNav, "draft:d1", true),
+      null,
+    );
+
+    // Inactive unknown/missing draft must NOT navigate or close
+    assert.equal(
+      handleSplitNavigate(harness.React, harness.jsx, homeNav, "draft:missing", true),
+      null,
+    );
+
+    // Active unknown/missing draft dispatches close command for its pane instead of navigating to "/"
+    const commands = [];
+    harness.win.addEventListener("t3-split-pane-command", (ev) => commands.push(ev.detail));
+    const closeEl = handleSplitNavigate(harness.React, harness.jsx, homeNav, "draft:missing", false);
+    assert.ok(closeEl && typeof closeEl.type === "function", "Expected CloseMissingDraftPane element");
+    harness.render(closeEl);
+    assert.deepEqual(commands, [{ action: "close", key: "draft:missing" }]);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("mo-en2spx R1 B2: splitBreadcrumb prepends pane controls for draft panes too", () => {
+  const React = {
+    isValidElement: (el) => Boolean(el && typeof el === "object" && el.props),
+    Children: {
+      toArray: (c) => (c == null ? [] : Array.isArray(c) ? c : [c]),
+    },
+    cloneElement: (el, _props, ...children) => ({
+      ...el,
+      props: { ...el.props, children },
+    }),
+  };
+  const jsx = (type, props, key = null) => ({ type, props: props ?? {}, key });
+  const baseEl = jsx("div", { className: "breadcrumb", children: [jsx("span", { children: "New thread" })] });
+
+  const draftBreadcrumb = splitBreadcrumb(React, jsx, baseEl, "draft:d-ctrl-1");
+  assert.notEqual(draftBreadcrumb, baseEl);
+  assert.equal(draftBreadcrumb.props.children[0].props.className, "t3-split-breadcrumb-controls");
+  assert.equal(draftBreadcrumb.props.children[0].props.children.props.chatKey, "draft:d-ctrl-1");
+
+  const invalidBreadcrumb = splitBreadcrumb(React, jsx, baseEl, "draft:");
+  assert.equal(invalidBreadcrumb, baseEl);
+});
+
+test("mo-en2spx R1 B3: resolveSplitEventKey scopes draft and server ChatViews while excluding embedded side chats", () => {
+  // Draft pane via context (even when upstream ChatView wasn't passed splitPane prop)
+  assert.equal(resolveSplitEventKey(false, undefined, { key: "draft:d1" }, "hq0:fallback"), "draft:d1");
+  // Explicit string splitPane overrides context
+  assert.equal(resolveSplitEventKey(false, "draft:explicit", { key: "draft:d1" }, "hq0:fallback"), "draft:explicit");
+  // Boolean splitPane uses context key when available, otherwise fallback key
+  assert.equal(resolveSplitEventKey(false, true, { key: "draft:d1" }, "hq0:fallback"), "draft:d1");
+  assert.equal(resolveSplitEventKey(false, true, null, "hq0:server-1"), "hq0:server-1");
+  // Embedded side chat inside a split pane is excluded
+  assert.equal(resolveSplitEventKey(true, true, { key: "draft:d1" }, "hq0:server-1"), null);
+  // Non-split ChatView returns null
+  assert.equal(resolveSplitEventKey(false, undefined, null, "hq0:server-1"), null);
+});
+
+test("mo-en2spx R1 S1: composer bridge and momento bridge reject draft: keys as server thread IDs", () => {
+  // t3-composer-bridge
+  assert.equal(parseChatKey("draft:abc-123"), null);
+  assert.equal(isHostDraftChatKey("draft:abc-123"), true);
+  assert.equal(isHostDraftChatKey("hq0:thread-1"), false);
+  assert.equal(parseThreadTarget({ environmentId: "draft", threadId: "abc-123" }).ok, false);
+  assert.equal(parseThreadTarget({ chatKey: "draft:abc-123" }).ok, false);
+
+  // momento-bridge: owning pane with draft: key must not return draft ID as thread ID
+  const draftPane = {
+    dataset: { t3SplitChat: "draft:abc-123" },
+    getAttribute: (name) => (name === "data-t3-split-chat" ? "draft:abc-123" : null),
+  };
+  const fakeIframe = {
+    closest: (sel) => (sel === "[data-t3-split-chat]" ? draftPane : null),
+  };
+  const fakeDoc = {
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  assert.equal(
+    resolveHostThreadId({
+      frame: fakeIframe,
+      documentImpl: fakeDoc,
+      windowImpl: { location: { pathname: "/draft/abc-123" } },
+      getThreadId: () => "draft:abc-123",
+    }),
+    null,
+  );
+  // Server pane still resolves cleanly
+  const serverPane = {
+    dataset: { t3SplitChat: "hq0:real-thread-42" },
+    getAttribute: (name) => (name === "data-t3-split-chat" ? "hq0:real-thread-42" : null),
+  };
+  assert.equal(
+    resolveHostThreadId({
+      frame: { closest: (sel) => (sel === "[data-t3-split-chat]" ? serverPane : null) },
+      documentImpl: fakeDoc,
+      windowImpl: { location: { pathname: "/hq0/real-thread-42" } },
+    }),
+    "real-thread-42",
+  );
+});
+
+test("mo-en2spx R1 S3: over-long draft ID (>1018 chars) does not crash SplitWorkspace", () => {
+  const exactMaxId = "a".repeat(1018); // "draft:" + 1018 = 1024
+  const tooLongId = "a".repeat(1019);  // "draft:" + 1019 = 1025
+
+  assert.equal(routeKeyForTarget({ kind: "draft", draftId: exactMaxId }), "draft:" + exactMaxId);
+  assert.equal(parsePaneKey("draft:" + exactMaxId)?.draftId, exactMaxId);
+  assert.equal(routeKeyForTarget({ kind: "draft", draftId: tooLongId }), null);
+  assert.equal(parsePaneKey("draft:" + tooLongId), null);
+
+  const harness = createTestHarness();
+  try {
+    const SplitWorkspace = makeWorkspace(harness);
+    harness.render(harness.jsx(SplitWorkspace, {
+      target: { kind: "draft", draftId: tooLongId },
+      modalOpen: false,
+      fallback: harness.jsx("div", { "data-fallback": "safe" }),
+    }));
+    assert.equal(harness.findAll((f) => f.props?.["data-fallback"] === "safe").length, 1);
+    assert.equal(harness.findAll((f) => f.type === "section" && f.props?.className === "t3-split-chat").length, 0);
   } finally {
     harness.cleanup();
   }

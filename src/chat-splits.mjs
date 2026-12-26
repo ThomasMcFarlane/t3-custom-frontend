@@ -15,6 +15,7 @@ import {
 
 const storageKey = "t3code:hosted-chat-splits:v1";
 const maxSavedTreeDepth = 256;
+const maxPaneKeyLength = 1024;
 const edges = ["left", "right", "top", "bottom"];
 const full = { x: 0, y: 0, width: 100, height: 100 };
 
@@ -26,7 +27,7 @@ export function isDraftKey(key) {
   return typeof key === "string"
     && key.startsWith(draftKeyPrefix)
     && key.length > draftKeyPrefix.length
-    && key.length <= 1024;
+    && key.length <= maxPaneKeyLength;
 }
 
 export function parseDraftKey(key) {
@@ -35,7 +36,7 @@ export function parseDraftKey(key) {
 }
 
 export function parseThreadKey(key) {
-  if (typeof key !== "string" || key.length > 1024 || isDraftKey(key)) return null;
+  if (typeof key !== "string" || key.length > maxPaneKeyLength || isDraftKey(key)) return null;
   const separator = key.indexOf(":");
   if (separator <= 0 || separator === key.length - 1) return null;
   return { environmentId: key.slice(0, separator), threadId: key.slice(separator + 1) };
@@ -51,10 +52,12 @@ export function parsePaneKey(key) {
 
 export function routeKeyForTarget(target) {
   if (target?.kind === "server" && target.threadRef?.environmentId && target.threadRef?.threadId) {
-    return threadKey(target.threadRef);
+    const key = threadKey(target.threadRef);
+    return parseThreadKey(key) ? key : null;
   }
   if (target?.kind === "draft" && typeof target.draftId === "string" && target.draftId) {
-    return draftKey(target.draftId);
+    const key = draftKey(target.draftId);
+    return parseDraftKey(key) ? key : null;
   }
   return null;
 }
@@ -172,6 +175,12 @@ function readLayout() {
     // Invalid saved state and unavailable storage both start a fresh workspace.
   }
   return { tree: null, active: null, maximised: false };
+}
+
+function containsDraft(node) {
+  if (!node) return false;
+  if (isLeaf(node)) return isDraftKey(node.selected);
+  return containsDraft(node.first) || containsDraft(node.second);
 }
 
 function stripDrafts(node) {
@@ -398,7 +407,7 @@ function PaneControls({ React, jsx, chatKey }) {
 
 // Prepend the pane controls to the thread breadcrumb row, left of the project icon.
 export function splitBreadcrumb(React, jsx, element, chatKey) {
-  if (!React.isValidElement(element) || !parseThreadKey(chatKey)) return element;
+  if (!React.isValidElement(element) || !parsePaneKey(chatKey)) return element;
   const children = React.Children.toArray(element.props.children);
   return React.cloneElement(element, undefined,
     jsx("span", {
@@ -407,6 +416,39 @@ export function splitBreadcrumb(React, jsx, element, chatKey) {
       children: jsx(PaneControls, { React, jsx, chatKey }),
     }, "t3-split-controls"),
     ...children);
+}
+
+let splitPaneContext = null;
+
+export function getSplitPaneContext(React) {
+  if (!splitPaneContext && typeof React?.createContext === "function") {
+    splitPaneContext = React.createContext(null);
+  }
+  return splitPaneContext;
+}
+
+export function resolveSplitEventKey(embedded, splitPane, splitContext, fallbackKey) {
+  if (embedded) return null;
+  if (typeof splitPane === "string" && splitPane) return splitPane;
+  if (typeof splitContext?.key === "string" && splitContext.key) return splitContext.key;
+  return splitPane ? (fallbackKey ?? null) : null;
+}
+
+function CloseMissingDraftPane({ React, paneKey }) {
+  React.useEffect(() => {
+    window.dispatchEvent(new CustomEvent("t3-split-pane-command", {
+      detail: { action: "close", key: paneKey },
+    }));
+  }, [paneKey]);
+  return null;
+}
+
+export function handleSplitNavigate(React, jsx, navigateElement, paneKey, inactive) {
+  if (inactive || !navigateElement) return null;
+  if (paneKey && isDraftKey(paneKey) && navigateElement?.props?.to === "/") {
+    return jsx(CloseMissingDraftPane, { React, paneKey });
+  }
+  return navigateElement;
 }
 
 export function ownsSplitEvent(key, target) {
@@ -547,6 +589,17 @@ export function createSplitWorkspace({
         sharedHandle.current = null;
       };
     }, [active, sharedHandle, localHandle]);
+    if (!target) return null;
+    const SplitPaneContext = getSplitPaneContext(React);
+    const routeElement = jsx(ThreadRouteView, {
+      target, background: modalOpen, split: { inactive: !active, hidden, key: chatKey },
+    });
+    const content = SplitPaneContext
+      ? jsx(SplitPaneContext.Provider ?? SplitPaneContext, {
+          value: { key: chatKey, inactive: !active, hidden },
+          children: routeElement,
+        })
+      : routeElement;
     return jsx("section", {
       className: "t3-split-chat",
       "data-t3-split-chat": chatKey,
@@ -558,9 +611,7 @@ export function createSplitWorkspace({
       onFocusCapture: onActivate,
       children: jsx(ComposerContext, {
         value: localHandle,
-        children: jsx(ThreadRouteView, {
-          target, background: modalOpen, split: { inactive: !active, hidden },
-        }),
+        children: content,
       }),
     });
   }
@@ -718,6 +769,8 @@ export function createSplitWorkspace({
 
     useEffect(() => {
       try {
+        // Keep the last saved server layout intact while any draft pane is open.
+        if (containsDraft(layout.tree)) return;
         const persisted = sanitizeLayoutForStorage(layout);
         if (!persisted.tree && layout.tree) return;
         localStorage.setItem(storageKey, JSON.stringify(persisted));

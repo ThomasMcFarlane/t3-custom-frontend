@@ -565,7 +565,7 @@ def patch_chat(code: str) -> str:
             '''if(split)return (0,$.jsx)(fd,{className:"min-h-0 overflow-hidden overscroll-y-none",
         children:(0,$.jsx)(Kb,{value:i||split.inactive,
         children:(0,$.jsx)(qb,{value:i||split.hidden,
-        children:ne??(n.kind!=="draft"&&(W==="missing"||re!==null)?(0,$.jsx)(gC,{}):null)})})});
+        children:(0,$.jsxs)($.Fragment,{children:[handleSplitNavigate(Z,$.jsx,re,split.key??(n.kind==="draft"?"draft:"+n.draftId:n.kind==="server"?n.threadRef.environmentId+":"+n.threadRef.threadId:null),i||split.inactive),ne??(n.kind!=="draft"&&(W==="missing"||re!==null)?(0,$.jsx)(gC,{}):null)]})})})});
         let q;t[72]!==i||t[73]!==ne?''',
         )
         # HR is ChatView. Distinguish its nearest workspace view from an upstream
@@ -573,31 +573,31 @@ def patch_chat(code: str) -> str:
         code = replace_once(
             code,
             'reserveTitleBarControlInset:l,forceExpandedMobileComposer:u,embedded:d}=e',
-            'reserveTitleBarControlInset:l,forceExpandedMobileComposer:u,embedded:d,splitPane}=e',
+            'reserveTitleBarControlInset:l,forceExpandedMobileComposer:u,embedded:d,splitPane}=e,trialSplitCtx=(0,Z.useContext)(getSplitPaneContext(Z))',
         )
         code = replace_once(
             code,
             'threadId:n.threadRef.threadId,routeKind:`server`},e),t[68]',
             'threadId:n.threadRef.threadId,routeKind:`server`,splitPane:!!split},e),t[68]',
         )
-        code = replace_once(code, 'B5(ia,Hn,!_,Or.terminalOpen', 'B5(ia,Hn,!_&&!splitPane,Or.terminalOpen')
+        code = replace_once(code, 'B5(ia,Hn,!_,Or.terminalOpen', 'B5(ia,Hn,!_&&!resolveSplitEventKey(d,splitPane,trialSplitCtx,null),Or.terminalOpen')
         code = replace_once(
             code, 'vf=()=>_||y?void 0:Ep(mf)',
-            'vf=()=>_||y?void 0:Ep(()=>{if(!splitPane||ownsSplitEvent(O,null))mf()})',
+            'vf=()=>_||y?void 0:Ep(()=>{let sk=resolveSplitEventKey(d,splitPane,trialSplitCtx,O);if(!sk||ownsSplitEvent(sk,null))mf()})',
         )
         code = replace_once(
             code, 'e=null,t.querySelector(`[data-mcp-app-fullscreen]`)!==null',
-            'e=null,splitPane&&!ownsSplitEvent(O,t.activeElement)||'
+            'e=null,((sk)=>sk&&!ownsSplitEvent(sk,t.activeElement))(resolveSplitEventKey(d,splitPane,trialSplitCtx,O))||'
             't.querySelector(`[data-mcp-app-fullscreen]`)!==null',
         )
-        code = replace_once(code, 'z5(_?null:Ji,we)', 'z5(_||ed?null:Ji,we,splitPane?O:null)')
+        code = replace_once(code, 'z5(_?null:Ji,we)', 'z5(_||ed?null:Ji,we,resolveSplitEventKey(d,splitPane,trialSplitCtx,O))')
         code = replace_once(code, 'function z5(e,t){', 'function z5(e,t,splitKey){')
         code = replace_once(
             code, 'if(r.current=0,Y0(i)||O3(e.target)||Sy(i.document)!==null||M0(i.document)||t.current?.isModelPickerOpen())return;',
             'if(r.current=0,splitKey&&!ownsSplitEvent(splitKey,e.target)||'
             'Y0(i)||O3(e.target)||Sy(i.document)!==null||M0(i.document)||t.current?.isModelPickerOpen())return;',
         )
-        code = replace_once(code, 'xT({enabled:', 'xT({splitKey:splitPane?O:null,enabled:')
+        code = replace_once(code, 'xT({enabled:', 'xT({splitKey:resolveSplitEventKey(d,splitPane,trialSplitCtx,O),enabled:')
         code = replace_once(
             code, 'if(Wc(t.target)&&t.target.closest(`[data-keybinding-capture]`))return;',
             'if(e.splitKey&&(!e.enabled||!ownsSplitEvent(e.splitKey,t.target)))return;'
@@ -740,7 +740,7 @@ def patch_chat(code: str) -> str:
         # o marks a server thread and Z is React. The pane controls sit left of the project icon.
         code = replace_once(
             code, 't[101]=we):we=t[101],we});function nP(e)',
-            't[101]=we):we=t[101],o?splitBreadcrumb(Z,$.jsx,we,n+":"+r):we});function nP(e)',
+            't[101]=we):we=t[101],splitBreadcrumb(Z,$.jsx,we,o?n+":"+r:r?"draft:"+r:null)});function nP(e)',
         )
     else:
         # 0.1.19
@@ -782,34 +782,34 @@ def patch_chat(code: str) -> str:
             '''if(split)return (0,$.jsx)(B4,{className:"h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh",
         children:(0,$.jsx)(Y8,{value:i||split.inactive,
         children:(0,$.jsx)(J8,{value:i||split.hidden,
-        children:ae??(n.kind!=="draft"&&(G==="missing"||te!==null)?(0,$.jsx)(u$,{}):null)})})});
+        children:(0,$.jsxs)($.Fragment,{children:[handleSplitNavigate(Z,$.jsx,oe,split.key??(n.kind==="draft"?"draft:"+n.draftId:n.kind==="server"?n.threadRef.environmentId+":"+n.threadRef.threadId:null),i||split.inactive),ae??(n.kind!=="draft"&&(G==="missing"||te!==null)?(0,$.jsx)(u$,{}):null)]})})})});
         let se;t[76]!==i||t[77]!==ae?''',
         )
         # $$ is ChatView.
         code = replace_once(
             code,
             'reserveTitleBarControlInset:l,forceExpandedMobileComposer:u,embedded:d}=e',
-            'reserveTitleBarControlInset:l,forceExpandedMobileComposer:u,embedded:d,splitPane}=e',
+            'reserveTitleBarControlInset:l,forceExpandedMobileComposer:u,embedded:d,splitPane}=e,trialSplitCtx=(0,Z.useContext)(getSplitPaneContext(Z))',
         )
         code = replace_once(
             code,
             'threadId:n.threadRef.threadId,routeKind:`server`},e),t[72]',
             'threadId:n.threadRef.threadId,routeKind:`server`,splitPane:!!split},e),t[72]',
         )
-        code = replace_once(code, 'g9(ea,Jn,!m,Fr.terminalOpen', 'g9(ea,Jn,!m&&!splitPane,Fr.terminalOpen')
+        code = replace_once(code, 'g9(ea,Jn,!m,Fr.terminalOpen', 'g9(ea,Jn,!m&&!resolveSplitEventKey(d,splitPane,trialSplitCtx,null),Fr.terminalOpen')
         code = replace_once(
             code, 'e=null,t.querySelector(`[data-mcp-app-fullscreen]`)!==null',
-            'e=null,splitPane&&!ownsSplitEvent(na,t.activeElement)||'
+            'e=null,((sk)=>sk&&!ownsSplitEvent(sk,t.activeElement))(resolveSplitEventKey(d,splitPane,trialSplitCtx,na))||'
             't.querySelector(`[data-mcp-app-fullscreen]`)!==null',
         )
-        code = replace_once(code, 'h9(m?null:Gi,Ie)', 'h9(m?null:Gi,Ie,splitPane?na:null)')
+        code = replace_once(code, 'h9(m?null:Gi,Ie)', 'h9(m?null:Gi,Ie,resolveSplitEventKey(d,splitPane,trialSplitCtx,na))')
         code = replace_once(code, 'function h9(e,t){', 'function h9(e,t,splitKey){')
         code = replace_once(
             code, 'if(r.current=0,Ip(i)||J_(e.target)||Jf(i.document)!==null||If(i.document)||t.current?.isModelPickerOpen())return;',
             'if(r.current=0,splitKey&&!ownsSplitEvent(splitKey,e.target)||'
             'Ip(i)||J_(e.target)||Jf(i.document)!==null||If(i.document)||t.current?.isModelPickerOpen())return;',
         )
-        code = replace_once(code, 'Ez({enabled:', 'Ez({splitKey:splitPane?na:null,enabled:')
+        code = replace_once(code, 'Ez({enabled:', 'Ez({splitKey:resolveSplitEventKey(d,splitPane,trialSplitCtx,na),enabled:')
         code = replace_once(
             code, 'if(El(i.target)&&i.target.closest(`[data-keybinding-capture]`))return;',
             'if(e.splitKey&&(!e.enabled||!ownsSplitEvent(e.splitKey,i.target)))return;'
@@ -941,10 +941,10 @@ def patch_chat(code: str) -> str:
         # Breadcrumb
         code = replace_once(
             code, 't[114]=Ve):Ve=t[114],Ve});function NQ(e)',
-            't[114]=Ve):Ve=t[114],o?splitBreadcrumb(Z,$.jsx,Ve,n+":"+r):Ve});function NQ(e)',
+            't[114]=Ve):Ve=t[114],splitBreadcrumb(Z,$.jsx,Ve,o?n+":"+r:r?"draft:"+r:null)});function NQ(e)',
         )
     return (
-        'import {ownsSplitEvent,splitBreadcrumb} from "./chat-splits.mjs";\n'
+        'import {getSplitPaneContext,handleSplitNavigate,ownsSplitEvent,resolveSplitEventKey,splitBreadcrumb} from "./chat-splits.mjs";\n'
         'import {ComposerWidgetSlot} from "./composer-widget-slot.mjs";\n'
         'import {RightPanelErrorBoundary,RightPanelSurfaceFrame,registerRightPanelOpener,useConfiguredRightPanels} from "./right-panel-slot.mjs";\n'
         'import {setHostDirectSendHandler,registerHostDraftChatKey} from "./t3-composer-bridge.mjs";\n'

@@ -438,6 +438,7 @@ function parseThreadIdFromChatKey(key) {
   if (typeof key !== "string" || key.length > 1024) return null;
   const separator = key.indexOf(":");
   if (separator <= 0 || separator === key.length - 1) return null;
+  if (key.slice(0, separator).toLowerCase() === "draft") return null;
   const threadId = key.slice(separator + 1).trim();
   return threadId.length > 0 ? threadId : null;
 }
@@ -446,6 +447,7 @@ function parseThreadIdFromPathname(pathname) {
   if (typeof pathname !== "string") return null;
   const segments = pathname.split("/").filter(Boolean);
   if (segments.length < 2) return null;
+  if (segments[0].toLowerCase() === "draft") return null;
   try {
     const decoded = decodeURIComponent(segments[1]).trim();
     return decoded.length > 0 ? decoded : null;
@@ -470,7 +472,10 @@ export function resolveHostThreadId({
   if (typeof getThreadId === "function") {
     const resolved = getThreadId(source, iframe);
     if (typeof resolved === "string" && resolved.trim()) {
-      return parseThreadIdFromChatKey(resolved) ?? resolved.trim();
+      const trimmed = resolved.trim();
+      if (!/^draft:/i.test(trimmed)) {
+        return parseThreadIdFromChatKey(trimmed) ?? trimmed;
+      }
     }
   }
 

@@ -1709,10 +1709,17 @@ store.reset();
             patched_0119,
         )
 
-        # Verify patch_chat suppresses server-thread missing/load-error empty states for draft panes (both versions)
+        # Verify patch_chat wires handleSplitNavigate, SplitPaneContext, resolveSplitEventKey, and draft breadcrumb (both versions)
         chat_splits_src = (SRC / "chat_splits.py").read_text()
         self.assertIn('n.kind!=="draft"&&(W==="missing"||re!==null)', chat_splits_src)
         self.assertIn('n.kind!=="draft"&&(G==="missing"||te!==null)', chat_splits_src)
+        self.assertIn('handleSplitNavigate(Z,$.jsx,re,', chat_splits_src)
+        self.assertIn('handleSplitNavigate(Z,$.jsx,oe,', chat_splits_src)
+        self.assertIn('getSplitPaneContext(Z)', chat_splits_src)
+        self.assertIn('resolveSplitEventKey(d,splitPane,trialSplitCtx,O)', chat_splits_src)
+        self.assertIn('resolveSplitEventKey(d,splitPane,trialSplitCtx,na)', chat_splits_src)
+        self.assertIn('splitBreadcrumb(Z,$.jsx,we,o?n+":"+r:r?"draft:"+r:null)', chat_splits_src)
+        self.assertIn('splitBreadcrumb(Z,$.jsx,Ve,o?n+":"+r:r?"draft:"+r:null)', chat_splits_src)
 
 
 if __name__ == "__main__":
